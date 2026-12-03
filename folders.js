@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 7;
+  const FOLDERS_VERSION = 8;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -298,7 +298,7 @@
       const isCollapsed =
         folderId in collapsedByFolderId
           ? Boolean(collapsedByFolderId[folderId])
-          : Boolean(raw.collapsed);
+          : true;
       nextMap.set(folderId, {
         id: folderId,
         acc: sanitizeAccountIndex(raw.acc || safeAcc),
@@ -364,7 +364,7 @@
       acc: activeAccount,
       name: cleanName,
       color: sanitizeColor(color),
-      collapsed: false,
+      collapsed: true,
       items: []
     };
     const okItem = await persistFolder(folder);
@@ -1860,7 +1860,7 @@
   };
 
   // --- Init ---
-  log('folders.js v7 initialized on', window.location.href);
+  log('folders.js v8 initialized on', window.location.href);
   chrome.storage.local.get([STORAGE_KEY], (res) => {
     if (tornDown) return;
     if (!chrome.runtime.lastError && res) {
