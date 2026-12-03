@@ -125,6 +125,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  let ignorePopupSettingsEchoUntil = 0;
+
   function saveSettings(immediate = false) {
     if (saveTimer) {
       clearTimeout(saveTimer);
@@ -132,6 +134,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     const write = () => {
       currentSettings.schemaVersion = settingsLib.version;
+      ignorePopupSettingsEchoUntil = Date.now() + 500;
       chrome.storage.local.set({ [settingsLib.STORAGE_KEY]: currentSettings }, () => {
         void chrome.runtime.lastError;
       });
@@ -1440,7 +1443,10 @@ document.addEventListener('DOMContentLoaded', () => {
           data: {}
         };
         for (const [k, v] of Object.entries(all)) {
-          if (k.startsWith('gem_f_meta_u') || k.startsWith('gem_f_item_')) {
+          const isMeta = foldersCommon
+            ? foldersCommon.isMetaKey(k)
+            : k.startsWith('gem_f_meta_u') || k.startsWith('gem_f_meta_e_');
+          if (isMeta || k.startsWith('gem_f_item_')) {
             backup.data[k] = v;
           }
         }
@@ -1479,7 +1485,10 @@ document.addEventListener('DOMContentLoaded', () => {
           let importedFolders = 0;
 
           for (const [k, v] of Object.entries(payload || {})) {
-            if (k.startsWith('gem_f_meta_u') && v && Array.isArray(v.order)) {
+            const isMeta = foldersCommon
+              ? foldersCommon.isMetaKey(k)
+              : k.startsWith('gem_f_meta_u') || k.startsWith('gem_f_meta_e_');
+            if (isMeta && v && Array.isArray(v.order)) {
               sanitized[k] = {
                 v: 1,
                 order: v.order.filter((id) => typeof id === 'string').slice(0, 100)
@@ -1513,7 +1522,11 @@ document.addEventListener('DOMContentLoaded', () => {
               }
               sanitized[k] = {
                 id: typeof v.id === 'string' ? v.id.slice(0, 64) : k.slice('gem_f_item_'.length),
-                acc: typeof v.acc === 'string' && /^\d+$/.test(v.acc) ? v.acc : '0',
+                acc: foldersCommon
+                  ? foldersCommon.sanitizeAccountKey(v.acc)
+                  : typeof v.acc === 'string' && /^\d+$/.test(v.acc)
+                    ? v.acc
+                    : '0',
                 name: v.name.trim().slice(0, 60) || 'Folder',
                 color: typeof v.color === 'string' && /^#[0-9a-f]{6}$/i.test(v.color) ? v.color.toLowerCase() : '#3b82f6',
                 items: cleanItems
@@ -1907,6 +1920,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
+    if (
+      changes[settingsLib.STORAGE_KEY]?.newValue &&
+      Date.now() >= ignorePopupSettingsEchoUntil
+    ) {
+      const activeTab = currentSettings.ui?.activePopupTab;
+      currentSettings = settingsLib.mergeSettings(changes[settingsLib.STORAGE_KEY].newValue);
+      if (activeTab && currentSettings.ui) {
+        currentSettings.ui.activePopupTab = activeTab;
+      }
+      renderCustomizerUI();
+    }
+    if (changes.refreshInterval && changes.refreshInterval.newValue !== undefined) {
+      intervalSelectElement.value = String(changes.refreshInterval.newValue);
+    }
+    if (changes.promptRefreshThreshold && changes.promptRefreshThreshold.newValue !== undefined) {
+      promptSelectElement.value = String(changes.promptRefreshThreshold.newValue);
+    }
     if (changes.discoveredGeminiModels) {
       discoveredCatalog = changes.discoveredGeminiModels.newValue || null;
       renderModelsUI();

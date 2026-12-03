@@ -1,15 +1,18 @@
 (() => {
   'use strict';
 
-  const VERSION = 1;
+  const VERSION = 2;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
   if (globalRoot.GeminiFoldersCommon && globalRoot.GeminiFoldersCommon.version >= VERSION) {
     return;
   }
 
   const META_PREFIX = 'gem_f_meta_u';
+  const EMAIL_META_PREFIX = 'gem_f_meta_e_';
   const ITEM_PREFIX = 'gem_f_item_';
   const LOCAL_COLLAPSED_PREFIX = 'gem_f_collapsed_u';
+  const LOCAL_EMAIL_COLLAPSED_PREFIX = 'gem_f_collapsed_e_';
+  const LOCAL_ACCOUNT_MAP_KEY = 'gem_local_account_email_map';
   const MAX_SYNC_ITEM_BYTES = 7600;
 
   const FOLDER_COLORS = [
@@ -25,6 +28,7 @@
 
   const VALID_CONV_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
   const VALID_GEMINI_PATH_RE = /^\/(?!\/)(?:app|gem)\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/;
+  const VALID_ACCOUNT_EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 
   const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 
@@ -110,9 +114,76 @@
     return typeof val === 'string' && /^#[0-9a-f]{6}$/i.test(val);
   }
 
+  function normalizeAccountEmail(val) {
+    if (typeof val !== 'string') return null;
+    const cleaned = val.trim().toLowerCase();
+    if (!cleaned || cleaned.length > 120) return null;
+    return VALID_ACCOUNT_EMAIL_RE.test(cleaned) ? cleaned : null;
+  }
+
+  function isEmailAccountKey(acc) {
+    return Boolean(normalizeAccountEmail(acc));
+  }
+
   function sanitizeAccountIndex(acc) {
     const s = String(acc ?? '').trim();
     return /^\d+$/.test(s) ? s : '0';
+  }
+
+  function isValidAccountKey(acc) {
+    if (normalizeAccountEmail(acc)) return true;
+    const s = String(acc ?? '').trim();
+    return /^\d+$/.test(s);
+  }
+
+  function sanitizeAccountKey(acc) {
+    const email = normalizeAccountEmail(acc);
+    if (email) return email;
+    return sanitizeAccountIndex(acc);
+  }
+
+  function getMetaKeyForAccount(acc) {
+    const key = sanitizeAccountKey(acc);
+    return isEmailAccountKey(key) ? `${EMAIL_META_PREFIX}${key}` : `${META_PREFIX}${key}`;
+  }
+
+  function parseAccountKeyFromMetaKey(metaKey) {
+    if (typeof metaKey !== 'string') return null;
+    if (metaKey.startsWith(EMAIL_META_PREFIX)) {
+      return normalizeAccountEmail(metaKey.slice(EMAIL_META_PREFIX.length));
+    }
+    if (metaKey.startsWith(META_PREFIX)) {
+      const idx = metaKey.slice(META_PREFIX.length);
+      return /^\d+$/.test(idx) ? idx : null;
+    }
+    return null;
+  }
+
+  function isMetaKey(key) {
+    return parseAccountKeyFromMetaKey(key) !== null;
+  }
+
+  function getLocalCollapsedKeyForAccount(acc) {
+    const key = sanitizeAccountKey(acc);
+    return isEmailAccountKey(key)
+      ? `${LOCAL_EMAIL_COLLAPSED_PREFIX}${key}`
+      : `${LOCAL_COLLAPSED_PREFIX}${key}`;
+  }
+
+  function getBookmarkAccountFolderTitle(acc) {
+    const key = sanitizeAccountKey(acc);
+    return isEmailAccountKey(key) ? key : `u${key}`;
+  }
+
+  function parseAccountKeyFromBookmarkFolderTitle(title) {
+    if (typeof title !== 'string') return null;
+    const trimmed = title.trim();
+    if (!trimmed) return null;
+    const email = normalizeAccountEmail(trimmed);
+    if (email) return email;
+    const uMatch = trimmed.match(/^u(\d+)$/i);
+    if (uMatch) return uMatch[1];
+    return null;
   }
 
   function sanitizeConvId(id) {
@@ -160,9 +231,14 @@
   }
 
   function buildGeminiBookmarkUrl(acc, path, fallbackId = null) {
-    const safeAcc = sanitizeAccountIndex(acc);
     const safePath = normalizeGeminiPath(path, fallbackId);
     if (!safePath) return null;
+    const email = normalizeAccountEmail(acc);
+    if (email) {
+      const encodedEmail = encodeURIComponent(email).replace(/%40/g, '@');
+      return `https://gemini.google.com${safePath}?authuser=${encodedEmail}`;
+    }
+    const safeAcc = sanitizeAccountIndex(acc);
     return `https://gemini.google.com/u/${safeAcc}${safePath}`;
   }
 
@@ -182,8 +258,11 @@
   globalRoot.GeminiFoldersCommon = {
     version: VERSION,
     META_PREFIX,
+    EMAIL_META_PREFIX,
     ITEM_PREFIX,
     LOCAL_COLLAPSED_PREFIX,
+    LOCAL_EMAIL_COLLAPSED_PREFIX,
+    LOCAL_ACCOUNT_MAP_KEY,
     MAX_SYNC_ITEM_BYTES,
     FOLDER_COLORS,
     getFolderStorage,
@@ -195,7 +274,17 @@
     normalizeName,
     sanitizeTitle,
     isValidHexColor,
+    normalizeAccountEmail,
+    isEmailAccountKey,
     sanitizeAccountIndex,
+    isValidAccountKey,
+    sanitizeAccountKey,
+    getMetaKeyForAccount,
+    parseAccountKeyFromMetaKey,
+    isMetaKey,
+    getLocalCollapsedKeyForAccount,
+    getBookmarkAccountFolderTitle,
+    parseAccountKeyFromBookmarkFolderTitle,
     sanitizeConvId,
     isValidGeminiPath,
     normalizeGeminiPath,

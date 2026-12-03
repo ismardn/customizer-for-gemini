@@ -5,7 +5,6 @@
   if (!common) return;
 
   const {
-    META_PREFIX,
     ITEM_PREFIX,
     MAX_SYNC_ITEM_BYTES,
     getFolderStorage,
@@ -16,7 +15,13 @@
     normalizeName,
     sanitizeTitle,
     isValidHexColor,
-    sanitizeAccountIndex,
+    isValidAccountKey,
+    sanitizeAccountKey,
+    getMetaKeyForAccount,
+    parseAccountKeyFromMetaKey,
+    isMetaKey,
+    getBookmarkAccountFolderTitle,
+    parseAccountKeyFromBookmarkFolderTitle,
     sanitizeConvId,
     normalizeGeminiPath,
     parseGeminiConversationUrl: parseGeminiUrlBase,
@@ -28,16 +33,21 @@
   const ROOT_FOLDER_TITLE = '•';
   const LEGACY_ROOT_TITLES = ['Customizer for Gemini'];
   const SETTINGS_BOOKMARK_TITLE = 'Customizer for Gemini — Settings';
-  // Non-routable RFC 2606 .invalid URL: syncs cleanly across Chrome/Brave Sync without ever
-  // contacting any server or exposing window.location.hash to gemini.google.com if clicked.
-  const SETTINGS_URL_PREFIX = 'https://gem-customizer.invalid/#gem-cfg=';
-  const LEGACY_SETTINGS_URL_PREFIX = 'https://gemini.google.com/#gem-cfg=';
-  const ALL_SETTINGS_PREFIXES = [SETTINGS_URL_PREFIX, LEGACY_SETTINGS_URL_PREFIX];
+  // Clean zero-network about:blank URL: syncs cleanly across Chrome/Brave Sync without any domain
+  // or network request, opens a harmless blank page if clicked, and preserves Base64URL case in hash.
+  const SETTINGS_URL_PREFIX = 'about:blank#gem-cfg=';
+  const LEGACY_SETTINGS_URL_PREFIXES = [
+    'https://gem-customizer.invalid/#gem-cfg=',
+    'https://gemini.google.com/#gem-cfg='
+  ];
+  const ALL_SETTINGS_PREFIXES = [SETTINGS_URL_PREFIX, ...LEGACY_SETTINGS_URL_PREFIXES];
   const MAX_SETTINGS_URL_LENGTH = 48000;
 
   const STORAGE_KEY = 'customizerSettings';
   const ROOT_ID_KEY = 'gem_bookmarks_root_id';
   const SETTINGS_UPDATED_AT_KEY = 'gem_settings_updated_at';
+  const QUOTA_REFRESH_INTERVAL_KEY = 'refreshInterval';
+  const QUOTA_PROMPT_THRESHOLD_KEY = 'promptRefreshThreshold';
 
   let syncQueue = Promise.resolve();
   let reconcileDepth = 0;
@@ -59,9 +69,7 @@
 
   function isSettingsBookmarkUrl(url) {
     if (typeof url !== 'string') return false;
-    return (
-      url.startsWith(SETTINGS_URL_PREFIX) || url.startsWith(LEGACY_SETTINGS_URL_PREFIX)
-    );
+    return ALL_SETTINGS_PREFIXES.some((prefix) => url.startsWith(prefix));
   }
 
   function parseGeminiConversationUrl(rawUrl) {
@@ -146,7 +154,30 @@
     if (normalized.folders && typeof normalized.folders === 'object') {
       delete normalized.folders.bookmarksSyncEnabled;
     }
+    if (normalized.ui && typeof normalized.ui === 'object') {
+      delete normalized.ui.activePopupTab;
+    }
     return normalized;
+  }
+
+  function normalizeQuotaPrefs(rawInterval, rawThreshold) {
+    const parsedInterval = parseInt(rawInterval, 10);
+    const parsedThreshold = parseInt(rawThreshold, 10);
+    const refreshInterval =
+      !isNaN(parsedInterval) && parsedInterval >= 0 && parsedInterval <= 1440
+        ? parsedInterval
+        : 0;
+    const promptRefreshThreshold =
+      !isNaN(parsedThreshold) && parsedThreshold >= 0 && parsedThreshold <= 1000
+        ? parsedThreshold
+        : 3;
+    return { refreshInterval, promptRefreshThreshold };
+  }
+
+  function buildQuotaPrefsSignature(quotaPrefs) {
+    if (!quotaPrefs || typeof quotaPrefs !== 'object') return '';
+    const norm = normalizeQuotaPrefs(quotaPrefs.refreshInterval, quotaPrefs.promptRefreshThreshold);
+    return `${norm.refreshInterval}|${norm.promptRefreshThreshold}`;
   }
 
   function buildSettingsSignature(rawSettings) {
@@ -158,7 +189,8 @@
     const colors = {};
     const sortedAccs = Object.keys(accounts || {}).sort();
     for (const acc of sortedAccs) {
-      if (!/^\d+$/.test(acc)) continue;
+      if (!isValidAccountKey(acc)) continue;
+      const cleanAcc = sanitizeAccountKey(acc);
       const map = {};
       for (const f of accounts[acc]?.folders || []) {
         const key = normalizeName(f.name);
@@ -167,7 +199,7 @@
         }
       }
       if (Object.keys(map).length > 0) {
-        colors[acc] = map;
+        colors[cleanAcc] = map;
       }
     }
     return colors;
@@ -195,14 +227,23 @@
     return new TextDecoder().decode(bytes);
   }
 
-  function encodeConfigBookmarkUrl({ settings, folderColors, updatedAt }) {
+  function encodeConfigBookmarkUrl({ settings, quotaPrefs, folderColors, updatedAt }) {
     const stripped = stripDeviceLocalFields(settings);
+    const normQuota = quotaPrefs
+      ? normalizeQuotaPrefs(quotaPrefs.refreshInterval, quotaPrefs.promptRefreshThreshold)
+      : null;
     const payload = {
       v: 1,
       t: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : Date.now(),
       s: stripped,
       c: folderColors && typeof folderColors === 'object' ? folderColors : {}
     };
+    if (normQuota) {
+      payload.q = {
+        ri: normQuota.refreshInterval,
+        pt: normQuota.promptRefreshThreshold
+      };
+    }
     const encoded = encodeBase64Url(JSON.stringify(payload));
     const url = `${SETTINGS_URL_PREFIX}${encoded}`;
     if (url.length > MAX_SETTINGS_URL_LENGTH) {
@@ -234,10 +275,15 @@
         typeof parsed.t === 'number' && Number.isFinite(parsed.t) && parsed.t > 0 ? parsed.t : 0;
       const settings =
         parsed.s && typeof parsed.s === 'object' ? stripDeviceLocalFields(parsed.s) : null;
+      const quotaPrefs =
+        parsed.q && typeof parsed.q === 'object'
+          ? normalizeQuotaPrefs(parsed.q.ri, parsed.q.pt)
+          : null;
       const folderColors = {};
       if (parsed.c && typeof parsed.c === 'object') {
         for (const [acc, map] of Object.entries(parsed.c)) {
-          if (!/^\d+$/.test(acc) || !map || typeof map !== 'object') continue;
+          if (!isValidAccountKey(acc) || !map || typeof map !== 'object') continue;
+          const cleanAcc = sanitizeAccountKey(acc);
           const cleanMap = {};
           for (const [k, hex] of Object.entries(map)) {
             if (typeof k === 'string' && isValidHexColor(hex)) {
@@ -245,24 +291,28 @@
             }
           }
           if (Object.keys(cleanMap).length > 0) {
-            folderColors[acc] = cleanMap;
+            folderColors[cleanAcc] = cleanMap;
           }
         }
       }
       return {
         updatedAt,
         settings,
+        quotaPrefs,
         folderColors,
-        isLegacyPrefix: matchedPrefix === LEGACY_SETTINGS_URL_PREFIX
+        isLegacyPrefix: matchedPrefix !== SETTINGS_URL_PREFIX
       };
     } catch (_) {
       return null;
     }
   }
 
-  async function savePulledSettingsToLocal(remoteSettings, updatedAt) {
+  async function savePulledSettingsToLocal(remoteSettings, updatedAt, remoteQuotaPrefs = null) {
     if (!remoteSettings || typeof remoteSettings !== 'object') return false;
     const settingsLib = getSettingsLib();
+    const existingLocal = await storageGet(chrome.storage.local, [STORAGE_KEY]);
+    const prevTab = existingLocal[STORAGE_KEY]?.ui?.activePopupTab;
+
     const merged =
       settingsLib && typeof settingsLib.mergeSettings === 'function'
         ? settingsLib.mergeSettings(remoteSettings)
@@ -273,17 +323,30 @@
     } else {
       merged.folders.bookmarksSyncEnabled = true;
     }
+    if (prevTab && merged.ui && typeof merged.ui === 'object') {
+      merged.ui.activePopupTab = prevTab;
+    }
     if (settingsLib && settingsLib.version) {
       merged.schemaVersion = settingsLib.version;
     }
 
-    ignoreLocalSettingsEventsUntil = Date.now() + 2500;
-    await storageSet(chrome.storage.local, {
+    const toStore = {
       [STORAGE_KEY]: merged,
       [SETTINGS_UPDATED_AT_KEY]: updatedAt > 0 ? updatedAt : Date.now()
-    });
+    };
+    if (remoteQuotaPrefs && typeof remoteQuotaPrefs === 'object') {
+      const normQuota = normalizeQuotaPrefs(
+        remoteQuotaPrefs.refreshInterval,
+        remoteQuotaPrefs.promptRefreshThreshold
+      );
+      toStore[QUOTA_REFRESH_INTERVAL_KEY] = normQuota.refreshInterval;
+      toStore[QUOTA_PROMPT_THRESHOLD_KEY] = normQuota.promptRefreshThreshold;
+    }
+
+    ignoreLocalSettingsEventsUntil = Date.now() + 2500;
+    await storageSet(chrome.storage.local, toStore);
     ignoreLocalSettingsEventsUntil = Date.now() + 800;
-    // chrome.storage.onChanged notifies all open Gemini tabs automatically
+    // chrome.storage.onChanged notifies all open Gemini tabs, background alarms, and popup automatically
     return true;
   }
 
@@ -292,10 +355,9 @@
     const all = await storageGet(getFolderStorage(), null);
     const accounts = {};
 
-    const metaKeys = Object.keys(all).filter((k) => k.startsWith(META_PREFIX));
-    for (const mk of metaKeys) {
-      const acc = mk.slice(META_PREFIX.length);
-      if (!/^\d+$/.test(acc)) continue;
+    for (const mk of Object.keys(all)) {
+      const acc = parseAccountKeyFromMetaKey(mk);
+      if (!acc) continue;
       const order = Array.isArray(all[mk]?.order) ? all[mk].order : [];
       const folders = [];
       for (const fid of order) {
@@ -352,10 +414,11 @@
     const validItemKeys = new Set();
     const validMetaKeys = new Set();
 
-    for (const [acc, data] of Object.entries(accounts)) {
-      if (!/^\d+$/.test(acc)) continue;
+    for (const [rawAcc, data] of Object.entries(accounts)) {
+      if (!isValidAccountKey(rawAcc)) continue;
+      const acc = sanitizeAccountKey(rawAcc);
       const folders = data?.folders || [];
-      const metaKey = `${META_PREFIX}${acc}`;
+      const metaKey = getMetaKeyForAccount(acc);
       const keptOrder = [];
 
       for (const f of folders) {
@@ -403,7 +466,7 @@
     const keysToRemove = Object.keys(existingAll).filter(
       (k) =>
         (k.startsWith(ITEM_PREFIX) && !validItemKeys.has(k)) ||
-        (k.startsWith(META_PREFIX) && !validMetaKeys.has(k))
+        (isMetaKey(k) && !validMetaKeys.has(k))
     );
 
     ignoreStorageEventsUntil = Date.now() + 2500;
@@ -449,8 +512,10 @@
       return true;
     }
 
-    // Check for our account subfolders (u0, u1, ...) containing Gemini links
-    const accSubfolders = children.filter((c) => !c.url && /^u\d+$/i.test((c.title || '').trim()));
+    // Check for our account subfolders (email or legacy u0/u1) containing Gemini links
+    const accSubfolders = children.filter(
+      (c) => !c.url && Boolean(parseAccountKeyFromBookmarkFolderTitle(c.title))
+    );
     if (accSubfolders.length > 0) {
       const hasAnyGeminiLink = accSubfolders.some((accNode) =>
         (accNode.children || []).some(
@@ -462,11 +527,11 @@
       if (hasAnyGeminiLink || (savedRootId && subtree.id === savedRootId)) {
         return true;
       }
-      // For legacy/new title with empty u\d+ folders and no non-extension direct links
+      // For legacy/new title with empty account folders and strictly no personal bookmarks inside
       const nonExtensionDirectLinks = children.some(
         (c) => c.url && !isSettingsBookmarkUrl(c.url) && !parseGeminiConversationUrl(c.url)
       );
-      if (!nonExtensionDirectLinks) return true;
+      if (!nonExtensionDirectLinks && isStrictlyExtensionOnlySubtree(subtree)) return true;
     }
 
     return false;
@@ -483,7 +548,7 @@
         }
         continue;
       }
-      if (!/^u\d+$/i.test((child.title || '').trim())) {
+      if (!parseAccountKeyFromBookmarkFolderTitle(child.title)) {
         return false;
       }
       for (const fNode of child.children || []) {
@@ -628,9 +693,8 @@
     for (const subtree of subtrees) {
       for (const accNode of subtree.children || []) {
         if (accNode.url) continue;
-        const accMatch = String(accNode.title || '').trim().match(/^u(\d+)$/i);
-        if (!accMatch) continue;
-        const acc = accMatch[1];
+        const acc = parseAccountKeyFromBookmarkFolderTitle(accNode.title);
+        if (!acc) continue;
 
         if (!accounts[acc]) {
           accounts[acc] = { folders: [] };
@@ -760,7 +824,7 @@
     return false;
   }
 
-  async function reconcileBookmarks(accounts, settingsToSave, updatedAt) {
+  async function reconcileBookmarks(accounts, settingsToSave, updatedAt, quotaPrefsToSave = null) {
     const { primary, duplicates } = await findOrCreatePrimaryRoot(true);
     if (!primary) return false;
 
@@ -779,20 +843,22 @@
       const existingAccNodes = rootChildren.filter((n) => !n.url);
       const existingConfigNodes = rootChildren.filter((n) => isSettingsBookmarkUrl(n.url));
 
-      // Index existing u\d+ account folders; NEVER delete unknown personal subfolders inside "•"
-      const accNodeByIndex = new Map();
+      // Index existing account folders (email or legacy u\d+); NEVER delete unknown personal subfolders inside "•"
+      const accNodeByKey = new Map();
       for (const node of existingAccNodes) {
-        const m = String(node.title || '').trim().match(/^u(\d+)$/i);
-        if (m && !accNodeByIndex.has(m[1])) {
-          accNodeByIndex.set(m[1], node);
+        const key = parseAccountKeyFromBookmarkFolderTitle(node.title);
+        if (key && !accNodeByKey.has(key)) {
+          accNodeByKey.set(key, node);
         }
       }
 
-      const targetAccs = Object.keys(accounts).filter((a) => /^\d+$/.test(a));
+      const targetAccs = Object.keys(accounts)
+        .filter((a) => isValidAccountKey(a))
+        .map((a) => sanitizeAccountKey(a));
       const targetAccSet = new Set(targetAccs);
 
-      // Remove empty/obsolete u\d+ account folders ONLY if they contain no personal bookmarks
-      for (const [acc, node] of accNodeByIndex.entries()) {
+      // Remove empty/obsolete account folders ONLY if they contain no personal bookmarks
+      for (const [acc, node] of accNodeByKey.entries()) {
         if (!targetAccSet.has(acc) || (accounts[acc]?.folders || []).length === 0) {
           const hasPersonal = (node.children || []).some((ch) =>
             ch.url ? !parseGeminiConversationUrl(ch.url) : folderContainsPersonalBookmarks(ch)
@@ -800,7 +866,7 @@
           if (!hasPersonal) {
             try {
               await chrome.bookmarks.removeTree(node.id);
-              accNodeByIndex.delete(acc);
+              accNodeByKey.delete(acc);
             } catch (_) {}
           }
         }
@@ -810,13 +876,17 @@
         const targetFolders = accounts[acc]?.folders || [];
         if (targetFolders.length === 0) continue;
 
-        let accNode = accNodeByIndex.get(acc);
+        const desiredAccTitle = getBookmarkAccountFolderTitle(acc);
+        let accNode = accNodeByKey.get(acc);
         if (!accNode) {
           accNode = await chrome.bookmarks.create({
             parentId: primary.id,
-            title: `u${acc}`
+            title: desiredAccTitle
           });
           accNode.children = [];
+        } else if (accNode.title !== desiredAccTitle) {
+          await chrome.bookmarks.update(accNode.id, { title: desiredAccTitle });
+          accNode.title = desiredAccTitle;
         }
 
         const existingFolderNodes = (accNode.children || []).filter((n) => !n.url);
@@ -937,7 +1007,7 @@
         }
       }
 
-      // Reconcile the single Settings bookmark (migrating away from legacy gemini.google.com prefix)
+      // Reconcile the single Settings bookmark (migrating away from legacy prefixes to about:blank#gem-cfg=)
       if (settingsToSave) {
         const folderColors = extractFolderColors(accounts);
         const primaryConfigNode = existingConfigNodes[0] || null;
@@ -955,6 +1025,10 @@
         const existingSettingsSig = existingDecoded?.settings
           ? buildSettingsSignature(existingDecoded.settings)
           : '';
+        const desiredQuotaSig = quotaPrefsToSave ? buildQuotaPrefsSignature(quotaPrefsToSave) : '';
+        const existingQuotaSig = existingDecoded?.quotaPrefs
+          ? buildQuotaPrefsSignature(existingDecoded.quotaPrefs)
+          : '';
         const desiredColorsSig = stableStringify(folderColors);
         const existingColorsSig = stableStringify(existingDecoded?.folderColors || {});
 
@@ -962,12 +1036,14 @@
           !primaryConfigNode ||
           Boolean(existingDecoded?.isLegacyPrefix) ||
           desiredSettingsSig !== existingSettingsSig ||
+          desiredQuotaSig !== existingQuotaSig ||
           desiredColorsSig !== existingColorsSig;
 
         let activeConfigNode = primaryConfigNode;
         if (contentChanged) {
           const desiredUrl = encodeConfigBookmarkUrl({
             settings: settingsToSave,
+            quotaPrefs: quotaPrefsToSave,
             folderColors,
             updatedAt: updatedAt || Date.now()
           });
@@ -1034,9 +1110,15 @@
       try {
         const localData = await storageGet(chrome.storage.local, [
           STORAGE_KEY,
-          SETTINGS_UPDATED_AT_KEY
+          SETTINGS_UPDATED_AT_KEY,
+          QUOTA_REFRESH_INTERVAL_KEY,
+          QUOTA_PROMPT_THRESHOLD_KEY
         ]);
         const localSettings = localData[STORAGE_KEY] || null;
+        const localQuotaPrefs = normalizeQuotaPrefs(
+          localData[QUOTA_REFRESH_INTERVAL_KEY],
+          localData[QUOTA_PROMPT_THRESHOLD_KEY]
+        );
         const localUpdatedAt =
           typeof localData[SETTINGS_UPDATED_AT_KEY] === 'number'
             ? localData[SETTINGS_UPDATED_AT_KEY]
@@ -1060,7 +1142,12 @@
               await writeAccountsToStorage(targetAccounts, rawAll);
             }
           }
-          await reconcileBookmarks(targetAccounts, localSettings, localUpdatedAt || Date.now());
+          await reconcileBookmarks(
+            targetAccounts,
+            localSettings,
+            localUpdatedAt || Date.now(),
+            localQuotaPrefs
+          );
           return { ok: true, mode: 'push' };
         }
 
@@ -1094,13 +1181,25 @@
           if (remoteConfig?.settings) {
             const localSig = buildSettingsSignature(localSettings);
             const remoteSig = buildSettingsSignature(remoteConfig.settings);
+            const localQuotaSig = buildQuotaPrefsSignature(localQuotaPrefs);
+            const remoteQuotaSig = remoteConfig.quotaPrefs
+              ? buildQuotaPrefsSignature(remoteConfig.quotaPrefs)
+              : localQuotaSig;
             // Respect updatedAt timestamps so stale remote configs don't clobber newer local edits
             const isRemoteNewerOrEqual =
               !localUpdatedAt ||
               !remoteConfig.updatedAt ||
               remoteConfig.updatedAt >= localUpdatedAt;
-            if (isRemoteNewerOrEqual && remoteSig && remoteSig !== localSig) {
-              await savePulledSettingsToLocal(remoteConfig.settings, remoteConfig.updatedAt);
+            if (
+              isRemoteNewerOrEqual &&
+              remoteSig &&
+              (remoteSig !== localSig || remoteQuotaSig !== localQuotaSig)
+            ) {
+              await savePulledSettingsToLocal(
+                remoteConfig.settings,
+                remoteConfig.updatedAt,
+                remoteConfig.quotaPrefs
+              );
               settingsUpdated = true;
             }
           }
@@ -1132,27 +1231,44 @@
         }
 
         let winningSettings = localSettings;
+        let winningQuotaPrefs = localQuotaPrefs;
         let winningUpdatedAt = localUpdatedAt || Date.now();
         let settingsUpdated = false;
 
         if (remoteConfig?.settings) {
           const localSig = buildSettingsSignature(localSettings);
           const remoteSig = buildSettingsSignature(remoteConfig.settings);
+          const localQuotaSig = buildQuotaPrefsSignature(localQuotaPrefs);
+          const remoteQuotaSig = remoteConfig.quotaPrefs
+            ? buildQuotaPrefsSignature(remoteConfig.quotaPrefs)
+            : localQuotaSig;
           const shouldAdoptRemote =
             !localUpdatedAt ||
             (remoteConfig.updatedAt > 0 && remoteConfig.updatedAt > localUpdatedAt);
 
           if (shouldAdoptRemote && remoteSig) {
             winningSettings = remoteConfig.settings;
+            if (remoteConfig.quotaPrefs) {
+              winningQuotaPrefs = remoteConfig.quotaPrefs;
+            }
             winningUpdatedAt = remoteConfig.updatedAt || Date.now();
-            if (remoteSig !== localSig) {
-              await savePulledSettingsToLocal(remoteConfig.settings, winningUpdatedAt);
+            if (remoteSig !== localSig || remoteQuotaSig !== localQuotaSig) {
+              await savePulledSettingsToLocal(
+                remoteConfig.settings,
+                winningUpdatedAt,
+                remoteConfig.quotaPrefs
+              );
               settingsUpdated = true;
             }
           }
         }
 
-        await reconcileBookmarks(mergedAccounts, winningSettings, winningUpdatedAt);
+        await reconcileBookmarks(
+          mergedAccounts,
+          winningSettings,
+          winningUpdatedAt,
+          winningQuotaPrefs
+        );
 
         let folderCount = 0;
         let chatCount = 0;
@@ -1170,8 +1286,8 @@
     });
   }
 
-  function schedulePush(delayMs = 450) {
-    if (syncEnabledCache === false) return;
+  function schedulePush(delayMs = 450, { forceCheck = false } = {}) {
+    if (!forceCheck && syncEnabledCache === false) return;
     if (pushDebounceTimer) clearTimeout(pushDebounceTimer);
     pushDebounceTimer = setTimeout(() => {
       pushDebounceTimer = null;
@@ -1336,7 +1452,7 @@
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'sync' || areaName === 'local') {
       const hasFolderChange = Object.keys(changes).some(
-        (k) => k.startsWith(META_PREFIX) || k.startsWith(ITEM_PREFIX)
+        (k) => isMetaKey(k) || k.startsWith(ITEM_PREFIX)
       );
       if (hasFolderChange && Date.now() >= ignoreStorageEventsUntil) {
         schedulePush(450);
@@ -1357,8 +1473,26 @@
       if (nextSig && nextSig !== prevSig) {
         storageSet(chrome.storage.local, { [SETTINGS_UPDATED_AT_KEY]: Date.now() });
         if (nextEnabled) {
-          schedulePush(900);
+          schedulePush(900, { forceCheck: true });
         }
+      }
+      return;
+    }
+
+    if (
+      areaName === 'local' &&
+      (changes[QUOTA_REFRESH_INTERVAL_KEY] || changes[QUOTA_PROMPT_THRESHOLD_KEY])
+    ) {
+      if (Date.now() < ignoreLocalSettingsEventsUntil) return;
+      const intervalChanged =
+        changes[QUOTA_REFRESH_INTERVAL_KEY] &&
+        changes[QUOTA_REFRESH_INTERVAL_KEY].oldValue !== changes[QUOTA_REFRESH_INTERVAL_KEY].newValue;
+      const thresholdChanged =
+        changes[QUOTA_PROMPT_THRESHOLD_KEY] &&
+        changes[QUOTA_PROMPT_THRESHOLD_KEY].oldValue !== changes[QUOTA_PROMPT_THRESHOLD_KEY].newValue;
+      if (intervalChanged || thresholdChanged) {
+        storageSet(chrome.storage.local, { [SETTINGS_UPDATED_AT_KEY]: Date.now() });
+        schedulePush(900);
       }
     }
   });

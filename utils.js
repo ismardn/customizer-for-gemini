@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 3;
+  const UTILS_VERSION = 4;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -65,6 +65,85 @@
       if (baseMatch) return baseMatch[1];
     }
     return '0';
+  }
+
+  const STRICT_EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+  const EMBEDDED_EMAIL_RE = /([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/;
+  const PAREN_EMAIL_RE = /\(([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)\)/;
+  const CHAT_CONTENT_EXCLUDE_SELECTOR =
+    'chat-window, main, conversations-list, message-content, user-query, model-response, [data-test-id="conversation"]';
+
+  function normalizeDetectedEmail(raw) {
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw.trim().toLowerCase();
+    if (!cleaned || cleaned.length > 120) return null;
+    return STRICT_EMAIL_RE.test(cleaned) ? cleaned : null;
+  }
+
+  function extractEmailFromAccountLabel(text) {
+    if (typeof text !== 'string' || !text.includes('@')) return null;
+    const parenMatch = text.match(PAREN_EMAIL_RE);
+    if (parenMatch) {
+      const valid = normalizeDetectedEmail(parenMatch[1]);
+      if (valid) return valid;
+    }
+    const plainMatch = text.match(EMBEDDED_EMAIL_RE);
+    if (plainMatch) {
+      return normalizeDetectedEmail(plainMatch[1]);
+    }
+    return null;
+  }
+
+  function getActiveAccountEmail() {
+    if (typeof document === 'undefined') return null;
+
+    // 1. Live Google OneBar account button (reflects active DOM account across all locales)
+    const oneBarSelectors = [
+      'a[href*="SignOutOptions"][aria-label*="@"]',
+      'a[href*="accounts.google.com"][aria-label*="@"]',
+      'a.gb_B[aria-label*="@"]',
+      'a.gb_A[aria-label*="@"]',
+      '#gb [aria-label*="@"]',
+      '[data-ogsr-up] [aria-label*="@"]',
+      'header [aria-label*="@"]',
+      'button[aria-label*="@"][aria-label*="Google"]'
+    ];
+
+    for (const selector of oneBarSelectors) {
+      let nodes;
+      try {
+        nodes = document.querySelectorAll(selector);
+      } catch (_) {
+        continue;
+      }
+      for (const el of nodes) {
+        if (el.closest(CHAT_CONTENT_EXCLUDE_SELECTOR)) continue;
+        const fromData = normalizeDetectedEmail(el.getAttribute('data-email'));
+        if (fromData) return fromData;
+        const fromAria = extractEmailFromAccountLabel(el.getAttribute('aria-label') || '');
+        if (fromAria) return fromAria;
+        const fromTitle = extractEmailFromAccountLabel(el.getAttribute('title') || '');
+        if (fromTitle) return fromTitle;
+      }
+    }
+
+    // 2. Google Wiz bootstrap inline <script> ("oPEP7c" holds the active authenticated user's email)
+    try {
+      const scripts = document.scripts || [];
+      for (let i = 0; i < scripts.length; i++) {
+        const script = scripts[i];
+        if (!script || script.src) continue;
+        const txt = script.textContent;
+        if (!txt || !txt.includes('oPEP7c')) continue;
+        const match = txt.match(/"oPEP7c"\s*:\s*"([^"\\]{3,120}@[^"\\]{2,120})"/);
+        if (match && match[1]) {
+          const valid = normalizeDetectedEmail(match[1]);
+          if (valid) return valid;
+        }
+      }
+    } catch (_) {}
+
+    return null;
   }
 
   function isNavigationSidebarOpen() {
@@ -612,6 +691,7 @@
     debounce,
     getInitialLocationState,
     getActiveAccountIndex,
+    getActiveAccountEmail,
     isNavigationSidebarOpen,
     getQuotaStatusClass,
     formatToEnglishDateString,

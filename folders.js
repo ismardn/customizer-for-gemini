@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 8;
+  const FOLDERS_VERSION = 10;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -17,9 +17,8 @@
   if (!common) return;
 
   const {
-    META_PREFIX,
     ITEM_PREFIX,
-    LOCAL_COLLAPSED_PREFIX,
+    LOCAL_ACCOUNT_MAP_KEY,
     MAX_SYNC_ITEM_BYTES,
     FOLDER_COLORS,
     getFolderStorage,
@@ -27,9 +26,15 @@
     storageSet: commonStorageSet,
     storageRemove: commonStorageRemove,
     estimateSyncItemBytes,
+    normalizeName,
     sanitizeTitle: commonSanitizeTitle,
     isValidHexColor,
+    normalizeAccountEmail,
+    isEmailAccountKey,
     sanitizeAccountIndex,
+    sanitizeAccountKey,
+    getMetaKeyForAccount,
+    getLocalCollapsedKeyForAccount,
     sanitizeConvId,
     normalizeGeminiPath,
     buildGeminiBookmarkUrl,
@@ -38,6 +43,8 @@
 
   const STORAGE_KEY = settingsLib ? settingsLib.STORAGE_KEY : 'customizerSettings';
   const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
+  const getActiveAccountEmail = utils && utils.getActiveAccountEmail ? utils.getActiveAccountEmail : () => null;
+  const waitForCondition = utils && utils.waitForCondition ? utils.waitForCondition : null;
   const onSpaNavigate = utils ? utils.onSpaNavigate : () => () => {};
   const showToast = utils ? utils.showToast : () => {};
   const log = utils ? utils.log : () => {};
@@ -76,7 +83,10 @@
 
   let foldersEnabled = true;
   let hideFiledInRecents = false;
-  let activeAccount = sanitizeAccountIndex(getActiveAccountIndex());
+  let activeAccountIndex = sanitizeAccountIndex(getActiveAccountIndex());
+  let activeAccountKey = activeAccountIndex;
+  let accountResolveGen = 0;
+  let migrationQueue = Promise.resolve();
 
   let folderOrder = [];
   let foldersById = new Map(); // folderId -> { id, acc, name, color, collapsed, items: [{ id, title, path }] }
@@ -92,6 +102,7 @@
   let modalState = null;
   let deleteModalFolderId = null;
   let draggingFolderId = null;
+  let draggingConv = null; // { id, folderId } when dragging a conversation from a folder
 
   let recentsObserver = null;
   let observedRecentsRoot = null;
@@ -122,16 +133,230 @@
     return commonStorageRemove(getFolderStorage(), keys);
   }
 
-  function getMetaKey(acc = activeAccount) {
-    return `${META_PREFIX}${sanitizeAccountIndex(acc)}`;
+  function getMetaKey(acc = activeAccountKey) {
+    return getMetaKeyForAccount(acc);
   }
 
   function getItemKey(folderId) {
     return `${ITEM_PREFIX}${folderId}`;
   }
 
-  function getLocalCollapsedKey(acc = activeAccount) {
-    return `${LOCAL_COLLAPSED_PREFIX}${sanitizeAccountIndex(acc)}`;
+  function getLocalCollapsedKey(acc = activeAccountKey) {
+    return getLocalCollapsedKeyForAccount(acc);
+  }
+
+  async function readCachedAccountEmail(accIdx) {
+    const safeIdx = sanitizeAccountIndex(accIdx);
+    const res = await commonStorageGet(chrome.storage.local, [LOCAL_ACCOUNT_MAP_KEY]);
+    const map = res[LOCAL_ACCOUNT_MAP_KEY];
+    if (!map || typeof map !== 'object') return null;
+    return normalizeAccountEmail(map[safeIdx]);
+  }
+
+  async function saveCachedAccountEmail(accIdx, email) {
+    const safeIdx = sanitizeAccountIndex(accIdx);
+    const cleanEmail = normalizeAccountEmail(email);
+    if (!cleanEmail) return;
+    const res = await commonStorageGet(chrome.storage.local, [LOCAL_ACCOUNT_MAP_KEY]);
+    const existing =
+      res[LOCAL_ACCOUNT_MAP_KEY] && typeof res[LOCAL_ACCOUNT_MAP_KEY] === 'object'
+        ? { ...res[LOCAL_ACCOUNT_MAP_KEY] }
+        : {};
+    if (existing[safeIdx] === cleanEmail) return;
+    existing[safeIdx] = cleanEmail;
+    await commonStorageSet(chrome.storage.local, { [LOCAL_ACCOUNT_MAP_KEY]: existing });
+  }
+
+  function migrateLegacyAccountIfNeeded(numericIdx, emailKey) {
+    const safeIdx = sanitizeAccountIndex(numericIdx);
+    const cleanEmail = normalizeAccountEmail(emailKey);
+    if (!cleanEmail) return Promise.resolve(false);
+
+    const job = async () => {
+      const legacyMetaKey = getMetaKeyForAccount(safeIdx);
+      const emailMetaKey = getMetaKeyForAccount(cleanEmail);
+      const metaRes = await storageGet([legacyMetaKey, emailMetaKey]);
+      const legacyMeta = metaRes[legacyMetaKey];
+      if (!legacyMeta || typeof legacyMeta !== 'object') return false;
+
+      const legacyOrder = Array.isArray(legacyMeta.order)
+        ? legacyMeta.order.filter((id) => typeof id === 'string')
+        : [];
+      if (legacyOrder.length === 0) {
+        await storageRemove([legacyMetaKey]);
+        return false;
+      }
+
+      const emailMeta = metaRes[emailMetaKey];
+      const existingEmailOrder = Array.isArray(emailMeta?.order)
+        ? emailMeta.order.filter((id) => typeof id === 'string')
+        : [];
+
+      const allIds = [...new Set([...existingEmailOrder, ...legacyOrder])];
+      const itemsRes = await storageGet(allIds.map(getItemKey));
+
+      const nextOrder = [];
+      const folderById = new Map();
+      const folderByNormName = new Map();
+      const dirtyFolderIds = new Set();
+      const keysToRemove = [legacyMetaKey];
+
+      const sanitizeFolderRecord = (folderId, raw) => {
+        if (!raw || typeof raw !== 'object' || !raw.name) return null;
+        const cleanItems = [];
+        if (Array.isArray(raw.items)) {
+          for (const it of raw.items) {
+            if (!it) continue;
+            const safeId = sanitizeConvId(it.id);
+            const safePath = normalizeGeminiPath(it.path, safeId);
+            if (!safeId || !safePath) continue;
+            cleanItems.push({
+              id: safeId,
+              title: sanitizeTitle(it.title) || 'Untitled chat',
+              path: safePath
+            });
+          }
+        }
+        return {
+          id: folderId,
+          acc: cleanEmail,
+          name: sanitizeTitle(raw.name).slice(0, 60) || 'Folder',
+          color: sanitizeColor(raw.color),
+          items: cleanItems
+        };
+      };
+
+      for (const fid of existingEmailOrder) {
+        const rec = sanitizeFolderRecord(fid, itemsRes[getItemKey(fid)]);
+        if (!rec) continue;
+        nextOrder.push(fid);
+        folderById.set(fid, rec);
+        const norm = normalizeName(rec.name);
+        if (norm && !folderByNormName.has(norm)) {
+          folderByNormName.set(norm, rec);
+        }
+      }
+
+      for (const legacyId of legacyOrder) {
+        if (folderById.has(legacyId)) continue;
+        const legacyRec = sanitizeFolderRecord(legacyId, itemsRes[getItemKey(legacyId)]);
+        if (!legacyRec) continue;
+
+        const norm = normalizeName(legacyRec.name);
+        const existingSameName = norm ? folderByNormName.get(norm) : null;
+        if (existingSameName) {
+          const seenIds = new Set(existingSameName.items.map((it) => it.id));
+          let addedAny = false;
+          for (const it of legacyRec.items) {
+            if (seenIds.has(it.id)) continue;
+            existingSameName.items.push(it);
+            if (estimateSyncItemBytes(getItemKey(existingSameName.id), existingSameName) > MAX_SYNC_ITEM_BYTES) {
+              existingSameName.items.pop();
+              break;
+            }
+            seenIds.add(it.id);
+            addedAny = true;
+          }
+          if (addedAny) dirtyFolderIds.add(existingSameName.id);
+          keysToRemove.push(getItemKey(legacyId));
+        } else {
+          nextOrder.push(legacyId);
+          folderById.set(legacyId, legacyRec);
+          if (norm) folderByNormName.set(norm, legacyRec);
+          dirtyFolderIds.add(legacyId);
+        }
+      }
+
+      const payload = {
+        [emailMetaKey]: {
+          v: 1,
+          order: nextOrder
+        }
+      };
+      for (const fid of dirtyFolderIds) {
+        const rec = folderById.get(fid);
+        if (!rec) continue;
+        const itemKey = getItemKey(fid);
+        while (rec.items.length > 0 && estimateSyncItemBytes(itemKey, rec) > MAX_SYNC_ITEM_BYTES) {
+          rec.items.pop();
+        }
+        payload[itemKey] = rec;
+      }
+
+      const writeRes = await storageSet(payload);
+      if (!writeRes.ok) return false;
+
+      // Only remove legacy keys after the email-keyed data is safely persisted
+      await storageRemove(keysToRemove);
+
+      // Migrate device-local collapsed state too
+      const legacyCollapsedKey = getLocalCollapsedKeyForAccount(safeIdx);
+      const emailCollapsedKey = getLocalCollapsedKeyForAccount(cleanEmail);
+      const collapsedRes = await commonStorageGet(chrome.storage.local, [
+        legacyCollapsedKey,
+        emailCollapsedKey
+      ]);
+      const legacyCollapsed = collapsedRes[legacyCollapsedKey];
+      if (legacyCollapsed && typeof legacyCollapsed === 'object') {
+        const mergedCollapsed = {
+          ...legacyCollapsed,
+          ...(collapsedRes[emailCollapsedKey] && typeof collapsedRes[emailCollapsedKey] === 'object'
+            ? collapsedRes[emailCollapsedKey]
+            : {})
+        };
+        await commonStorageSet(chrome.storage.local, { [emailCollapsedKey]: mergedCollapsed });
+        await commonStorageRemove(chrome.storage.local, [legacyCollapsedKey]);
+      }
+
+      return true;
+    };
+
+    const next = migrationQueue.then(job, job);
+    migrationQueue = next.catch(() => {});
+    return next;
+  }
+
+  async function resolveActiveAccountAndLoad() {
+    const myResolveGen = ++accountResolveGen;
+    activeAccountIndex = sanitizeAccountIndex(getActiveAccountIndex());
+
+    const detectedNow = normalizeAccountEmail(getActiveAccountEmail());
+    if (detectedNow) {
+      activeAccountKey = detectedNow;
+      saveCachedAccountEmail(activeAccountIndex, detectedNow);
+      await migrateLegacyAccountIfNeeded(activeAccountIndex, detectedNow);
+      if (tornDown || myResolveGen !== accountResolveGen) return;
+      await loadFoldersForAccount(activeAccountKey);
+      return;
+    }
+
+    const cachedEmail = await readCachedAccountEmail(activeAccountIndex);
+    if (tornDown || myResolveGen !== accountResolveGen) return;
+
+    activeAccountKey = cachedEmail || activeAccountIndex;
+    await loadFoldersForAccount(activeAccountKey);
+    if (tornDown || myResolveGen !== accountResolveGen || !waitForCondition) return;
+
+    // Wait in the background for Google OneBar to mount so initial sidebar rendering is never delayed
+    waitForCondition(
+      () => (tornDown || myResolveGen !== accountResolveGen ? '__abort__' : getActiveAccountEmail()),
+      10000,
+      350
+    ).then(async (lateResult) => {
+      if (tornDown || myResolveGen !== accountResolveGen || lateResult === '__abort__') return;
+
+      const normalizedLate = normalizeAccountEmail(lateResult);
+      if (!normalizedLate) return;
+
+      saveCachedAccountEmail(activeAccountIndex, normalizedLate);
+      const migrated = await migrateLegacyAccountIfNeeded(activeAccountIndex, normalizedLate);
+      if (tornDown || myResolveGen !== accountResolveGen) return;
+
+      if (normalizedLate !== activeAccountKey || migrated) {
+        activeAccountKey = normalizedLate;
+        await loadFoldersForAccount(activeAccountKey);
+      }
+    });
   }
 
   function sanitizeTitle(raw) {
@@ -159,7 +384,7 @@
   }
 
   function persistLocalCollapsedState() {
-    const key = getLocalCollapsedKey(activeAccount);
+    const key = getLocalCollapsedKey(activeAccountKey);
     return commonStorageSet(chrome.storage.local, { [key]: collapsedByFolderId });
   }
 
@@ -240,8 +465,8 @@
   }
 
   // --- Load & Persist Folders ---
-  async function loadFoldersForAccount(acc = activeAccount) {
-    const safeAcc = sanitizeAccountIndex(acc);
+  async function loadFoldersForAccount(acc = activeAccountKey) {
+    const safeAcc = sanitizeAccountKey(acc);
     const myGen = ++loadGeneration;
     const metaKey = getMetaKey(safeAcc);
     const collapsedKey = getLocalCollapsedKey(safeAcc);
@@ -250,7 +475,7 @@
       storageGet([metaKey]),
       commonStorageGet(chrome.storage.local, [collapsedKey])
     ]);
-    if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccount) return;
+    if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccountKey) return;
 
     const localCollapsed =
       localCollapsedRes[collapsedKey] && typeof localCollapsedRes[collapsedKey] === 'object'
@@ -272,7 +497,7 @@
 
     const itemKeys = order.map(getItemKey);
     const itemsRes = await storageGet(itemKeys);
-    if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccount) return;
+    if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccountKey) return;
 
     const nextOrder = [];
     const nextMap = new Map();
@@ -301,7 +526,7 @@
           : true;
       nextMap.set(folderId, {
         id: folderId,
-        acc: sanitizeAccountIndex(raw.acc || safeAcc),
+        acc: sanitizeAccountKey(raw.acc || safeAcc),
         name: sanitizeTitle(raw.name) || 'Folder',
         color: sanitizeColor(raw.color),
         collapsed: isCollapsed,
@@ -320,7 +545,7 @@
     // Device-local `collapsed` state is intentionally omitted from sync storage
     return {
       id: folder.id,
-      acc: sanitizeAccountIndex(folder.acc || activeAccount),
+      acc: sanitizeAccountKey(folder.acc || activeAccountKey),
       name: folder.name,
       color: folder.color,
       items: folder.items
@@ -344,7 +569,7 @@
 
   async function persistMeta() {
     const res = await storageSet({
-      [getMetaKey(activeAccount)]: {
+      [getMetaKey(activeAccountKey)]: {
         v: 1,
         order: folderOrder
       }
@@ -361,7 +586,7 @@
     if (!cleanName) return null;
     const folder = {
       id: generateFolderId(),
-      acc: activeAccount,
+      acc: activeAccountKey,
       name: cleanName,
       color: sanitizeColor(color),
       collapsed: true,
@@ -453,13 +678,55 @@
     return true;
   }
 
+  async function reorderConversationInFolder(folderId, sourceConvId, targetConvId, position = 'before') {
+    if (!folderId || !sourceConvId || !targetConvId || sourceConvId === targetConvId) return false;
+    const folder = foldersById.get(folderId);
+    if (!folder || !Array.isArray(folder.items)) return false;
+
+    const fromIdx = folder.items.findIndex((it) => it.id === sourceConvId);
+    const initialTargetIdx = folder.items.findIndex((it) => it.id === targetConvId);
+    if (fromIdx === -1 || initialTargetIdx === -1) return false;
+
+    const movingItem = folder.items[fromIdx];
+    const nextItems = folder.items.filter((it) => it.id !== sourceConvId);
+    const targetIdx = nextItems.findIndex((it) => it.id === targetConvId);
+    if (targetIdx === -1) return false;
+
+    const insertIdx = position === 'after' ? targetIdx + 1 : targetIdx;
+    nextItems.splice(insertIdx, 0, movingItem);
+
+    // Skip if order did not actually change
+    if (nextItems.every((it, idx) => it.id === folder.items[idx]?.id)) {
+      return false;
+    }
+
+    const prevItems = folder.items;
+    folder.items = nextItems;
+    renderFoldersSection();
+    const ok = await persistFolder(folder);
+    if (!ok) {
+      folder.items = prevItems;
+      renderFoldersSection();
+      return false;
+    }
+    return true;
+  }
+
   async function addConversationToFolder(folderId, conv, options = {}) {
-    const { silent = false, moveFromFolderId = null } = options;
+    const {
+      silent = false,
+      moveFromFolderId = null,
+      targetConvId = null,
+      position = 'before'
+    } = options;
     const folder = foldersById.get(folderId);
     if (!folder || !conv || !conv.id) return false;
 
     const existing = folder.items.find((it) => it.id === conv.id);
     if (existing) {
+      if (targetConvId && targetConvId !== conv.id) {
+        return reorderConversationInFolder(folderId, conv.id, targetConvId, position);
+      }
       if (conv.title && existing.title !== conv.title) {
         existing.title = sanitizeTitle(conv.title);
         await persistFolder(folder);
@@ -474,14 +741,24 @@
     const safePath = normalizeGeminiPath(conv.path, safeConvId);
     if (!safeConvId || !safePath) return false;
 
-    const nextItems = [
-      {
-        id: safeConvId,
-        title: sanitizeTitle(conv.title) || 'Untitled chat',
-        path: safePath
-      },
-      ...folder.items
-    ];
+    const newItem = {
+      id: safeConvId,
+      title: sanitizeTitle(conv.title) || 'Untitled chat',
+      path: safePath
+    };
+
+    const nextItems = [...folder.items];
+    if (targetConvId) {
+      const targetIdx = nextItems.findIndex((it) => it.id === targetConvId);
+      if (targetIdx !== -1) {
+        const insertIdx = position === 'after' ? targetIdx + 1 : targetIdx;
+        nextItems.splice(insertIdx, 0, newItem);
+      } else {
+        nextItems.unshift(newItem);
+      }
+    } else {
+      nextItems.unshift(newItem);
+    }
 
     const candidate = { ...folder, collapsed: false, items: nextItems };
     const ok = await persistFolder(candidate);
@@ -713,6 +990,13 @@
     // Otherwise let the native <a href="/u/X/app/ID"> navigate cleanly
   }
 
+  function clearAllDragIndicators() {
+    if (!sectionEl) return;
+    sectionEl
+      .querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-target')
+      .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-target'));
+  }
+
   function renderFoldersSection() {
     if (!foldersEnabled) {
       if (sectionEl && sectionEl.isConnected) sectionEl.remove();
@@ -824,11 +1108,7 @@
       row.addEventListener('dragend', () => {
         draggingFolderId = null;
         folderBlock.classList.remove('is-dragging-folder');
-        if (sectionEl) {
-          sectionEl
-            .querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-target')
-            .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-target'));
-        }
+        clearAllDragIndicators();
       });
 
       folderBlock.addEventListener('dragover', (e) => {
@@ -851,11 +1131,14 @@
           return;
         }
 
-        if (!e.dataTransfer?.types?.includes(DRAG_MIME)) return;
+        if (!draggingConv && !e.dataTransfer?.types?.includes(DRAG_MIME)) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
-        if (!folderBlock.classList.contains('is-drop-target')) {
+        const isSameFolderDrag = Boolean(draggingConv && draggingConv.folderId === folder.id);
+        if (!isSameFolderDrag && !folderBlock.classList.contains('is-drop-target')) {
           folderBlock.classList.add('is-drop-target');
+        } else if (isSameFolderDrag && folderBlock.classList.contains('is-drop-target')) {
+          folderBlock.classList.remove('is-drop-target');
         }
       });
 
@@ -864,12 +1147,14 @@
         if (e.relatedTarget && folderBlock.contains(e.relatedTarget)) return;
         folderBlock.classList.remove('is-drop-target');
         row.classList.remove('is-drop-before', 'is-drop-after');
+        folderBlock
+          .querySelectorAll('.gem-folder-item.is-drop-before, .gem-folder-item.is-drop-after')
+          .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after'));
       });
 
       folderBlock.addEventListener('drop', (e) => {
         const dropAfter = row.classList.contains('is-drop-after');
-        folderBlock.classList.remove('is-drop-target');
-        row.classList.remove('is-drop-before', 'is-drop-after');
+        clearAllDragIndicators();
 
         const folderSourceId =
           draggingFolderId || e.dataTransfer?.getData(FOLDER_DRAG_MIME) || '';
@@ -881,11 +1166,23 @@
         }
 
         const raw = e.dataTransfer?.getData(DRAG_MIME);
+        draggingConv = null;
         if (!raw) return;
         e.preventDefault();
         try {
           const payload = JSON.parse(raw);
           if (payload && payload.id) {
+            if (payload.fromFolderId === folder.id) {
+              // Dropping a conversation on its own folder header moves it to the top
+              if (
+                row.contains(e.target) &&
+                folder.items.length > 0 &&
+                folder.items[0].id !== payload.id
+              ) {
+                reorderConversationInFolder(folder.id, payload.id, folder.items[0].id, 'before');
+              }
+              return;
+            }
             addConversationToFolder(
               folder.id,
               { id: payload.id, title: payload.title, path: payload.path },
@@ -919,7 +1216,9 @@
 
             itemRow.addEventListener('dragstart', (e) => {
               if (!e.dataTransfer) return;
-              e.dataTransfer.effectAllowed = 'move';
+              e.stopPropagation();
+              draggingConv = { id: item.id, folderId: folder.id };
+              e.dataTransfer.effectAllowed = 'copyMove';
               e.dataTransfer.setData(
                 DRAG_MIME,
                 JSON.stringify({
@@ -929,17 +1228,95 @@
                   fromFolderId: folder.id
                 })
               );
+              const fullUrl = buildGeminiBookmarkUrl(activeAccountKey, item.path, item.id);
+              if (fullUrl) {
+                e.dataTransfer.setData('text/uri-list', fullUrl);
+                e.dataTransfer.setData('text/plain', fullUrl);
+              }
               itemRow.classList.add('is-dragging');
             });
 
             itemRow.addEventListener('dragend', () => {
+              draggingConv = null;
               itemRow.classList.remove('is-dragging');
+              clearAllDragIndicators();
+            });
+
+            itemRow.addEventListener('dragover', (e) => {
+              const isFolderDrag =
+                Boolean(draggingFolderId) || Boolean(e.dataTransfer?.types?.includes(FOLDER_DRAG_MIME));
+              if (isFolderDrag) return;
+              if (!draggingConv && !e.dataTransfer?.types?.includes(DRAG_MIME)) return;
+
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+
+              const isSelf =
+                Boolean(draggingConv && draggingConv.id === item.id && draggingConv.folderId === folder.id);
+              const isSameFolder = Boolean(draggingConv && draggingConv.folderId === folder.id);
+              folderBlock.classList.toggle('is-drop-target', !isSameFolder);
+
+              if (isSelf) {
+                itemRow.classList.remove('is-drop-before', 'is-drop-after');
+                return;
+              }
+
+              const rect = itemRow.getBoundingClientRect();
+              const dropAfter = e.clientY >= rect.top + rect.height / 2;
+              if (dropAfter && !itemRow.classList.contains('is-drop-after')) {
+                itemRow.classList.add('is-drop-after');
+                itemRow.classList.remove('is-drop-before');
+              } else if (!dropAfter && !itemRow.classList.contains('is-drop-before')) {
+                itemRow.classList.add('is-drop-before');
+                itemRow.classList.remove('is-drop-after');
+              }
+            });
+
+            itemRow.addEventListener('dragleave', (e) => {
+              if (e.relatedTarget && itemRow.contains(e.relatedTarget)) return;
+              itemRow.classList.remove('is-drop-before', 'is-drop-after');
+            });
+
+            itemRow.addEventListener('drop', (e) => {
+              const isFolderDrag =
+                Boolean(draggingFolderId) || Boolean(e.dataTransfer?.types?.includes(FOLDER_DRAG_MIME));
+              if (isFolderDrag) return;
+
+              const raw = e.dataTransfer?.getData(DRAG_MIME);
+              const dropAfter = itemRow.classList.contains('is-drop-after');
+              const position = dropAfter ? 'after' : 'before';
+              draggingConv = null;
+              clearAllDragIndicators();
+              if (!raw) return;
+
+              e.preventDefault();
+              e.stopPropagation();
+              try {
+                const payload = JSON.parse(raw);
+                if (payload && payload.id) {
+                  if (payload.fromFolderId === folder.id) {
+                    reorderConversationInFolder(folder.id, payload.id, item.id, position);
+                  } else {
+                    addConversationToFolder(
+                      folder.id,
+                      { id: payload.id, title: payload.title, path: payload.path },
+                      {
+                        moveFromFolderId: payload.fromFolderId || null,
+                        targetConvId: item.id,
+                        position
+                      }
+                    );
+                  }
+                }
+              } catch (_) {}
             });
 
             const link = document.createElement('a');
             link.className = 'gem-folder-item-link';
-            link.href = `/u/${activeAccount}${item.path}`;
+            link.href = `/u/${activeAccountIndex}${item.path}`;
             link.title = item.title;
+            link.setAttribute('draggable', 'false');
             link.appendChild(createSvg(ICONS.chat, 'gem-folder-item-icon', 12));
 
             const label = document.createElement('span');
@@ -1490,7 +1867,7 @@
           if (!liveInfo) return;
           e.dataTransfer.effectAllowed = 'copyMove';
           e.dataTransfer.setData(DRAG_MIME, JSON.stringify(liveInfo));
-          const fullUrl = buildGeminiBookmarkUrl(activeAccount, liveInfo.path, liveInfo.id);
+          const fullUrl = buildGeminiBookmarkUrl(activeAccountKey, liveInfo.path, liveInfo.id);
           if (fullUrl) {
             e.dataTransfer.setData('text/uri-list', fullUrl);
             e.dataTransfer.setData('text/plain', fullUrl);
@@ -1727,16 +2104,16 @@
     }
     if (areaName === 'sync' || areaName === 'local') {
       if (Date.now() < ignoreSyncEchoUntil) return;
-      const currentMetaKey = getMetaKey(activeAccount);
-      const hasRelevantFolderChange = Object.keys(changes).some(
-        (k) =>
-          k === currentMetaKey ||
-          (k.startsWith(ITEM_PREFIX) &&
-            (foldersById.has(k.slice(ITEM_PREFIX.length)) ||
-              changes[k]?.newValue?.acc === activeAccount))
-      );
+      const currentMetaKey = getMetaKey(activeAccountKey);
+      const hasRelevantFolderChange = Object.keys(changes).some((k) => {
+        if (k === currentMetaKey) return true;
+        if (!k.startsWith(ITEM_PREFIX)) return false;
+        if (foldersById.has(k.slice(ITEM_PREFIX.length))) return true;
+        const nextAcc = changes[k]?.newValue?.acc;
+        return nextAcc !== undefined && sanitizeAccountKey(nextAcc) === activeAccountKey;
+      });
       if (hasRelevantFolderChange) {
-        loadFoldersForAccount(activeAccount);
+        loadFoldersForAccount(activeAccountKey);
       }
     }
   }
@@ -1749,10 +2126,9 @@
   }
 
   function handleSpaNavigation() {
-    const nextAcc = sanitizeAccountIndex(getActiveAccountIndex());
-    if (nextAcc !== activeAccount) {
-      activeAccount = nextAcc;
-      loadFoldersForAccount(activeAccount);
+    const nextIdx = sanitizeAccountIndex(getActiveAccountIndex());
+    if (nextIdx !== activeAccountIndex || (!isEmailAccountKey(activeAccountKey) && getActiveAccountEmail())) {
+      resolveActiveAccountAndLoad();
     } else if (foldersEnabled) {
       // Lightweight in-place active highlight update instead of double full DOM rebuild
       updateActiveFolderItemHighlight();
@@ -1824,6 +2200,7 @@
 
   window.__gemFoldersTeardown = () => {
     tornDown = true;
+    accountResolveGen++;
     stopRecentsObserver();
     if (titleSyncTimer) clearTimeout(titleSyncTimer);
     if (unsubscribeSpaNav) {
@@ -1860,7 +2237,7 @@
   };
 
   // --- Init ---
-  log('folders.js v8 initialized on', window.location.href);
+  log('folders.js v10 initialized on', window.location.href);
   chrome.storage.local.get([STORAGE_KEY], (res) => {
     if (tornDown) return;
     if (!chrome.runtime.lastError && res) {
@@ -1868,7 +2245,7 @@
     } else {
       startSpaWatcherIfEnabled();
     }
-    loadFoldersForAccount(activeAccount).then(() => {
+    resolveActiveAccountAndLoad().then(() => {
       if (!tornDown && foldersEnabled) {
         attachRecentsObserver(0, { forceRender: true });
       }

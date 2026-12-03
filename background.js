@@ -467,6 +467,16 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && changes.refreshInterval) {
+    const prevVal = changes.refreshInterval.oldValue;
+    const nextVal = changes.refreshInterval.newValue;
+    if (nextVal !== prevVal) {
+      scheduleNextAlarm(nextVal);
+    }
+  }
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.action) return;
 
