@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Gemini Usage Limit Tracker",
-  "version": "1",
-  "description": "Real-time Gemini usage quota and reset countdown integrated seamlessly into the sidebar and interface.",
+  "name": "Customizer for Gemini",
+  "version": "1.0.0",
+  "description": "Unofficial workspace customizer for Google Gemini: custom bubbles & colors, quick response context menu, default model switcher, and usage quota monitor.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -12,20 +12,11 @@
   "permissions": [
     "storage",
     "alarms",
-    "declarativeNetRequest"
+    "scripting"
   ],
   "host_permissions": [
     "https://gemini.google.com/*"
   ],
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "gemini_ruleset",
-        "enabled": true,
-        "path": "rules.json"
-      }
-    ]
-  },
   "background": {
     "service_worker": "background.js"
   },
@@ -37,13 +28,27 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     },
-    "default_title": "Gemini Quota"
+    "default_title": "Customizer for Gemini"
   },
   "content_scripts": [
     {
       "matches": ["https://gemini.google.com/*"],
-      "js": ["content.js"],
+      "exclude_matches": [
+        "https://gemini.google.com/usage*",
+        "https://gemini.google.com/*/usage*"
+      ],
+      "js": ["utils.js", "settings.js", "customizer.js"],
       "css": ["styles.css"],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "exclude_matches": [
+        "https://gemini.google.com/usage*",
+        "https://gemini.google.com/*/usage*"
+      ],
+      "js": ["forker.js", "model-switcher.js", "content.js"],
       "run_at": "document_end",
       "all_frames": false
     },
@@ -52,9 +57,9 @@
         "https://gemini.google.com/*/usage*",
         "https://gemini.google.com/usage*"
       ],
-      "js": ["extractor.js"],
+      "js": ["utils.js", "extractor.js"],
       "run_at": "document_idle",
-      "all_frames": true
+      "all_frames": false
     }
   ]
 }

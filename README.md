@@ -1,45 +1,45 @@
-# Gemini Usage Limit Tracker - WebExtension
+# Customizer for Gemini - WebExtension
 
-A lightweight WebExtension (Manifest V3) that tracks and displays your real-time Google Gemini usage quota and reset countdown directly in the sidebar navigation.
+An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gemini web interface (`gemini.google.com`), including custom message bubble styling, response context menu, default model switcher, and real-time usage quota tracking.
 
 ---
 
 ## Purpose
 
-- **Stay Informed**: Keep track of your active quota to avoid hitting query limits unexpectedly.
-- **Clean Integration**: No heavy iframes or floating cards. The tracker blends naturally with Gemini's interface.
-- **Multi-Account Support**: Automatically detects your active Google account from the URL (`/u/0/`, `/u/1/`, etc.) and updates when you switch accounts.
+- **Personalize Gemini's Interface**: Modular customization controls accessible directly from the extension popup menus.
+- **Clear Visual Separation**: Customize background colors, opacity, subtle borders, and text contrast independently for your prompts and Gemini's responses.
+- **Usage Quota Tracking**: Keep track of your 5-hour rolling window and weekly quota right inside Gemini's sidebar/header (toggleable as a module).
+- **Multi-Account Support**: Automatically detects your active Google account from the URL (`/u/0/`, `/u/1/`, etc.).
+- **Privacy-First**: 100% local (`chrome.storage.local` / `chrome.storage.session`), zero telemetry, zero external servers, and zero modification of security headers (CSP / `X-Frame-Options`).
 
 ---
 
 ## Key Features
 
-### 1. Responsive Interface
-- **When Sidebar is OPEN**:
-  - Shows a discrete progress bar above your chat list.
-  - **Row 1**: Progress bar (`5px` height) with the current percentage (`45%`).
-  - **Row 2**: Real-time remaining time countdown (`2h 15m remaining • 18:30`).
-  - Color-coded:
-    - **Green (< 60%)**: Normal usage.
-    - **Orange (60% - 85%)**: Moderate consumption.
-    - **Red (> 85%)**: Limit imminent.
-- **When Sidebar is CLOSED**:
-  - Collapses into a compact circular progress gauge (28px) next to the menu icon.
-  - Shows a hover tooltip with your 5-hour usage and reset countdown.
+### 1. Message Bubble, Chat Width & Response Styling (`Bubbles` menu)
+- **Expandable Chat Width**: Widen Gemini's centered chat column (50%–100% slider + quick `70%` / `80%` / `90%` / `100%` presets) with an optional toggle to widen the prompt input bar to match.
+- **Independent Styling**: Configure **Chat Background**, **Your Message Bubble** (`user-query`), and **Gemini Response** (`model-response`) separately.
+- **Color, Swatches & Opacity**: Full color picker, hex input, quick swatches, and 0–100% opacity slider for translucent tints or solid cards.
+- **Subtle Borders & Auto-Contrast Text**: Optional matching border and `Auto` / `Default` / `Custom` text color modes (preserving code block syntax highlighting).
+- **1-Click Presets & Live Preview**: Built-in presets (`Default`, `Royal Dark`, `Ocean`, `Emerald`, `Violet`, `Amber`) and a Dark/Light live preview inside the popup. Changes apply instantaneously to open Gemini tabs.
 
-### 2. Detailed Modal & Automatic Resets
-Clicking the bar or the circular gauge opens a modal with:
-- **5-Hour Window**: Progress bar, percentage used, remaining time, and exact reset time.
-- **Weekly Limit**: Progress bar, percentage used, and weekly reset schedule.
-- **Active Account**: Detected account index (`/u/X/`).
-- **Auto-Refresh on Reset**: Automatically triggers a refresh as soon as the countdown completes ("Ready to reset") so your updated quota is immediately visible.
-- **Refresh Settings**: Configurable update interval (5, 10, 15, or 30 minutes) with natural randomized jitter (±20s to 45s) to avoid predictable bot patterns.
-- **Prompt Trigger**: Configurable automatic refresh after a set number of completed prompts.
-- **Refresh Now**: Manual refresh button.
+### 2. Usage Quota Tracker (`Quota` menu)
+- **Sidebar & Collapsed Header Integration**: Progress bar with elapsed-time pacing needle when the sidebar is open, or a compact circular gauge when collapsed.
+- **Detailed Modal & Auto-Refresh**: 5-hour rolling window, weekly limit, configurable interval & prompt-count triggers, and automatic reset refresh via a short-lived background tab (no security headers stripped).
 
-### 3. Toolbar Badge
-- Real-time percentage badge and color-coded background on the WebExtension icon in your browser toolbar.
-- Quick access popup dashboard.
+### 3. Dynamic Model & Thinking Level Switcher (`Models` menu)
+- **URL GET Parameter (`?model=...`)**: Pass `?model=pro_high`, `?model=flash`, `?model=auto` (or `?model=pro&thinking=high`) in any Gemini link or bookmark to automatically select the matching model and thinking level on load — the parameter is then cleanly stripped from the address bar.
+- **Dynamic Discovery**: Reads live options directly from Gemini's `<bard-mode-switcher>` menu & thinking-level submenu (with multilingual level mapping like `low`/`Bas`, `medium`/`Moyen`, `high`/`Élevé`) so model renames continue working automatically.
+- **Default Model on Launch**: Optionally configure a saved default model & thinking level in the `Models` tab (applied on launch and on every New Chat, with live `Scan`, `Apply to current tab`, and 1-click bookmark URL copy).
+
+### 4. Response Context Menu & Quick Fork (`Modules` menu)
+- **Right-Click Menu on Responses**: Right-click on a Gemini AI response (`model-response`) to open a minimal custom menu with **Copy** (plus **Copy selection** when text is highlighted), **Retry**, and **Fork from this response**. Native browser menus are preserved on links, images, media, inputs, and via `Shift + Right-Click`.
+- **Hide Response Action Icons**: Opt-in toggle to hide the row of small icons below Gemini's responses (`message-actions`) while keeping Copy, Retry, and Fork accessible via right-click.
+- **Instant Post-Fork Rename Modal**: As soon as Gemini finishes creating the branch, a modal opens automatically (pre-filled with a cleaned title without repeated `Branche •` / `Branch •` prefixes) so you can rename the forked chat immediately.
+
+### 5. Sidebar Cleanup & Modular Controls (`Modules` menu)
+- **Sidebar Cleanup**: Optional toggle to hide clutter from Gemini's left sidebar (Notebooks section, extra shortcuts like Library/Images/Scheduled/Students/Gems, Activity button, and IP address location footer) while keeping New Chat, Conversations, and Settings intact.
+- **Modular Toggles**: Toggle individual features (`Message Bubble Styling`, `Usage Quota Tracker`, `Default Model & URL Switcher`, `Response Context Menu`, `Sidebar Cleanup`) on or off at any time, or reset all customizations back to defaults.
 
 ---
 
@@ -53,37 +53,14 @@ Clicking the bar or the circular gauge opens a modal with:
 
 ---
 
-## How it works
+## Architecture
 
-```
-┌────────────────────────────────────────────────────────┐
-│                      manifest.json                     │
-│               (Manifest V3, DeclarativeNetRequest)     │
-└────────────┬─────────────────────────────┬─────────────┘
-             │                             │
-    ┌────────▼──────────┐        ┌─────────▼───────────┐
-    │   background.js   │        │     rules.json      │
-    │  (Alarms, Badges, │        │ (Removes X-Frame &  │
-    │   Local Storage)  │        │   CSP on /usage)    │
-    └────────┬──────────┘        └─────────┬───────────┘
-             │                             │
-             │           ┌─────────────────┘
-    ┌────────▼───────────▼──────────┐
-    │          content.js           │
-    │  - Extracts active /u/X/ path │
-    │  - Manages extraction iframe  │
-    │  - Mounts bar & circle widget │
-    │  - Computes live countdown    │
-    └──────────────┬────────────────┘
-                   │
-    ┌──────────────▼────────────────┐
-    │          extractor.js         │
-    │  - Reads React Fiber state    │
-    │  - Reads pools & reset times  │
-    │  - Posts payload to parent    │
-    └───────────────────────────────┘
-```
-
-1. **Header Stripping**: `rules.json` removes `x-frame-options` and CSP frame restrictions on `/usage` sub-frames, allowing secure background data retrieval.
-2. **Background Extraction**: An invisible iframe loads the usage endpoint. `extractor.js` traverses the React Fiber virtual DOM (`__reactFiber$`) to extract raw state variables directly from memory. The iframe is then destroyed.
-3. **Smart Triggering**: Updates automatically with pseudo-random jitter around your selected frequency, when switching accounts, and ~10 seconds after sending a message in chat.
+- `manifest.json` — Manifest V3 configuration, popup, background service worker, and scoped content scripts (`document_start` for theming & initial URL capture, `document_end` for interactive modules, `exclude_matches` for `/usage*`).
+- `utils.js` — Shared utilities (date/quota calculations, account detection, sidebar state, optimized rAF-coalesced DOM waiter, `Navigation API` SPA router helper, shared non-overlapping toast manager, debug logging).
+- `settings.js` — Shared schema, neutral defaults, presets, color/opacity & contrast helpers.
+- `customizer.js` — Applies `customizerSettings` to `document.documentElement` CSS variables & attributes at `document_start` with zero runtime `MutationObserver` overhead.
+- `forker.js` — Right-click context menu on AI responses, fork completion watcher, post-fork rename modal, and Gemini sidebar rename automation.
+- `model-switcher.js` — Dynamic model & thinking-level discovery, `?model=` URL parameter switching, and default model launcher.
+- `styles.css` — Extension widget styles (Light/Dark theme-aware, zero `:has()` on `chat-app`) and CSS overrides for Gemini user bubbles and model response containers.
+- `popup.html` / `popup.css` / `popup.js` — Multi-menu popup UI (`Bubbles`, `Quota`, `Models`, `Modules`).
+- `content.js` / `extractor.js` / `background.js` — Usage quota extraction, MV3 `chrome.storage.session` coordination, alarms, atomic prompt counter, and sidebar/header widgets.

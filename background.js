@@ -1,12 +1,103 @@
+importScripts('utils.js');
+
+const utils = globalThis.GeminiCustomizerUtils;
+const calculateResetEpochMs = utils ? utils.calculateResetEpochMs : () => null;
+
 const DEFAULT_REFRESH_INTERVAL_MINUTES = 0;
 const DEFAULT_PROMPT_REFRESH_THRESHOLD = 3;
 const EXTRACTION_COOLDOWN_MS = 60000;
+const RESET_REFRESH_COOLDOWN_MS = 15000;
+const EXTRACTION_LOCK_TTL_MS = 20000;
 
-let isExtractionActive = false;
-let lastExtractionTimestamp = 0;
+const USAGE_URL_RE = /\/(?:u\/\d+\/)?usage(?:\/|\?|#|$)/i;
+
+// Fallback in-memory session state when chrome.storage.session is unavailable
+const memorySessionState = {
+  extractionLockUntil: 0,
+  extractionTabId: null,
+  lastExtractionTimestamp: 0
+};
+
+let promptCounterQueue = Promise.resolve();
+
+function getSessionState() {
+  return new Promise((resolve) => {
+    if (chrome.storage && chrome.storage.session) {
+      chrome.storage.session.get(
+        ['extractionLockUntil', 'extractionTabId', 'lastExtractionTimestamp'],
+        (res) => {
+          if (chrome.runtime.lastError || !res) {
+            resolve({ ...memorySessionState });
+            return;
+          }
+          resolve({
+            extractionLockUntil: res.extractionLockUntil || 0,
+            extractionTabId: res.extractionTabId ?? null,
+            lastExtractionTimestamp: res.lastExtractionTimestamp || 0
+          });
+        }
+      );
+      return;
+    }
+    resolve({ ...memorySessionState });
+  });
+}
+
+function setSessionState(patch) {
+  Object.assign(memorySessionState, patch);
+  return new Promise((resolve) => {
+    if (chrome.storage && chrome.storage.session) {
+      chrome.storage.session.set(patch, () => {
+        void chrome.runtime.lastError;
+        resolve();
+      });
+      return;
+    }
+    resolve();
+  });
+}
+
+function getLocalStorage(keys) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(keys, (res) => {
+      if (chrome.runtime.lastError || !res) {
+        resolve({});
+        return;
+      }
+      resolve(res);
+    });
+  });
+}
+
+function setLocalStorage(payload) {
+  return new Promise((resolve) => {
+    chrome.storage.local.set(payload, () => {
+      void chrome.runtime.lastError;
+      resolve();
+    });
+  });
+}
+
+function queryGeminiTabs() {
+  return new Promise((resolve) => {
+    chrome.tabs.query({ url: 'https://gemini.google.com/*' }, (tabs) => {
+      if (chrome.runtime.lastError || !tabs) {
+        resolve([]);
+        return;
+      }
+      resolve(tabs);
+    });
+  });
+}
+
+function extractAccountIndexFromUrl(url) {
+  if (!url) return null;
+  const match = String(url).match(/\/u\/(\d+)/);
+  return match ? match[1] : null;
+}
 
 function calculateJitteredDelayMs(baseMinutes) {
-  const safeMinutes = Math.max(1, parseInt(baseMinutes, 10) || DEFAULT_REFRESH_INTERVAL_MINUTES);
+  const safeMinutes = Math.max(1, parseInt(baseMinutes, 10) || 1);
   const baseMs = safeMinutes * 60 * 1000;
 
   const maxJitterSec = Math.min(45, Math.max(20, Math.round(safeMinutes * 3)));
@@ -17,9 +108,10 @@ function calculateJitteredDelayMs(baseMinutes) {
 }
 
 function scheduleNextAlarm(intervalMinutes) {
-  const minutes = intervalMinutes !== undefined ? parseInt(intervalMinutes, 10) : DEFAULT_REFRESH_INTERVAL_MINUTES;
+  const minutes =
+    intervalMinutes !== undefined ? parseInt(intervalMinutes, 10) : DEFAULT_REFRESH_INTERVAL_MINUTES;
   chrome.alarms.clear('check_gemini_usage', () => {
-    if (minutes <= 0) {
+    if (isNaN(minutes) || minutes <= 0) {
       return;
     }
     const delayMs = calculateJitteredDelayMs(minutes);
@@ -27,105 +119,6 @@ function scheduleNextAlarm(intervalMinutes) {
       when: Date.now() + delayMs
     });
   });
-}
-
-function formatToEnglishDateString(rawString) {
-  if (!rawString) return '';
-  let str = String(rawString).trim();
-  str = str.replace(/\b(?:le|on)\s+/gi, '');
-  const months = [
-    [/janv(?:\.|\b)|janvier/gi, 'Jan'],
-    [/f[ée]vr(?:\.|\b)|f[ée]vrier/gi, 'Feb'],
-    [/mars/gi, 'Mar'],
-    [/avr(?:\.|\b)|avril/gi, 'Apr'],
-    [/mai/gi, 'May'],
-    [/juin/gi, 'Jun'],
-    [/juil(?:\.|\b)|juillet/gi, 'Jul'],
-    [/ao[uû]t/gi, 'Aug'],
-    [/sept(?:\.|\b)|septembre/gi, 'Sep'],
-    [/oct(?:\.|\b)|octobre/gi, 'Oct'],
-    [/nov(?:\.|\b)|novembre/gi, 'Nov'],
-    [/d[ée]c(?:\.|\b)|d[ée]cembre/gi, 'Dec']
-  ];
-  for (const [pattern, enMonth] of months) {
-    str = str.replace(pattern, enMonth);
-  }
-  const days = [
-    [/lundi/gi, 'Monday'],
-    [/mardi/gi, 'Tuesday'],
-    [/mercredi/gi, 'Wednesday'],
-    [/jeudi/gi, 'Thursday'],
-    [/vendredi/gi, 'Friday'],
-    [/samedi/gi, 'Saturday'],
-    [/dimanche/gi, 'Sunday']
-  ];
-  for (const [pattern, enDay] of days) {
-    str = str.replace(pattern, enDay);
-  }
-  str = str.replace(/\s+[àa]\s+/gi, ' at ');
-  str = str.replace(/^[àa]\s+/gi, '');
-  str = str.replace(/(\d{1,2})h(\d{2})/gi, '$1:$2');
-  const dateFirstMatch = str.match(/^(\d{1,2})\s+([A-Za-z]+)\s+at\s+(\d{1,2}:\d{2}.*)$/i);
-  if (dateFirstMatch) {
-    str = `${dateFirstMatch[2]} ${dateFirstMatch[1]} at ${dateFirstMatch[3]}`;
-  }
-  return str.trim();
-}
-
-function calculateResetEpochMs(currentMetrics) {
-  if (!currentMetrics) return null;
-  if (typeof currentMetrics.resetsAtEpochMs === 'number' && !isNaN(currentMetrics.resetsAtEpochMs)) {
-    return currentMetrics.resetsAtEpochMs;
-  }
-  if (!currentMetrics.resetTime) return null;
-
-  const timeString = formatToEnglishDateString(currentMetrics.resetTime);
-  const match24Hour = timeString.match(/^(\d{1,2})[:.](\d{2})$/);
-  const match12Hour = timeString.match(/^(\d{1,2})[:.]?(\d{2})?\s*([AaPp][Mm])$/i);
-
-  let targetHour = null;
-  let targetMinute = 0;
-
-  if (match24Hour) {
-    targetHour = parseInt(match24Hour[1], 10);
-    targetMinute = parseInt(match24Hour[2], 10);
-  } else if (match12Hour) {
-    targetHour = parseInt(match12Hour[1], 10);
-    targetMinute = match12Hour[2] ? parseInt(match12Hour[2], 10) : 0;
-    const isPostMeridiem = match12Hour[3].toLowerCase() === 'pm';
-    if (isPostMeridiem && targetHour < 12) targetHour += 12;
-    if (!isPostMeridiem && targetHour === 12) targetHour = 0;
-  }
-
-  if (targetHour !== null) {
-    const now = new Date();
-    const targetDate = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      targetHour,
-      targetMinute,
-      0,
-      0
-    );
-
-    let diffMs = targetDate.getTime() - now.getTime();
-    if (diffMs <= 0) {
-      const nextDayDiffMs = (targetDate.getTime() + 24 * 3600 * 1000) - now.getTime();
-      if (nextDayDiffMs > 0 && nextDayDiffMs <= 5.5 * 3600 * 1000) {
-        return targetDate.getTime() + 24 * 3600 * 1000;
-      }
-      return targetDate.getTime();
-    }
-
-    if (diffMs <= 5.5 * 3600 * 1000) {
-      return targetDate.getTime();
-    }
-
-    return targetDate.getTime() - 24 * 3600 * 1000;
-  }
-
-  return null;
 }
 
 function scheduleResetAlarm(currentMetrics) {
@@ -141,53 +134,217 @@ function scheduleResetAlarm(currentMetrics) {
   });
 }
 
-function triggerSingleTabRefresh() {
-  chrome.tabs.query({ url: 'https://gemini.google.com/*' }, (tabs) => {
-    if (!tabs || tabs.length === 0) return;
+async function broadcastToChatTabs(payload) {
+  const tabs = await queryGeminiTabs();
+  for (const tab of tabs) {
+    if (!tab.id || USAGE_URL_RE.test(tab.url || '')) continue;
+    chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+  }
+}
 
-    const targetTab =
-      tabs.find((t) => t.active && t.lastFocusedWindow) ||
-      tabs.find((t) => t.active) ||
-      tabs[0];
-
-    if (targetTab) {
-      isExtractionActive = true;
-      lastExtractionTimestamp = Date.now();
-
-      chrome.tabs.sendMessage(targetTab.id, { action: 'TRIGGER_TAB_REFRESH' }).catch(() => {
-        isExtractionActive = false;
-      });
-
-      setTimeout(() => {
-        isExtractionActive = false;
-      }, 20000);
-    }
+async function closeTrackedExtractionTab(tabIdToClose = null) {
+  const session = await getSessionState();
+  const targetTabId = tabIdToClose ?? session.extractionTabId;
+  if (targetTabId !== null && targetTabId !== undefined) {
+    try {
+      await chrome.tabs.remove(targetTabId);
+    } catch (_) {}
+  }
+  chrome.alarms.clear('cleanup_extraction_tab');
+  await setSessionState({
+    extractionLockUntil: 0,
+    extractionTabId: null
   });
 }
 
-function broadcastUsageDataToAllTabs(usageData, accountIndex) {
-  chrome.tabs.query({ url: 'https://gemini.google.com/*' }, (tabs) => {
-    if (tabs && tabs.length > 0) {
-      tabs.forEach((tab) => {
-        chrome.tabs.sendMessage(tab.id, {
-          action: 'SYNC_USAGE_DATA',
-          data: usageData,
-          accountIndex: accountIndex
-        }).catch(() => {});
-      });
-    }
-  });
+async function resolveTargetAccountIndex(preferredAccountIndex = null) {
+  if (preferredAccountIndex !== null && preferredAccountIndex !== undefined && /^\d+$/.test(String(preferredAccountIndex))) {
+    return String(preferredAccountIndex);
+  }
+  const tabs = await queryGeminiTabs();
+  const activeTab =
+    tabs.find((t) => t.active && t.lastFocusedWindow) ||
+    tabs.find((t) => t.active) ||
+    tabs[0];
+  const fromTab = extractAccountIndexFromUrl(activeTab?.url);
+  if (fromTab) return fromTab;
+
+  const local = await getLocalStorage(['last_active_account']);
+  return local.last_active_account || '0';
 }
 
-function updateActionBadge(percentage) {
+/**
+ * Performs a CSP-safe usage extraction using a short-lived background tab (active: false)
+ * that closes automatically as soon as extractor.js reports USAGE_DATA_SAVED.
+ * No security headers (CSP / X-Frame-Options) are modified.
+ */
+async function runBackgroundUsageExtraction({
+  accountIndex = null,
+  force = false,
+  isReset = false,
+  ignoreModuleDisabled = false
+} = {}) {
+  const now = Date.now();
+  const [session, local] = await Promise.all([
+    getSessionState(),
+    getLocalStorage(['last_updated', 'customizerSettings'])
+  ]);
+
+  const isUsageEnabled = local.customizerSettings?.modules?.usageTrackerEnabled !== false;
+  if (!isUsageEnabled && !ignoreModuleDisabled) {
+    return { started: false, reason: 'disabled' };
+  }
+
+  if (session.extractionLockUntil > now) {
+    return { started: false, reason: 'in_progress' };
+  }
+
+  if (!force) {
+    const cooldownMs = isReset ? RESET_REFRESH_COOLDOWN_MS : EXTRACTION_COOLDOWN_MS;
+    const lastTs = Math.max(session.lastExtractionTimestamp || 0, local.last_updated || 0);
+    if (now - lastTs < cooldownMs) {
+      return { started: false, reason: 'cooldown' };
+    }
+  }
+
+  const targetAccount = await resolveTargetAccountIndex(accountIndex);
+  const usageUrl = `https://gemini.google.com/u/${targetAccount}/usage`;
+
+  await setSessionState({
+    extractionLockUntil: now + EXTRACTION_LOCK_TTL_MS,
+    lastExtractionTimestamp: now
+  });
+
+  broadcastToChatTabs({ action: 'USAGE_REFRESH_STARTED' });
+
+  try {
+    const createdTab = await chrome.tabs.create({
+      url: usageUrl,
+      active: false
+    });
+
+    await setSessionState({
+      extractionTabId: createdTab?.id ?? null
+    });
+
+    chrome.alarms.create('cleanup_extraction_tab', {
+      when: Date.now() + EXTRACTION_LOCK_TTL_MS
+    });
+
+    return { started: true, tabId: createdTab?.id ?? null, accountIndex: targetAccount };
+  } catch (_) {
+    await setSessionState({
+      extractionLockUntil: 0,
+      extractionTabId: null
+    });
+    broadcastToChatTabs({ action: 'USAGE_REFRESH_ENDED' });
+    return { started: false, reason: 'tab_create_failed' };
+  }
+}
+
+function updateActionBadge() {
   chrome.action.setBadgeText({ text: '' });
 }
+
+async function injectCustomizerIntoOpenTabs() {
+  if (!chrome.scripting) return;
+  const tabs = await queryGeminiTabs();
+  for (const tab of tabs) {
+    if (!tab.id || USAGE_URL_RE.test(tab.url || '')) continue;
+    chrome.scripting
+      .insertCSS({
+        target: { tabId: tab.id },
+        files: ['styles.css']
+      })
+      .catch(() => {});
+    chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id },
+        files: [
+          'utils.js',
+          'settings.js',
+          'customizer.js',
+          'forker.js',
+          'model-switcher.js',
+          'content.js'
+        ]
+      })
+      .catch(() => {});
+  }
+}
+
+function handleIncrementPromptCounter(accountIndex) {
+  const job = async () => {
+    const res = await getLocalStorage([
+      'promptCounter',
+      'promptRefreshThreshold',
+      'customizerSettings'
+    ]);
+    const isUsageEnabled = res.customizerSettings?.modules?.usageTrackerEnabled !== false;
+    if (!isUsageEnabled) {
+      return { counter: res.promptCounter || 0, threshold: 0, triggered: false };
+    }
+
+    const threshold =
+      res.promptRefreshThreshold !== undefined
+        ? parseInt(res.promptRefreshThreshold, 10)
+        : DEFAULT_PROMPT_REFRESH_THRESHOLD;
+
+    if (isNaN(threshold) || threshold <= 0) {
+      return { counter: res.promptCounter || 0, threshold: 0, triggered: false };
+    }
+
+    const nextCount = (parseInt(res.promptCounter, 10) || 0) + 1;
+
+    if (nextCount >= threshold) {
+      await setLocalStorage({ promptCounter: 0 });
+      const extractionRes = await runBackgroundUsageExtraction({
+        accountIndex,
+        force: false
+      });
+      return { counter: 0, threshold, triggered: extractionRes.started };
+    }
+
+    await setLocalStorage({ promptCounter: nextCount });
+    return { counter: nextCount, threshold, triggered: false };
+  };
+
+  const resultPromise = promptCounterQueue.then(job, job);
+  promptCounterQueue = resultPromise.catch(() => {});
+  return resultPromise;
+}
+
+chrome.tabs.onRemoved.addListener((closedTabId) => {
+  getSessionState().then((session) => {
+    if (session.extractionTabId === closedTabId) {
+      chrome.alarms.clear('cleanup_extraction_tab');
+      setSessionState({
+        extractionLockUntil: 0,
+        extractionTabId: null
+      });
+      broadcastToChatTabs({ action: 'USAGE_REFRESH_ENDED' });
+    }
+  });
+});
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.action.setBadgeText({ text: '' });
-  chrome.storage.local.get(['refreshInterval', 'promptRefreshThreshold', 'promptCounter', 'last_active_account'], (result) => {
-    const minutes = result.refreshInterval !== undefined ? result.refreshInterval : DEFAULT_REFRESH_INTERVAL_MINUTES;
-    const threshold = result.promptRefreshThreshold !== undefined ? result.promptRefreshThreshold : DEFAULT_PROMPT_REFRESH_THRESHOLD;
+  updateActionBadge();
+  injectCustomizerIntoOpenTabs();
+
+  getLocalStorage([
+    'refreshInterval',
+    'promptRefreshThreshold',
+    'promptCounter',
+    'last_active_account'
+  ]).then(async (result) => {
+    const minutes =
+      result.refreshInterval !== undefined
+        ? result.refreshInterval
+        : DEFAULT_REFRESH_INTERVAL_MINUTES;
+    const threshold =
+      result.promptRefreshThreshold !== undefined
+        ? result.promptRefreshThreshold
+        : DEFAULT_PROMPT_REFRESH_THRESHOLD;
     const updates = {};
     if (result.refreshInterval === undefined) {
       updates.refreshInterval = DEFAULT_REFRESH_INTERVAL_MINUTES;
@@ -199,129 +356,158 @@ chrome.runtime.onInstalled.addListener(() => {
       updates.promptCounter = 0;
     }
     if (Object.keys(updates).length > 0) {
-      chrome.storage.local.set(updates);
+      await setLocalStorage(updates);
     }
     scheduleNextAlarm(minutes);
 
     const activeAccount = result.last_active_account || '0';
-    chrome.storage.local.get([`usage_${activeAccount}`, 'usage_0'], (usageRes) => {
-      const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
-      if (usage && usage.current) {
-        scheduleResetAlarm(usage.current);
-      }
-    });
+    const usageRes = await getLocalStorage([`usage_${activeAccount}`, 'usage_0']);
+    const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
+    if (usage && usage.current) {
+      scheduleResetAlarm(usage.current);
+    }
   });
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  chrome.action.setBadgeText({ text: '' });
-  chrome.storage.local.get(['refreshInterval', 'last_updated', 'last_active_account'], (result) => {
-    const minutes = result.refreshInterval !== undefined ? result.refreshInterval : DEFAULT_REFRESH_INTERVAL_MINUTES;
+  updateActionBadge();
+  getLocalStorage([
+    'refreshInterval',
+    'last_updated',
+    'last_active_account',
+    'customizerSettings'
+  ]).then(async (result) => {
+    const minutes =
+      result.refreshInterval !== undefined
+        ? result.refreshInterval
+        : DEFAULT_REFRESH_INTERVAL_MINUTES;
     scheduleNextAlarm(minutes);
 
+    const isUsageEnabled = result.customizerSettings?.modules?.usageTrackerEnabled !== false;
+    if (!isUsageEnabled) return;
+
     const activeAccount = result.last_active_account || '0';
-    chrome.storage.local.get([`usage_${activeAccount}`, 'usage_0'], (usageRes) => {
-      const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
-      if (usage && usage.current) {
-        scheduleResetAlarm(usage.current);
-      }
-    });
+    const usageRes = await getLocalStorage([`usage_${activeAccount}`, 'usage_0']);
+    const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
+    if (usage && usage.current) {
+      scheduleResetAlarm(usage.current);
+    }
 
     const now = Date.now();
     const lastUpdated = result.last_updated || 0;
-    if (!lastUpdated || (now - lastUpdated > 5 * 3600 * 1000)) {
-      setTimeout(triggerSingleTabRefresh, 2500);
+    if (!lastUpdated || now - lastUpdated > 5 * 3600 * 1000) {
+      const tabs = await queryGeminiTabs();
+      if (tabs.length > 0) {
+        runBackgroundUsageExtraction({ accountIndex: activeAccount, force: false });
+      }
     }
   });
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'check_gemini_usage') {
-    triggerSingleTabRefresh();
+  if (alarm.name === 'cleanup_extraction_tab') {
+    closeTrackedExtractionTab().then(() => {
+      broadcastToChatTabs({ action: 'USAGE_REFRESH_ENDED' });
+    });
+    return;
+  }
 
-    chrome.storage.local.get(['refreshInterval'], (result) => {
-      const minutes = result.refreshInterval !== undefined ? result.refreshInterval : DEFAULT_REFRESH_INTERVAL_MINUTES;
+  if (alarm.name === 'check_gemini_usage') {
+    getLocalStorage(['refreshInterval', 'customizerSettings']).then(async (result) => {
+      const isUsageEnabled = result.customizerSettings?.modules?.usageTrackerEnabled !== false;
+      if (isUsageEnabled) {
+        const tabs = await queryGeminiTabs();
+        if (tabs.length > 0) {
+          await runBackgroundUsageExtraction({ force: false });
+        }
+      }
+      const minutes =
+        result.refreshInterval !== undefined
+          ? result.refreshInterval
+          : DEFAULT_REFRESH_INTERVAL_MINUTES;
       scheduleNextAlarm(minutes);
     });
+    return;
   }
 
   if (alarm.name === 'check_gemini_reset') {
-    triggerSingleTabRefresh();
+    getLocalStorage(['customizerSettings']).then(async (result) => {
+      const isUsageEnabled = result.customizerSettings?.modules?.usageTrackerEnabled !== false;
+      if (isUsageEnabled) {
+        const tabs = await queryGeminiTabs();
+        if (tabs.length > 0) {
+          await runBackgroundUsageExtraction({ force: false, isReset: true });
+        }
+      }
+    });
   }
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.action === 'CHECK_IF_EXTRACTION_NEEDED') {
-    const now = Date.now();
-    const timeSinceLast = now - lastExtractionTimestamp;
-
-    chrome.storage.local.get(['last_updated'], (storageResult) => {
-      const storageLastUpdated = storageResult.last_updated || 0;
-      const timeSinceStorageUpdated = now - storageLastUpdated;
-
-      if (isExtractionActive || timeSinceLast < EXTRACTION_COOLDOWN_MS || timeSinceStorageUpdated < EXTRACTION_COOLDOWN_MS) {
-        sendResponse({ shouldExtract: false });
-        return;
-      }
-
-      isExtractionActive = true;
-      lastExtractionTimestamp = now;
-
-      setTimeout(() => {
-        isExtractionActive = false;
-      }, 20000);
-
-      sendResponse({ shouldExtract: true });
-    });
-    return true;
-  }
+  if (!message || !message.action) return;
 
   if (message.action === 'USAGE_DATA_SAVED' && message.data) {
     const usageData = message.data;
-    const accountIndex = usageData.accountIndex || '0';
+    const accountIndex = /^\d+$/.test(String(usageData.accountIndex || ''))
+      ? String(usageData.accountIndex)
+      : '0';
 
-    isExtractionActive = false;
-    lastExtractionTimestamp = Date.now();
+    const senderTabId = sender?.tab?.id ?? null;
 
-    const storagePayload = {
-      [`usage_${accountIndex}`]: usageData,
-      last_active_account: accountIndex,
-      last_updated: Date.now()
-    };
+    (async () => {
+      const session = await getSessionState();
+      const now = Date.now();
 
-    chrome.storage.local.set(storagePayload, () => {
-      updateActionBadge(null);
-      broadcastUsageDataToAllTabs(usageData, accountIndex);
+      await setLocalStorage({
+        [`usage_${accountIndex}`]: usageData,
+        last_active_account: accountIndex,
+        last_updated: now
+      });
+
+      updateActionBadge();
       scheduleResetAlarm(usageData.current);
+
+      if (senderTabId !== null && session.extractionTabId === senderTabId) {
+        await closeTrackedExtractionTab(senderTabId);
+      } else {
+        await setSessionState({
+          extractionLockUntil: 0,
+          lastExtractionTimestamp: now
+        });
+      }
+
+      await broadcastToChatTabs({
+        action: 'SYNC_USAGE_DATA',
+        data: usageData,
+        accountIndex
+      });
+
       sendResponse({ status: 'success' });
-    });
+    })();
     return true;
   }
 
-  if (message.action === 'REQUEST_RESET_REFRESH') {
-    const now = Date.now();
-    const timeSinceLast = now - lastExtractionTimestamp;
+  if (message.action === 'REQUEST_USAGE_REFRESH') {
+    runBackgroundUsageExtraction({
+      accountIndex: message.accountIndex ?? null,
+      force: Boolean(message.force),
+      isReset: Boolean(message.isReset),
+      ignoreModuleDisabled: Boolean(message.force)
+    }).then((result) => sendResponse(result));
+    return true;
+  }
 
-    if (isExtractionActive || timeSinceLast < 10000) {
-      sendResponse({ shouldExtract: false });
-      return true;
-    }
-
-    isExtractionActive = true;
-    lastExtractionTimestamp = now;
-
-    setTimeout(() => {
-      isExtractionActive = false;
-    }, 20000);
-
-    sendResponse({ shouldExtract: true });
+  if (message.action === 'INCREMENT_PROMPT_COUNTER') {
+    handleIncrementPromptCounter(message.accountIndex ?? null).then((result) =>
+      sendResponse(result)
+    );
     return true;
   }
 
   if (message.action === 'SET_REFRESH_INTERVAL') {
     const rawVal = parseInt(message.minutes, 10);
     const parsedMinutes = isNaN(rawVal) ? DEFAULT_REFRESH_INTERVAL_MINUTES : rawVal;
-    chrome.storage.local.set({ refreshInterval: parsedMinutes }, () => {
+    setLocalStorage({ refreshInterval: parsedMinutes }).then(() => {
       scheduleNextAlarm(parsedMinutes);
       sendResponse({ status: 'success', minutes: parsedMinutes });
     });
@@ -330,21 +516,43 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === 'SET_PROMPT_THRESHOLD') {
     const parsedThreshold = parseInt(message.threshold, 10);
-    const safeThreshold = isNaN(parsedThreshold) ? DEFAULT_PROMPT_REFRESH_THRESHOLD : parsedThreshold;
-    chrome.storage.local.set({ promptRefreshThreshold: safeThreshold }, () => {
+    const safeThreshold = isNaN(parsedThreshold)
+      ? DEFAULT_PROMPT_REFRESH_THRESHOLD
+      : parsedThreshold;
+    setLocalStorage({ promptRefreshThreshold: safeThreshold }).then(() => {
       sendResponse({ status: 'success', threshold: safeThreshold });
     });
     return true;
   }
 
   if (message.action === 'FORCE_REFRESH') {
-    triggerSingleTabRefresh();
-    sendResponse({ status: 'refresh_triggered' });
-
-    chrome.storage.local.get(['refreshInterval'], (result) => {
-      const minutes = result.refreshInterval !== undefined ? result.refreshInterval : DEFAULT_REFRESH_INTERVAL_MINUTES;
+    runBackgroundUsageExtraction({
+      accountIndex: message.accountIndex ?? null,
+      force: true,
+      ignoreModuleDisabled: true
+    }).then(async (result) => {
+      const local = await getLocalStorage(['refreshInterval']);
+      const minutes =
+        local.refreshInterval !== undefined
+          ? local.refreshInterval
+          : DEFAULT_REFRESH_INTERVAL_MINUTES;
       scheduleNextAlarm(minutes);
+      sendResponse({ status: 'refresh_triggered', ...result });
     });
     return true;
+  }
+
+  if (message.action === 'OPEN_GEMINI_NEW_TAB' && typeof message.url === 'string') {
+    if (/^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app(?:\/|\?|$)/i.test(message.url)) {
+      chrome.tabs
+        .create({
+          url: message.url,
+          active: Boolean(message.active),
+          openerTabId: sender?.tab?.id
+        })
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
   }
 });

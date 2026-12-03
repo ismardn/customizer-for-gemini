@@ -1,58 +1,72 @@
 (() => {
   'use strict';
 
+  if (window.self !== window.top) return;
+  const CONTENT_VERSION = 3;
+  if (window.__gemContentVersion >= CONTENT_VERSION) return;
+  if (typeof window.__gemContentTeardown === 'function') {
+    try {
+      window.__gemContentTeardown();
+    } catch (_) {}
+  }
+  window.__gemContentVersion = CONTENT_VERSION;
+
+  const utils = window.GeminiCustomizerUtils;
+  const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
+  const isNavigationSidebarOpen = utils ? utils.isNavigationSidebarOpen : () => false;
+  const getQuotaStatusClass = utils ? utils.getQuotaStatusClass : () => 'status-green';
+  const formatToEnglishDateString = utils ? utils.formatToEnglishDateString : (s) => String(s || '');
+  const formatRemainingTime = utils ? utils.formatRemainingTime : () => '--';
+  const calculateElapsedPercentage5h = utils ? utils.calculateElapsedPercentage5h : () => null;
+  const calculateElapsedPercentageWeekly = utils ? utils.calculateElapsedPercentageWeekly : () => null;
+  const debounce = utils ? utils.debounce : (fn) => fn;
+  const onSpaNavigate = utils ? utils.onSpaNavigate : () => () => {};
+
   let activeAccountIndex = getActiveAccountIndex();
   let latestUsageData = null;
   let isExtractionInProgress = false;
-  let countdownIntervalIdentifier = null;
   let isPromptGenerating = false;
   let lastPromptCompletionTimestamp = 0;
+  let isUsageTrackerEnabled = true;
 
-  function getActiveAccountIndex() {
-    const pathnameMatch = window.location.pathname.match(/\/u\/(\d+)/);
-    if (pathnameMatch) return pathnameMatch[1];
-    const baseElement = document.querySelector('base')?.getAttribute('href') || '';
-    const baseMatch = baseElement.match(/\/u\/(\d+)/);
-    if (baseMatch) return baseMatch[1];
-    return '0';
-  }
+  let countdownIntervalId = null;
+  let mountHealthIntervalId = null;
+  let sidebarClassObserver = null;
+  let promptObserver = null;
+  let observedInputContainer = null;
+  let promptEvalTimer = null;
+  let mountDebounceTimer = null;
+  let resetRefreshTimeoutId = null;
+  let sidebarSpinTimer = null;
+  let modalSpinTimer = null;
+  let unsubscribeSpaNav = null;
 
-  function getQuotaStatusClass(percentageValue) {
-    if (percentageValue >= 85) return 'status-red';
-    if (percentageValue >= 60) return 'status-orange';
-    return 'status-green';
-  }
-
-  function isNavigationSidebarOpen() {
-    const chatAppElement = document.querySelector('chat-app');
-    if (!chatAppElement || !chatAppElement.classList.contains('side-nav-open')) {
-      return false;
-    }
-
-    const bardSidenavElement = document.querySelector('bard-sidenav');
-    if (bardSidenavElement && bardSidenavElement.classList.contains('collapsed')) {
-      return false;
-    }
-
-    const historyContainerElement = document.querySelector('.sidenav-with-history-container');
-    if (historyContainerElement && historyContainerElement.classList.contains('collapsed')) {
-      return false;
-    }
-
-    if (bardSidenavElement) {
-      const boundingRectangle = bardSidenavElement.getBoundingClientRect();
-      if (boundingRectangle.width > 0 && boundingRectangle.width < 140) {
-        return false;
-      }
-    }
-
-    return true;
-  }
+  let lastResetRefreshAttemptTime = 0;
+  let resetRefreshRetryCount = 0;
 
   function synchronizeSidebarWidgetVisibility() {
-    const sidebarOpenState = isNavigationSidebarOpen();
     const sidebarBarWidget = document.getElementById('gem-usage-sidebar-widget');
     const collapsedCircleWidget = document.getElementById('gem-usage-circle-widget');
+    const root = document.documentElement;
+
+    if (!isUsageTrackerEnabled) {
+      if (root) root.setAttribute('data-gem-sidebar-open', 'false');
+      if (sidebarBarWidget && sidebarBarWidget.style.display !== 'none') {
+        sidebarBarWidget.style.setProperty('display', 'none', 'important');
+      }
+      if (collapsedCircleWidget && collapsedCircleWidget.style.display !== 'none') {
+        collapsedCircleWidget.style.setProperty('display', 'none', 'important');
+      }
+      return;
+    }
+
+    const sidebarOpenState = isNavigationSidebarOpen();
+    if (root) {
+      const nextAttr = sidebarOpenState ? 'true' : 'false';
+      if (root.getAttribute('data-gem-sidebar-open') !== nextAttr) {
+        root.setAttribute('data-gem-sidebar-open', nextAttr);
+      }
+    }
 
     if (sidebarBarWidget) {
       const targetDisplay = sidebarOpenState ? 'block' : 'none';
@@ -69,238 +83,19 @@
     }
   }
 
-  function formatToEnglishDateString(rawString) {
-    if (!rawString) return '';
-    let str = String(rawString).trim();
-    str = str.replace(/\b(?:le|on)\s+/gi, '');
-    const months = [
-      [/janv(?:\.|\b)|janvier/gi, 'Jan'],
-      [/f[ée]vr(?:\.|\b)|f[ée]vrier/gi, 'Feb'],
-      [/mars/gi, 'Mar'],
-      [/avr(?:\.|\b)|avril/gi, 'Apr'],
-      [/mai/gi, 'May'],
-      [/juin/gi, 'Jun'],
-      [/juil(?:\.|\b)|juillet/gi, 'Jul'],
-      [/ao[uû]t/gi, 'Aug'],
-      [/sept(?:\.|\b)|septembre/gi, 'Sep'],
-      [/oct(?:\.|\b)|octobre/gi, 'Oct'],
-      [/nov(?:\.|\b)|novembre/gi, 'Nov'],
-      [/d[ée]c(?:\.|\b)|d[ée]cembre/gi, 'Dec']
-    ];
-    for (const [pattern, enMonth] of months) {
-      str = str.replace(pattern, enMonth);
-    }
-    const days = [
-      [/lundi/gi, 'Monday'],
-      [/mercredi/gi, 'Wednesday'],
-      [/jeudi/gi, 'Thursday'],
-      [/vendredi/gi, 'Friday'],
-      [/samedi/gi, 'Saturday'],
-      [/dimanche/gi, 'Sunday']
-    ];
-    for (const [pattern, enDay] of days) {
-      str = str.replace(pattern, enDay);
-    }
-    str = str.replace(/\s+[àa]\s+/gi, ' at ');
-    str = str.replace(/^[àa]\s+/gi, '');
-    str = str.replace(/(\d{1,2})h(\d{2})/gi, '$1:$2');
-    const dateFirstMatch = str.match(/^(\d{1,2})\s+([A-Za-z]+)\s+at\s+(\d{1,2}:\d{2}.*)$/i);
-    if (dateFirstMatch) {
-      str = `${dateFirstMatch[2]} ${dateFirstMatch[1]} at ${dateFirstMatch[3]}`;
-    }
-    return str.trim();
-  }
-
-  function formatRemainingTime(currentUsageMetrics) {
-    if (!currentUsageMetrics) return '--';
-
-    if (currentUsageMetrics.resetsAtEpochMs) {
-      const differenceMs = currentUsageMetrics.resetsAtEpochMs - Date.now();
-      if (differenceMs <= 0) return 'Ready to reset';
-      const totalMinutesRemaining = Math.floor(differenceMs / 60000);
-      const hoursRemaining = Math.floor(totalMinutesRemaining / 60);
-      const minutesRemaining = totalMinutesRemaining % 60;
-      if (hoursRemaining > 0) return `${hoursRemaining}h ${minutesRemaining}m remaining`;
-      if (minutesRemaining > 0) return `${minutesRemaining}m remaining`;
-      return '< 1m remaining';
-    }
-
-    if (currentUsageMetrics.resetTime) {
-      const timeString = formatToEnglishDateString(currentUsageMetrics.resetTime);
-      const match24Hour = timeString.match(/^(\d{1,2})[:.](\d{2})$/);
-      const match12Hour = timeString.match(/^(\d{1,2})[:.]?(\d{2})?\s*([AaPp][Mm])$/i);
-
-      let targetHour = null;
-      let targetMinute = 0;
-
-      if (match24Hour) {
-        targetHour = parseInt(match24Hour[1], 10);
-        targetMinute = parseInt(match24Hour[2], 10);
-      } else if (match12Hour) {
-        targetHour = parseInt(match12Hour[1], 10);
-        targetMinute = match12Hour[2] ? parseInt(match12Hour[2], 10) : 0;
-        const isPostMeridiem = match12Hour[3].toLowerCase() === 'pm';
-        if (isPostMeridiem && targetHour < 12) targetHour += 12;
-        if (!isPostMeridiem && targetHour === 12) targetHour = 0;
-      }
-
-      if (targetHour !== null) {
-        const currentDate = new Date();
-        const targetDate = new Date(
-          currentDate.getFullYear(),
-          currentDate.getMonth(),
-          currentDate.getDate(),
-          targetHour,
-          targetMinute,
-          0
-        );
-
-        let differenceMs = targetDate.getTime() - currentDate.getTime();
-
-        if (differenceMs <= 0) {
-          const nextDayDiffMs = (targetDate.getTime() + 24 * 3600 * 1000) - currentDate.getTime();
-          if (nextDayDiffMs > 0 && nextDayDiffMs <= 5.5 * 3600 * 1000) {
-            differenceMs = nextDayDiffMs;
-          } else {
-            return 'Ready to reset';
-          }
-        }
-
-        if (differenceMs > 5.5 * 3600 * 1000) {
-          return 'Ready to reset';
-        }
-
-        const totalMinutesRemaining = Math.floor(differenceMs / 60000);
-        const hoursRemaining = Math.floor(totalMinutesRemaining / 60);
-        const minutesRemaining = totalMinutesRemaining % 60;
-        if (hoursRemaining > 0) return `${hoursRemaining}h ${minutesRemaining}m remaining`;
-        if (minutesRemaining > 0) return `${minutesRemaining}m remaining`;
-        return '< 1m remaining';
-      }
-
-      return `Resets at ${timeString}`;
-    }
-
-    return '--';
-  }
-
-  function calculateElapsedPercentage5h(currentUsageMetrics) {
-    if (!currentUsageMetrics) return null;
-
-    let differenceMs = null;
-    if (currentUsageMetrics.resetsAtEpochMs) {
-      differenceMs = currentUsageMetrics.resetsAtEpochMs - Date.now();
-    } else if (currentUsageMetrics.resetTime) {
-      const timeString = formatToEnglishDateString(currentUsageMetrics.resetTime);
-      const match24Hour = timeString.match(/^(\d{1,2})[:.](\d{2})$/);
-      const match12Hour = timeString.match(/^(\d{1,2})[:.]?(\d{2})?\s*([AaPp][Mm])$/i);
-
-      let targetHour = null;
-      let targetMinute = 0;
-
-      if (match24Hour) {
-        targetHour = parseInt(match24Hour[1], 10);
-        targetMinute = parseInt(match24Hour[2], 10);
-      } else if (match12Hour) {
-        targetHour = parseInt(match12Hour[1], 10);
-        targetMinute = match12Hour[2] ? parseInt(match12Hour[2], 10) : 0;
-        const isPostMeridiem = match12Hour[3].toLowerCase() === 'pm';
-        if (isPostMeridiem && targetHour < 12) targetHour += 12;
-        if (!isPostMeridiem && targetHour === 12) targetHour = 0;
-      }
-
-      if (targetHour !== null) {
-        const currentDate = new Date();
-        const targetDate = new Date(
-          currentDate.getFullYear(),
-          currentDate.getMonth(),
-          currentDate.getDate(),
-          targetHour,
-          targetMinute,
-          0
-        );
-
-        differenceMs = targetDate.getTime() - currentDate.getTime();
-        if (differenceMs <= 0) {
-          const nextDayDiffMs = (targetDate.getTime() + 24 * 3600 * 1000) - currentDate.getTime();
-          if (nextDayDiffMs > 0 && nextDayDiffMs <= 5.5 * 3600 * 1000) {
-            differenceMs = nextDayDiffMs;
-          } else {
-            differenceMs = 0;
-          }
-        }
-      }
-    }
-
-    if (differenceMs === null) return null;
-
-    const WINDOW_5H_MS = 5 * 3600 * 1000;
-    if (differenceMs <= 0) return 100;
-    if (differenceMs >= WINDOW_5H_MS) return 0;
-
-    const elapsedMs = WINDOW_5H_MS - differenceMs;
-    return Math.min(100, Math.max(0, Math.round((elapsedMs / WINDOW_5H_MS) * 100)));
-  }
-
-  function calculateElapsedPercentageWeekly(weeklyMetrics) {
-    if (!weeklyMetrics || !weeklyMetrics.resetTime) return null;
-
-    const timeString = formatToEnglishDateString(weeklyMetrics.resetTime);
-    const now = new Date();
-    const cleaned = timeString.replace(/\bat\b/gi, ' ').replace(/\s+/g, ' ').trim();
-
-    const withYear = `${cleaned} ${now.getFullYear()}`;
-    let parsedEpoch = Date.parse(withYear);
-    let targetTime = null;
-
-    if (!isNaN(parsedEpoch)) {
-      let target = new Date(parsedEpoch);
-      if (target.getTime() < now.getTime() - 24 * 3600 * 1000) {
-        target.setFullYear(now.getFullYear() + 1);
-      }
-      targetTime = target.getTime();
-    } else {
-      const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-      const dayMatch = cleaned.match(/^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+(\d{1,2})[:.](\d{2})?(?:\s*([AaPp][Mm]))?/i);
-      if (dayMatch) {
-        const targetDayIndex = days.indexOf(dayMatch[1].toLowerCase());
-        let hour = parseInt(dayMatch[2], 10);
-        const minute = dayMatch[3] ? parseInt(dayMatch[3], 10) : 0;
-        const isPm = dayMatch[4] && dayMatch[4].toLowerCase() === 'pm';
-        if (isPm && hour < 12) hour += 12;
-        if (dayMatch[4] && dayMatch[4].toLowerCase() === 'am' && hour === 12) hour = 0;
-
-        let daysUntil = (targetDayIndex - now.getDay() + 7) % 7;
-        if (daysUntil === 0) {
-          const todayTarget = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0);
-          if (todayTarget.getTime() <= now.getTime()) {
-            daysUntil = 7;
-          }
-        }
-        const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntil, hour, minute, 0);
-        targetTime = target.getTime();
-      }
-    }
-
-    if (!targetTime) return null;
-
-    const WINDOW_WEEKLY_MS = 7 * 24 * 3600 * 1000;
-    const differenceMs = targetTime - now.getTime();
-    if (differenceMs <= 0) return 100;
-    if (differenceMs >= WINDOW_WEEKLY_MS) return 0;
-
-    const elapsedMs = WINDOW_WEEKLY_MS - differenceMs;
-    return Math.min(100, Math.max(0, Math.round((elapsedMs / WINDOW_WEEKLY_MS) * 100)));
-  }
-
   function setSidebarRefreshSpinning(isSpinning) {
     const refreshBtn = document.getElementById('gem-sidebar-refresh-btn');
+    if (sidebarSpinTimer) {
+      clearTimeout(sidebarSpinTimer);
+      sidebarSpinTimer = null;
+    }
     if (!refreshBtn) return;
     if (isSpinning) {
       refreshBtn.classList.add('spinning');
-      setTimeout(() => {
+      sidebarSpinTimer = setTimeout(() => {
+        sidebarSpinTimer = null;
         refreshBtn.classList.remove('spinning');
-      }, 10000);
+      }, 18000);
     } else {
       refreshBtn.classList.remove('spinning');
     }
@@ -308,70 +103,57 @@
 
   function setModalRefreshSpinning(isSpinning) {
     const refreshBtn = document.getElementById('gem-modal-refresh-btn');
+    if (modalSpinTimer) {
+      clearTimeout(modalSpinTimer);
+      modalSpinTimer = null;
+    }
     if (!refreshBtn) return;
     if (isSpinning) {
       refreshBtn.classList.add('spinning');
-      setTimeout(() => {
+      modalSpinTimer = setTimeout(() => {
+        modalSpinTimer = null;
         refreshBtn.classList.remove('spinning');
-      }, 10000);
+      }, 18000);
     } else {
       refreshBtn.classList.remove('spinning');
     }
   }
 
-  function executeUsageExtraction(forceImmediate = false) {
-    if (isExtractionInProgress && !forceImmediate) return;
-    isExtractionInProgress = true;
-    setSidebarRefreshSpinning(true);
-    setModalRefreshSpinning(true);
-
+  function requestUsageRefresh({ force = false, isReset = false } = {}) {
+    if (isExtractionInProgress && !force) return;
     activeAccountIndex = getActiveAccountIndex();
-    const usageEndpointUrl = `https://gemini.google.com/u/${activeAccountIndex}/usage`;
 
-    const existingExtractionFrame = document.getElementById('gem-usage-silent-frame');
-    if (existingExtractionFrame) existingExtractionFrame.remove();
+    if (force) {
+      isExtractionInProgress = true;
+      setSidebarRefreshSpinning(true);
+      setModalRefreshSpinning(true);
+    }
 
-    const extractionIframe = document.createElement('iframe');
-    extractionIframe.id = 'gem-usage-silent-frame';
-    extractionIframe.src = usageEndpointUrl;
-    extractionIframe.style.cssText =
-      'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;border:none;';
-    document.body.appendChild(extractionIframe);
-
-    const safetyTimeoutIdentifier = setTimeout(() => {
-      if (isExtractionInProgress) {
-        isExtractionInProgress = false;
-        setSidebarRefreshSpinning(false);
-        setModalRefreshSpinning(false);
-        const staleFrame = document.getElementById('gem-usage-silent-frame');
-        if (staleFrame) staleFrame.remove();
-      }
-    }, 18000);
-
-    const handleExtractionMessage = (messageEvent) => {
-      if (messageEvent.data && messageEvent.data.type === 'GEMINI_USAGE_EXTRACTED') {
-        clearTimeout(safetyTimeoutIdentifier);
-        window.removeEventListener('message', handleExtractionMessage);
-        isExtractionInProgress = false;
-        setSidebarRefreshSpinning(false);
-        setModalRefreshSpinning(false);
-
-        latestUsageData = messageEvent.data.payload;
-        renderUsageInterface();
-
-        chrome.runtime.sendMessage({
-          action: 'USAGE_DATA_SAVED',
-          data: latestUsageData
-        }).catch(() => {});
-
-        setTimeout(() => {
-          const completedFrame = document.getElementById('gem-usage-silent-frame');
-          if (completedFrame) completedFrame.remove();
-        }, 1000);
-      }
-    };
-
-    window.addEventListener('message', handleExtractionMessage);
+    try {
+      chrome.runtime.sendMessage(
+        {
+          action: 'REQUEST_USAGE_REFRESH',
+          accountIndex: activeAccountIndex,
+          force,
+          isReset
+        },
+        (response) => {
+          if (chrome.runtime.lastError || !response || !response.started) {
+            isExtractionInProgress = false;
+            setSidebarRefreshSpinning(false);
+            setModalRefreshSpinning(false);
+          } else {
+            isExtractionInProgress = true;
+            setSidebarRefreshSpinning(true);
+            setModalRefreshSpinning(true);
+          }
+        }
+      );
+    } catch (_) {
+      isExtractionInProgress = false;
+      setSidebarRefreshSpinning(false);
+      setModalRefreshSpinning(false);
+    }
   }
 
   function mountWidgetsToDOM() {
@@ -397,8 +179,8 @@
             <div class="gem-usage-progress-fill status-green" id="gem-sidebar-progress-fill" style="width: 0%;"></div>
             <div class="gem-usage-time-marker" id="gem-sidebar-cur-marker" title="Time elapsed"></div>
           </div>
-          <button class="gem-usage-sidebar-refresh-btn" id="gem-sidebar-refresh-btn" type="button" title="Refresh quotas">
-            <svg viewBox="0 0 24 24" class="gem-usage-refresh-icon">
+          <button class="gem-usage-sidebar-refresh-btn" id="gem-sidebar-refresh-btn" type="button" title="Refresh quotas" aria-label="Refresh quotas">
+            <svg viewBox="0 0 24 24" class="gem-usage-refresh-icon" aria-hidden="true">
               <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
             </svg>
           </button>
@@ -414,8 +196,7 @@
         sidebarRefreshBtn.addEventListener('click', (event) => {
           event.stopPropagation();
           event.preventDefault();
-          setSidebarRefreshSpinning(true);
-          executeUsageExtraction(true);
+          requestUsageRefresh({ force: true });
         });
       }
 
@@ -433,31 +214,16 @@
     if (!collapsedCircleWidget) {
       collapsedCircleWidget = document.createElement('div');
       collapsedCircleWidget.id = 'gem-usage-circle-widget';
-
-      const currentMetrics = latestUsageData?.current;
-      const hasCurrent = currentMetrics && typeof currentMetrics.percentage === 'number' && !isNaN(currentMetrics.percentage);
-      const initialPercentage = hasCurrent ? Math.round(currentMetrics.percentage) : null;
-      const pctDisplay = initialPercentage !== null ? `${initialPercentage}%` : '--%';
-      const labelDisplay = initialPercentage !== null ? `${initialPercentage}` : '--';
-      const statusClass = initialPercentage !== null ? getQuotaStatusClass(initialPercentage) : 'status-green';
-      const countdownString = formatRemainingTime(currentMetrics);
-      const clockString = currentMetrics?.resetTime ? ` (${formatToEnglishDateString(currentMetrics.resetTime)})` : '';
-
-      const circumferenceConstant = 69.11;
-      const initialOffset = initialPercentage !== null
-        ? circumferenceConstant - (initialPercentage / 100) * circumferenceConstant
-        : circumferenceConstant;
-
       collapsedCircleWidget.innerHTML = `
-        <svg class="gem-usage-svg-ring" viewBox="0 0 28 28">
+        <svg class="gem-usage-svg-ring" viewBox="0 0 28 28" aria-hidden="true">
           <circle class="gem-usage-svg-bg-circle" cx="14" cy="14" r="11"></circle>
-          <circle class="gem-usage-svg-bar-circle ${statusClass}" id="gem-circle-bar" cx="14" cy="14" r="11"
-                  stroke-dasharray="69.11" stroke-dashoffset="${initialOffset}"></circle>
+          <circle class="gem-usage-svg-bar-circle status-green" id="gem-circle-bar" cx="14" cy="14" r="11"
+                  stroke-dasharray="69.11" stroke-dashoffset="69.11"></circle>
         </svg>
-        <span class="gem-usage-circle-label" id="gem-circle-label">${labelDisplay}</span>
+        <span class="gem-usage-circle-label" id="gem-circle-label">--</span>
         <div class="gem-usage-circle-tooltip" id="gem-circle-tooltip">
-          <div id="gem-tooltip-pct">5h Usage: ${pctDisplay}</div>
-          <div id="gem-tooltip-countdown">Reset: ${countdownString}${clockString}</div>
+          <div id="gem-tooltip-pct">5h Usage: --%</div>
+          <div id="gem-tooltip-countdown">Reset: --</div>
         </div>
       `;
 
@@ -466,34 +232,9 @@
       });
 
       collapsedCircleWidget.addEventListener('mouseenter', () => {
-        const targetPct = (latestUsageData?.current && typeof latestUsageData.current.percentage === 'number')
-          ? `5h Usage: ${Math.round(latestUsageData.current.percentage)}%`
-          : '5h Usage: --%';
-        const innerPct = collapsedCircleWidget.querySelector('#gem-tooltip-pct');
-        if (innerPct) {
-          innerPct.textContent = targetPct;
+        if (latestUsageData) {
+          renderUsageInterface();
         }
-
-        const innerCountdown = collapsedCircleWidget.querySelector('#gem-tooltip-countdown');
-        if (innerCountdown && latestUsageData?.current) {
-          const cd = formatRemainingTime(latestUsageData.current);
-          const clk = latestUsageData.current.resetTime ? ` (${formatToEnglishDateString(latestUsageData.current.resetTime)})` : '';
-          innerCountdown.textContent = `Reset: ${cd}${clk}`;
-        }
-
-        if (latestUsageData?.current && typeof latestUsageData.current.percentage === 'number') {
-          const pct = Math.round(latestUsageData.current.percentage);
-          const statusCls = getQuotaStatusClass(pct);
-          const innerLabel = collapsedCircleWidget.querySelector('#gem-circle-label');
-          if (innerLabel) {
-            innerLabel.textContent = `${pct}`;
-          }
-          const innerBar = collapsedCircleWidget.querySelector('#gem-circle-bar');
-          if (innerBar) {
-            innerBar.setAttribute('class', `gem-usage-svg-bar-circle ${statusCls}`);
-          }
-        }
-
         loadPersistedUsageData();
       });
     }
@@ -515,19 +256,27 @@
     if (!latestUsageData) return;
 
     const currentMetrics = latestUsageData.current;
-    const weeklyMetrics = latestUsageData.weekly;
-
-    const hasCurrent = currentMetrics && typeof currentMetrics.percentage === 'number' && !isNaN(currentMetrics.percentage);
+    const hasCurrent =
+      currentMetrics &&
+      typeof currentMetrics.percentage === 'number' &&
+      !isNaN(currentMetrics.percentage);
     const currentPercentage = hasCurrent ? Math.round(currentMetrics.percentage) : 0;
     const currentPctString = hasCurrent ? `${currentPercentage}%` : '--%';
     const currentStatusClass = getQuotaStatusClass(currentPercentage);
     const countdownFormattedString = formatRemainingTime(currentMetrics);
-    const clockFormattedString = currentMetrics?.resetTime ? formatToEnglishDateString(currentMetrics.resetTime) : '';
+    const clockFormattedString = currentMetrics?.resetTime
+      ? formatToEnglishDateString(currentMetrics.resetTime)
+      : '';
 
     const percentageTextElement = document.getElementById('gem-sidebar-pct-text');
-    if (percentageTextElement && percentageTextElement.textContent !== currentPctString) {
-      percentageTextElement.textContent = currentPctString;
-      percentageTextElement.className = `gem-usage-pct-text ${currentStatusClass}`;
+    if (percentageTextElement) {
+      if (percentageTextElement.textContent !== currentPctString) {
+        percentageTextElement.textContent = currentPctString;
+      }
+      const nextPctCls = `gem-usage-pct-text ${currentStatusClass}`;
+      if (percentageTextElement.className !== nextPctCls) {
+        percentageTextElement.className = nextPctCls;
+      }
     }
 
     const progressFillElement = document.getElementById('gem-sidebar-progress-fill');
@@ -535,7 +284,10 @@
       const targetWidth = `${currentPercentage}%`;
       if (progressFillElement.style.width !== targetWidth) {
         progressFillElement.style.width = targetWidth;
-        progressFillElement.className = `gem-usage-progress-fill ${currentStatusClass}`;
+      }
+      const nextFillCls = `gem-usage-progress-fill ${currentStatusClass}`;
+      if (progressFillElement.className !== nextFillCls) {
+        progressFillElement.className = nextFillCls;
       }
     }
 
@@ -546,7 +298,9 @@
         sidebarMarker.style.left = `${elapsed5hPct}%`;
         sidebarMarker.style.display = 'block';
         const pacingText = hasCurrent
-          ? (currentPercentage > elapsed5hPct ? ' • High burn rate' : ' • Pacing on track')
+          ? currentPercentage > elapsed5hPct
+            ? ' • High burn rate'
+            : ' • Pacing on track'
           : '';
         sidebarMarker.title = `Time elapsed: ${elapsed5hPct}%${pacingText}`;
       } else {
@@ -566,44 +320,43 @@
     }
 
     const targetCircleLabel = hasCurrent ? `${currentPercentage}` : '--';
-    const circleLabelElements = document.querySelectorAll('#gem-circle-label, .gem-usage-circle-label');
-    circleLabelElements.forEach((el) => {
-      if (el.textContent !== targetCircleLabel) {
-        el.textContent = targetCircleLabel;
-      }
-    });
+    const circleLabelElement = document.getElementById('gem-circle-label');
+    if (circleLabelElement && circleLabelElement.textContent !== targetCircleLabel) {
+      circleLabelElement.textContent = targetCircleLabel;
+    }
 
     const circumferenceConstant = 69.11;
-    const strokeOffset = String(circumferenceConstant - (currentPercentage / 100) * circumferenceConstant);
+    const strokeOffset = String(
+      circumferenceConstant - (currentPercentage / 100) * circumferenceConstant
+    );
     const targetBarClass = `gem-usage-svg-bar-circle ${currentStatusClass}`;
-    const circleBarElements = document.querySelectorAll('#gem-circle-bar, .gem-usage-svg-bar-circle');
-    circleBarElements.forEach((el) => {
-      if (el.style.strokeDashoffset !== strokeOffset) {
-        el.style.strokeDashoffset = strokeOffset;
+    const circleBarElement = document.getElementById('gem-circle-bar');
+    if (circleBarElement) {
+      if (circleBarElement.style.strokeDashoffset !== strokeOffset) {
+        circleBarElement.style.strokeDashoffset = strokeOffset;
       }
-      if (el.getAttribute('class') !== targetBarClass) {
-        el.setAttribute('class', targetBarClass);
+      if (circleBarElement.getAttribute('class') !== targetBarClass) {
+        circleBarElement.setAttribute('class', targetBarClass);
       }
-    });
+    }
 
     const targetTooltipPct = `5h Usage: ${currentPctString}`;
-    const tooltipPctElements = document.querySelectorAll('#gem-tooltip-pct');
-    tooltipPctElements.forEach((el) => {
-      if (el.textContent !== targetTooltipPct) {
-        el.textContent = targetTooltipPct;
-      }
-    });
+    const tooltipPctElement = document.getElementById('gem-tooltip-pct');
+    if (tooltipPctElement && tooltipPctElement.textContent !== targetTooltipPct) {
+      tooltipPctElement.textContent = targetTooltipPct;
+    }
 
     const clockSuffix = clockFormattedString ? ` (${clockFormattedString})` : '';
     const targetCountdownText = `Reset: ${countdownFormattedString}${clockSuffix}`;
-    const tooltipCountdownElements = document.querySelectorAll('#gem-tooltip-countdown');
-    tooltipCountdownElements.forEach((el) => {
-      if (el.textContent !== targetCountdownText) {
-        el.textContent = targetCountdownText;
-      }
-    });
+    const tooltipCountdownElement = document.getElementById('gem-tooltip-countdown');
+    if (tooltipCountdownElement && tooltipCountdownElement.textContent !== targetCountdownText) {
+      tooltipCountdownElement.textContent = targetCountdownText;
+    }
 
-    updateModalDataFields();
+    const modalBackdrop = document.getElementById('gem-usage-modal-backdrop');
+    if (modalBackdrop && modalBackdrop.classList.contains('active')) {
+      updateModalDataFields();
+    }
   }
 
   function ensureDetailsModalCreated() {
@@ -612,10 +365,10 @@
     const modalBackdropElement = document.createElement('div');
     modalBackdropElement.id = 'gem-usage-modal-backdrop';
     modalBackdropElement.innerHTML = `
-      <div id="gem-usage-modal">
+      <div id="gem-usage-modal" role="dialog" aria-modal="true" aria-labelledby="gem-usage-modal-title">
         <div class="gem-modal-header">
-          <div class="gem-modal-title">Gemini Usage Quotas</div>
-          <button class="gem-modal-close-btn" id="gem-modal-close-btn" title="Close">✕</button>
+          <div class="gem-modal-title" id="gem-usage-modal-title">Usage Quotas</div>
+          <button class="gem-modal-close-btn" id="gem-modal-close-btn" type="button" title="Close" aria-label="Close">✕</button>
         </div>
 
         <div class="gem-modal-card">
@@ -655,11 +408,11 @@
         <div class="gem-modal-card">
           <div class="gem-modal-row">
             <span>Active account:</span>
-            <strong id="gem-modal-acc">/u/${activeAccountIndex}</strong>
+            <strong id="gem-modal-acc">/u/0</strong>
           </div>
-          <div class="gem-modal-row" style="align-items:center;">
+          <div class="gem-modal-row gem-modal-row-center">
             <span>Refresh frequency:</span>
-            <select id="gem-modal-interval-select" style="background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.15);padding:3px 8px;border-radius:6px;font-size:11px;">
+            <select id="gem-modal-interval-select" class="gem-modal-select">
               <option value="5">Every 5 minutes</option>
               <option value="10">Every 10 minutes</option>
               <option value="15">Every 15 minutes</option>
@@ -668,9 +421,9 @@
               <option value="0">Disabled (default)</option>
             </select>
           </div>
-          <div class="gem-modal-row" style="align-items:center;">
+          <div class="gem-modal-row gem-modal-row-center">
             <span>Auto-refresh prompts:</span>
-            <select id="gem-modal-prompt-select" style="background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.15);padding:3px 8px;border-radius:6px;font-size:11px;">
+            <select id="gem-modal-prompt-select" class="gem-modal-select">
               <option value="1">Every 1 prompt</option>
               <option value="2">Every 2 prompts</option>
               <option value="3">Every 3 prompts (default)</option>
@@ -679,15 +432,15 @@
               <option value="0">Disabled</option>
             </select>
           </div>
-          <div class="gem-modal-row" style="align-items:center; font-size:11px; opacity:0.85;">
+          <div class="gem-modal-row gem-modal-row-center gem-modal-row-muted">
             <span>Prompt progress:</span>
             <strong id="gem-modal-prompt-progress">0 / 3</strong>
           </div>
         </div>
 
         <div class="gem-modal-footer-actions">
-          <button class="gem-modal-btn gem-modal-btn-primary" id="gem-modal-refresh-btn">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <button class="gem-modal-btn gem-modal-btn-primary" id="gem-modal-refresh-btn" type="button">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
             </svg>
             <span>Refresh now</span>
@@ -696,34 +449,39 @@
       </div>
     `;
 
+    const accEl = modalBackdropElement.querySelector('#gem-modal-acc');
+    if (accEl) accEl.textContent = `/u/${activeAccountIndex}`;
+
     modalBackdropElement.addEventListener('click', (event) => {
       if (event.target === modalBackdropElement) dismissUsageDetailsModal();
     });
 
-    modalBackdropElement.querySelector('#gem-modal-close-btn').addEventListener('click', dismissUsageDetailsModal);
+    modalBackdropElement
+      .querySelector('#gem-modal-close-btn')
+      .addEventListener('click', dismissUsageDetailsModal);
 
     modalBackdropElement.querySelector('#gem-modal-refresh-btn').addEventListener('click', () => {
-      setModalRefreshSpinning(true);
-      setSidebarRefreshSpinning(true);
-      executeUsageExtraction(true);
+      requestUsageRefresh({ force: true });
     });
 
     const intervalSelectElement = modalBackdropElement.querySelector('#gem-modal-interval-select');
     const promptSelectElement = modalBackdropElement.querySelector('#gem-modal-prompt-select');
 
-    chrome.storage.local.get(['refreshInterval', 'promptRefreshThreshold', 'promptCounter'], (storageResult) => {
-      if (storageResult.refreshInterval !== undefined) {
-        intervalSelectElement.value = String(storageResult.refreshInterval);
-      } else {
-        intervalSelectElement.value = '0';
-      }
+    chrome.storage.local.get(
+      ['refreshInterval', 'promptRefreshThreshold', 'promptCounter'],
+      (storageResult) => {
+        if (chrome.runtime.lastError) return;
+        intervalSelectElement.value =
+          storageResult.refreshInterval !== undefined ? String(storageResult.refreshInterval) : '0';
 
-      const threshold = storageResult.promptRefreshThreshold !== undefined
-        ? parseInt(storageResult.promptRefreshThreshold, 10)
-        : 3;
-      promptSelectElement.value = String(threshold);
-      updateModalPromptProgress(storageResult.promptCounter || 0, threshold);
-    });
+        const threshold =
+          storageResult.promptRefreshThreshold !== undefined
+            ? parseInt(storageResult.promptRefreshThreshold, 10)
+            : 3;
+        promptSelectElement.value = String(threshold);
+        updateModalPromptProgress(storageResult.promptCounter || 0, threshold);
+      }
+    );
 
     intervalSelectElement.addEventListener('change', (changeEvent) => {
       chrome.runtime.sendMessage({
@@ -739,12 +497,10 @@
         threshold: thresholdVal
       });
       chrome.storage.local.get(['promptCounter'], (res) => {
-        updateModalPromptProgress(res.promptCounter || 0, thresholdVal);
+        if (!chrome.runtime.lastError) {
+          updateModalPromptProgress(res.promptCounter || 0, thresholdVal);
+        }
       });
-    });
-
-    document.addEventListener('keydown', (keyboardEvent) => {
-      if (keyboardEvent.key === 'Escape') dismissUsageDetailsModal();
     });
 
     document.body.appendChild(modalBackdropElement);
@@ -780,12 +536,16 @@
     const currentMetrics = latestUsageData?.current;
     const weeklyMetrics = latestUsageData?.weekly;
 
-    const currentPercentage = currentMetrics ? currentMetrics.percentage : 0;
+    const hasCurrent =
+      currentMetrics &&
+      typeof currentMetrics.percentage === 'number' &&
+      !isNaN(currentMetrics.percentage);
+    const currentPercentage = hasCurrent ? Math.round(currentMetrics.percentage) : 0;
     const currentStatusClass = getQuotaStatusClass(currentPercentage);
 
     const currentBadgeElement = backdropElement.querySelector('#gem-modal-cur-badge');
     if (currentBadgeElement) {
-      currentBadgeElement.textContent = `${currentPercentage}%`;
+      currentBadgeElement.textContent = hasCurrent ? `${currentPercentage}%` : '--%';
       currentBadgeElement.className = `gem-usage-pct-text ${currentStatusClass}`;
     }
 
@@ -801,8 +561,10 @@
       if (elapsed5hPct !== null) {
         curMarkerElement.style.left = `${elapsed5hPct}%`;
         curMarkerElement.style.display = 'block';
-        const pacingText = (typeof currentPercentage === 'number')
-          ? (currentPercentage > elapsed5hPct ? ' • High burn rate' : ' • Pacing on track')
+        const pacingText = hasCurrent
+          ? currentPercentage > elapsed5hPct
+            ? ' • High burn rate'
+            : ' • Pacing on track'
           : '';
         curMarkerElement.title = `Time elapsed: ${elapsed5hPct}%${pacingText}`;
       } else {
@@ -820,12 +582,16 @@
       currentResetElement.textContent = formatToEnglishDateString(currentMetrics?.resetTime) || '--';
     }
 
-    const weeklyPercentage = weeklyMetrics ? weeklyMetrics.percentage : 0;
+    const hasWeekly =
+      weeklyMetrics &&
+      typeof weeklyMetrics.percentage === 'number' &&
+      !isNaN(weeklyMetrics.percentage);
+    const weeklyPercentage = hasWeekly ? Math.round(weeklyMetrics.percentage) : 0;
     const weeklyStatusClass = getQuotaStatusClass(weeklyPercentage);
 
     const weeklyBadgeElement = backdropElement.querySelector('#gem-modal-week-badge');
     if (weeklyBadgeElement) {
-      weeklyBadgeElement.textContent = `${weeklyPercentage}%`;
+      weeklyBadgeElement.textContent = hasWeekly ? `${weeklyPercentage}%` : '--%';
       weeklyBadgeElement.className = `gem-usage-pct-text ${weeklyStatusClass}`;
     }
 
@@ -841,8 +607,10 @@
       if (elapsedWeekPct !== null) {
         weekMarkerElement.style.left = `${elapsedWeekPct}%`;
         weekMarkerElement.style.display = 'block';
-        const pacingText = (typeof weeklyPercentage === 'number')
-          ? (weeklyPercentage > elapsedWeekPct ? ' • High burn rate' : ' • Pacing on track')
+        const pacingText = hasWeekly
+          ? weeklyPercentage > elapsedWeekPct
+            ? ' • High burn rate'
+            : ' • Pacing on track'
           : '';
         weekMarkerElement.title = `Time elapsed: ${elapsedWeekPct}%${pacingText}`;
       } else {
@@ -861,151 +629,186 @@
     }
 
     chrome.storage.local.get(['promptCounter', 'promptRefreshThreshold'], (res) => {
-      const threshold = res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
+      if (chrome.runtime.lastError) return;
+      const threshold =
+        res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
       updateModalPromptProgress(res.promptCounter || 0, threshold);
     });
   }
 
-  function registerPromptCompletionObserver() {
-    function evaluatePromptButtonState() {
-      const stopIcon = document.querySelector(
-        'mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="stop"], button[aria-label*="Stop"], button[aria-label*="Arrêter"]'
+  // --- Scoped Prompt Completion Observer (Zero streaming CPU overhead) ---
+  function evaluatePromptButtonState() {
+    if (!isUsageTrackerEnabled) return;
+    const scope =
+      observedInputContainer && observedInputContainer.isConnected
+        ? observedInputContainer
+        : document.querySelector('input-container') || document;
+
+    const stopIcon = scope.querySelector(
+      'mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="stop"], button[aria-label*="Stop"], button[aria-label*="Arrêter"]'
+    );
+
+    if (stopIcon) {
+      isPromptGenerating = true;
+      return;
+    }
+
+    if (isPromptGenerating) {
+      const readyIcon = scope.querySelector(
+        'mat-icon[data-mat-icon-name="mic"], mat-icon[fonticon="mic"], mat-icon[data-mat-icon-name="arrow_upward"], mat-icon[fonticon="arrow_upward"], button[aria-label*="Microphone"], button[aria-label*="Micro"], button[aria-label*="Envoyer"], button[aria-label*="Send"]'
       );
 
-      if (stopIcon) {
-        isPromptGenerating = true;
-        return;
-      }
-
-      if (isPromptGenerating) {
-        const readyIcon = document.querySelector(
-          'mat-icon[data-mat-icon-name="mic"], mat-icon[fonticon="mic"], mat-icon[data-mat-icon-name="arrow_upward"], mat-icon[fonticon="arrow_upward"], button[aria-label*="Microphone"], button[aria-label*="Micro"], button[aria-label*="Envoyer"], button[aria-label*="Send"]'
-        );
-
-        if (readyIcon) {
-          isPromptGenerating = false;
-          const now = Date.now();
-          if (now - lastPromptCompletionTimestamp > 2500) {
-            lastPromptCompletionTimestamp = now;
-            onPromptSuccessfullyCompleted();
-          }
+      if (readyIcon) {
+        isPromptGenerating = false;
+        const now = Date.now();
+        if (now - lastPromptCompletionTimestamp > 2500) {
+          lastPromptCompletionTimestamp = now;
+          onPromptSuccessfullyCompleted();
         }
       }
     }
+  }
 
-    const promptObserver = new MutationObserver(() => {
+  function schedulePromptStateEvaluation() {
+    if (!isUsageTrackerEnabled) return;
+    if (promptEvalTimer) return;
+    promptEvalTimer = setTimeout(() => {
+      promptEvalTimer = null;
       evaluatePromptButtonState();
-    });
+    }, 250);
+  }
 
-    promptObserver.observe(document.body, {
+  function attachPromptObserver() {
+    const inputContainer = document.querySelector('input-container');
+    if (!inputContainer) return;
+    if (observedInputContainer === inputContainer && promptObserver) return;
+
+    if (promptObserver) {
+      promptObserver.disconnect();
+      promptObserver = null;
+    }
+
+    observedInputContainer = inputContainer;
+    promptObserver = new MutationObserver(schedulePromptStateEvaluation);
+    promptObserver.observe(inputContainer, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ['data-mat-icon-name', 'fonticon', 'aria-label', 'disabled']
     });
-
-    setInterval(evaluatePromptButtonState, 1000);
   }
 
   function onPromptSuccessfullyCompleted() {
-    chrome.storage.local.get(['promptCounter', 'promptRefreshThreshold'], (storageResult) => {
-      const threshold = storageResult.promptRefreshThreshold !== undefined
-        ? parseInt(storageResult.promptRefreshThreshold, 10)
-        : 3;
-
-      if (threshold <= 0) return;
-
-      const currentCount = (parseInt(storageResult.promptCounter, 10) || 0) + 1;
-
-      if (currentCount >= threshold) {
-        chrome.storage.local.set({ promptCounter: 0 }, () => {
-          updateModalPromptProgress(0, threshold);
-          setTimeout(() => {
-            setSidebarRefreshSpinning(true);
-            executeUsageExtraction(true);
-          }, 1500);
-        });
-      } else {
-        chrome.storage.local.set({ promptCounter: currentCount }, () => {
-          updateModalPromptProgress(currentCount, threshold);
-        });
+    if (!isUsageTrackerEnabled) return;
+    chrome.runtime.sendMessage(
+      {
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: getActiveAccountIndex()
+      },
+      (res) => {
+        if (chrome.runtime.lastError || !res) return;
+        updateModalPromptProgress(res.counter || 0, res.threshold || 0);
       }
-    });
+    );
   }
 
-  function registerDomAndNavigationObservers() {
-    let debounceTimer = null;
-    const scheduleSyncAndMount = () => {
-      if (debounceTimer) return;
-      debounceTimer = setTimeout(() => {
-        debounceTimer = null;
-        mountWidgetsToDOM();
-        synchronizeSidebarWidgetVisibility();
-      }, 80);
-    };
+  // --- Lightweight Sidebar & Navigation Observers ---
+  function scheduleSyncAndMount() {
+    if (mountDebounceTimer) return;
+    mountDebounceTimer = setTimeout(() => {
+      mountDebounceTimer = null;
+      mountWidgetsToDOM();
+      synchronizeSidebarWidgetVisibility();
+      attachSidebarClassObserver();
+      attachPromptObserver();
+    }, 90);
+  }
 
-    const domStructureObserver = new MutationObserver((mutations) => {
-      let isRelevant = false;
-      for (const mutation of mutations) {
-        const target = mutation.target;
-        if (target && target.id && (String(target.id).startsWith('gem-') || String(target.id).startsWith('gemini-'))) {
-          continue;
-        }
-        isRelevant = true;
-        break;
-      }
+  function attachSidebarClassObserver() {
+    const chatApp = document.querySelector('chat-app');
+    if (!chatApp) return;
 
-      if (isRelevant) {
-        scheduleSyncAndMount();
-      }
-    });
+    if (sidebarClassObserver) {
+      sidebarClassObserver.disconnect();
+    }
 
-    const rootTarget = document.querySelector('chat-app') || document.body;
-    domStructureObserver.observe(rootTarget, {
-      attributes: true,
-      attributeFilter: ['class'],
-      childList: true,
-      subtree: true
-    });
-
-    document.addEventListener('click', (mouseClickEvent) => {
-      const sidebarToggleButton = mouseClickEvent.target.closest(
-        'button[aria-label*="barre latérale"], button[aria-label*="sidenav"], .close-sidenav-button, .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"]'
-      );
-      if (sidebarToggleButton) {
-        setTimeout(scheduleSyncAndMount, 50);
-        setTimeout(scheduleSyncAndMount, 200);
-        setTimeout(scheduleSyncAndMount, 400);
-      }
-    }, true);
-
-    window.addEventListener('resize', () => {
+    sidebarClassObserver = new MutationObserver(() => {
       synchronizeSidebarWidgetVisibility();
     });
 
-    let recordedCurrentUrl = window.location.href;
-    const verifyUrlChange = () => {
-      if (window.location.href !== recordedCurrentUrl) {
-        recordedCurrentUrl = window.location.href;
-        const detectedAccount = getActiveAccountIndex();
-        if (detectedAccount !== activeAccountIndex) {
-          activeAccountIndex = detectedAccount;
-          loadPersistedUsageData();
-          executeUsageExtraction(true);
-        }
-        scheduleSyncAndMount();
-      }
-    };
+    sidebarClassObserver.observe(chatApp, {
+      attributes: true,
+      attributeFilter: ['class']
+    });
 
-    window.addEventListener('popstate', verifyUrlChange);
-    setInterval(verifyUrlChange, 1500);
+    const bardSidenav = document.querySelector('bard-sidenav');
+    if (bardSidenav) {
+      sidebarClassObserver.observe(bardSidenav, {
+        attributes: true,
+        attributeFilter: ['class']
+      });
+    }
+
+    const histContainer = document.querySelector('.sidenav-with-history-container');
+    if (histContainer) {
+      sidebarClassObserver.observe(histContainer, {
+        attributes: true,
+        attributeFilter: ['class']
+      });
+    }
   }
 
-  let lastResetRefreshAttemptTime = 0;
-  let resetRefreshRetryCount = 0;
-  let resetRefreshTimeoutIdentifier = null;
+  function handleRouteChange() {
+    const detectedAccount = getActiveAccountIndex();
+    if (detectedAccount !== activeAccountIndex) {
+      activeAccountIndex = detectedAccount;
+      loadPersistedUsageData();
+      if (isUsageTrackerEnabled) {
+        requestUsageRefresh({ force: false });
+      }
+    }
+    scheduleSyncAndMount();
+  }
+
+  function verifyMountsHealth() {
+    if (document.hidden || !isUsageTrackerEnabled) return;
+
+    const sidebarWidget = document.getElementById('gem-usage-sidebar-widget');
+    const circleWidget = document.getElementById('gem-usage-circle-widget');
+    if (!sidebarWidget?.isConnected || !circleWidget?.isConnected) {
+      mountWidgetsToDOM();
+      attachSidebarClassObserver();
+    }
+    if (!observedInputContainer || !observedInputContainer.isConnected) {
+      attachPromptObserver();
+    }
+  }
+
+  function onDocumentClick(mouseClickEvent) {
+    const sidebarToggleButton = mouseClickEvent.target?.closest?.(
+      'button[aria-label*="barre latérale"], button[aria-label*="sidenav"], .close-sidenav-button, .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"]'
+    );
+    if (sidebarToggleButton) {
+      setTimeout(scheduleSyncAndMount, 60);
+      setTimeout(scheduleSyncAndMount, 240);
+      setTimeout(scheduleSyncAndMount, 440);
+    }
+  }
+
+  const onWindowResize = debounce(() => {
+    synchronizeSidebarWidgetVisibility();
+  }, 120);
+
+  function onModalKeyDown(keyboardEvent) {
+    if (keyboardEvent.key !== 'Escape') return;
+    const backdrop = document.getElementById('gem-usage-modal-backdrop');
+    if (backdrop && backdrop.classList.contains('active')) {
+      dismissUsageDetailsModal();
+    }
+  }
 
   function checkIfResetRefreshNeeded() {
+    if (!isUsageTrackerEnabled) return;
     if (!latestUsageData || !latestUsageData.current) return;
     if (isExtractionInProgress) return;
 
@@ -1024,36 +827,38 @@
     }
 
     const now = Date.now();
-    const timeSinceLastAttempt = now - lastResetRefreshAttemptTime;
-
-    if (timeSinceLastAttempt < 15000) return;
+    if (now - lastResetRefreshAttemptTime < 15000) return;
     if (resetRefreshRetryCount >= 3) return;
 
     lastResetRefreshAttemptTime = now;
     resetRefreshRetryCount++;
 
-    setSidebarRefreshSpinning(true);
-    setModalRefreshSpinning(true);
-
-    if (resetRefreshTimeoutIdentifier) clearTimeout(resetRefreshTimeoutIdentifier);
-    resetRefreshTimeoutIdentifier = setTimeout(() => {
-      chrome.runtime.sendMessage({ action: 'REQUEST_RESET_REFRESH' }, (response) => {
-        if (chrome.runtime.lastError || !response || response.shouldExtract) {
-          executeUsageExtraction(true);
-        }
-      });
+    if (resetRefreshTimeoutId) clearTimeout(resetRefreshTimeoutId);
+    resetRefreshTimeoutId = setTimeout(() => {
+      resetRefreshTimeoutId = null;
+      requestUsageRefresh({ force: false, isReset: true });
     }, 1500);
   }
 
   function loadPersistedUsageData() {
     activeAccountIndex = getActiveAccountIndex();
-    chrome.storage.local.get(null, (storageResult) => {
-      if (!storageResult) return;
-      const accountKey = `usage_${activeAccountIndex}`;
+    const accountKey = `usage_${activeAccountIndex}`;
+    const keys = [
+      'last_active_account',
+      'last_updated',
+      'promptRefreshThreshold',
+      'promptCounter',
+      'usage_0',
+      accountKey
+    ];
+
+    chrome.storage.local.get(keys, (storageResult) => {
+      if (chrome.runtime.lastError || !storageResult) return;
       const fallbackAccount = storageResult.last_active_account || '0';
       const fallbackKey = `usage_${fallbackAccount}`;
 
-      let savedData = storageResult[accountKey] || storageResult[fallbackKey];
+      let savedData =
+        storageResult[accountKey] || storageResult[fallbackKey] || storageResult.usage_0;
       if (savedData) {
         const timestamp = savedData.timestamp || storageResult.last_updated || 0;
         const ageMs = Date.now() - timestamp;
@@ -1072,87 +877,154 @@
         checkIfResetRefreshNeeded();
       }
 
-      const threshold = storageResult.promptRefreshThreshold !== undefined
-        ? parseInt(storageResult.promptRefreshThreshold, 10)
-        : 3;
+      const threshold =
+        storageResult.promptRefreshThreshold !== undefined
+          ? parseInt(storageResult.promptRefreshThreshold, 10)
+          : 3;
       updateModalPromptProgress(storageResult.promptCounter || 0, threshold);
     });
   }
 
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === 'local') {
-      const hasUsageChange = Object.keys(changes).some(
-        (key) => key.startsWith('usage_') || key === 'last_active_account'
-      );
-      if (hasUsageChange) {
-        loadPersistedUsageData();
-      }
+  function onStorageChanged(changes, areaName) {
+    if (areaName !== 'local') return;
 
-      if (changes.promptCounter || changes.promptRefreshThreshold) {
-        chrome.storage.local.get(['promptCounter', 'promptRefreshThreshold'], (res) => {
-          const threshold = res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
-          updateModalPromptProgress(res.promptCounter || 0, threshold);
-        });
+    if (changes.customizerSettings) {
+      const nextSettings = changes.customizerSettings.newValue;
+      const nextEnabled = nextSettings?.modules?.usageTrackerEnabled !== false;
+      if (nextEnabled !== isUsageTrackerEnabled) {
+        isUsageTrackerEnabled = nextEnabled;
+        if (!isUsageTrackerEnabled) {
+          dismissUsageDetailsModal();
+        } else {
+          mountWidgetsToDOM();
+          loadPersistedUsageData();
+        }
+        synchronizeSidebarWidgetVisibility();
       }
     }
-  });
 
-  chrome.runtime.onMessage.addListener((incomingMessage) => {
+    const hasUsageChange = Object.keys(changes).some(
+      (key) => key.startsWith('usage_') || key === 'last_active_account'
+    );
+    if (hasUsageChange) {
+      loadPersistedUsageData();
+    }
+
+    if (changes.promptCounter || changes.promptRefreshThreshold) {
+      chrome.storage.local.get(['promptCounter', 'promptRefreshThreshold'], (res) => {
+        if (chrome.runtime.lastError) return;
+        const threshold =
+          res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
+        updateModalPromptProgress(res.promptCounter || 0, threshold);
+      });
+    }
+  }
+
+  function onRuntimeMessage(incomingMessage) {
+    if (!incomingMessage || !incomingMessage.action) return;
+
     if (incomingMessage.action === 'SYNC_USAGE_DATA' && incomingMessage.data) {
       latestUsageData = incomingMessage.data;
+      isExtractionInProgress = false;
       setSidebarRefreshSpinning(false);
       setModalRefreshSpinning(false);
       renderUsageInterface();
       return;
     }
 
-    if (incomingMessage.action === 'TRIGGER_TAB_REFRESH') {
+    if (incomingMessage.action === 'USAGE_REFRESH_STARTED') {
+      isExtractionInProgress = true;
       setSidebarRefreshSpinning(true);
       setModalRefreshSpinning(true);
-      executeUsageExtraction(true);
       return;
     }
-  });
+
+    if (incomingMessage.action === 'USAGE_REFRESH_ENDED') {
+      isExtractionInProgress = false;
+      setSidebarRefreshSpinning(false);
+      setModalRefreshSpinning(false);
+    }
+  }
+
+  function onVisibilityChange() {
+    if (!document.hidden && isUsageTrackerEnabled && latestUsageData) {
+      renderUsageInterface();
+      checkIfResetRefreshNeeded();
+    }
+  }
+
+  chrome.storage.onChanged.addListener(onStorageChanged);
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  document.addEventListener('click', onDocumentClick, true);
+  document.addEventListener('keydown', onModalKeyDown);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('resize', onWindowResize);
+  unsubscribeSpaNav = onSpaNavigate(handleRouteChange, 2500);
+
+  window.__gemContentTeardown = () => {
+    if (countdownIntervalId) clearInterval(countdownIntervalId);
+    if (mountHealthIntervalId) clearInterval(mountHealthIntervalId);
+    if (promptEvalTimer) clearTimeout(promptEvalTimer);
+    if (mountDebounceTimer) clearTimeout(mountDebounceTimer);
+    if (resetRefreshTimeoutId) clearTimeout(resetRefreshTimeoutId);
+    if (sidebarSpinTimer) clearTimeout(sidebarSpinTimer);
+    if (modalSpinTimer) clearTimeout(modalSpinTimer);
+    if (onWindowResize.cancel) onWindowResize.cancel();
+    if (sidebarClassObserver) sidebarClassObserver.disconnect();
+    if (promptObserver) promptObserver.disconnect();
+    if (unsubscribeSpaNav) unsubscribeSpaNav();
+    chrome.storage.onChanged.removeListener(onStorageChanged);
+    chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    document.removeEventListener('click', onDocumentClick, true);
+    document.removeEventListener('keydown', onModalKeyDown);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('resize', onWindowResize);
+  };
 
   function initializeApplication() {
-    if (window.self !== window.top) return;
+    chrome.storage.local.get(['customizerSettings', 'last_updated'], (storageResult) => {
+      if (chrome.runtime.lastError) return;
+      isUsageTrackerEnabled =
+        storageResult.customizerSettings?.modules?.usageTrackerEnabled !== false;
 
-    loadPersistedUsageData();
-    mountWidgetsToDOM();
-    registerDomAndNavigationObservers();
-    registerPromptCompletionObserver();
-
-    countdownIntervalIdentifier = setInterval(() => {
-      if (latestUsageData) {
-        renderUsageInterface();
-        checkIfResetRefreshNeeded();
-      }
-    }, 1000);
-
-    setInterval(() => {
       loadPersistedUsageData();
-    }, 20000);
+      mountWidgetsToDOM();
+      attachSidebarClassObserver();
+      attachPromptObserver();
 
-    chrome.storage.local.get(['last_updated'], (storageResult) => {
+      // Countdown displays minutes, so 15s interval is ample and skips hidden tabs
+      countdownIntervalId = setInterval(() => {
+        if (!document.hidden && isUsageTrackerEnabled && latestUsageData) {
+          renderUsageInterface();
+          checkIfResetRefreshNeeded();
+        }
+      }, 15000);
+
+      // Gentle DOM mount health check in case Angular recreates sidebar nodes
+      mountHealthIntervalId = setInterval(verifyMountsHealth, 4000);
+
+      if (!isUsageTrackerEnabled) return;
+
       const lastUpdated = storageResult.last_updated || 0;
       const ageMs = Date.now() - lastUpdated;
       if (ageMs > 5 * 3600 * 1000) {
-        executeUsageExtraction(true);
+        setTimeout(() => {
+          if (isUsageTrackerEnabled) {
+            requestUsageRefresh({ force: false });
+          }
+        }, 2500);
       } else {
         setTimeout(() => {
-          chrome.runtime.sendMessage({ action: 'CHECK_IF_EXTRACTION_NEEDED' }, (response) => {
-            if (chrome.runtime.lastError) return;
-            if (response && response.shouldExtract) {
-              executeUsageExtraction(false);
-            }
-          });
+          if (isUsageTrackerEnabled) {
+            requestUsageRefresh({ force: false });
+          }
         }, 3500);
       }
     });
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initializeApplication);
+    document.addEventListener('DOMContentLoaded', initializeApplication, { once: true });
   } else {
     initializeApplication();
   }

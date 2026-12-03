@@ -1,0 +1,628 @@
+(() => {
+  'use strict';
+
+  const UTILS_VERSION = 3;
+  const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
+
+  // Always capture initial URL params synchronously at document_start before any SPA redirect
+  if (typeof location !== 'undefined' && !globalRoot.__gemInitialLocationState) {
+    globalRoot.__gemInitialLocationState = {
+      href: location.href,
+      pathname: location.pathname,
+      search: location.search,
+      capturedAt: Date.now()
+    };
+  }
+
+  if (
+    globalRoot.GeminiCustomizerUtils &&
+    globalRoot.GeminiCustomizerUtils.version >= UTILS_VERSION
+  ) {
+    return;
+  }
+
+  const DEBUG = false;
+
+  function log(...args) {
+    if (DEBUG) {
+      console.info('[Customizer for Gemini]', ...args);
+    }
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function debounce(fn, waitMs = 150) {
+    let timerId = null;
+    const debounced = (...args) => {
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(() => {
+        timerId = null;
+        fn(...args);
+      }, waitMs);
+    };
+    debounced.cancel = () => {
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+    return debounced;
+  }
+
+  function getInitialLocationState() {
+    return globalRoot.__gemInitialLocationState || null;
+  }
+
+  function getActiveAccountIndex() {
+    if (typeof location === 'undefined') return '0';
+    const pathnameMatch = location.pathname.match(/\/u\/(\d+)/);
+    if (pathnameMatch) return pathnameMatch[1];
+    if (typeof document !== 'undefined') {
+      const baseHref = document.querySelector('base')?.getAttribute('href') || '';
+      const baseMatch = baseHref.match(/\/u\/(\d+)/);
+      if (baseMatch) return baseMatch[1];
+    }
+    return '0';
+  }
+
+  function isNavigationSidebarOpen() {
+    if (typeof document === 'undefined') return false;
+    const chatAppElement = document.querySelector('chat-app');
+    if (!chatAppElement || !chatAppElement.classList.contains('side-nav-open')) {
+      return false;
+    }
+
+    const bardSidenavElement = document.querySelector('bard-sidenav');
+    if (bardSidenavElement && bardSidenavElement.classList.contains('collapsed')) {
+      return false;
+    }
+
+    const historyContainerElement = document.querySelector('.sidenav-with-history-container');
+    if (historyContainerElement && historyContainerElement.classList.contains('collapsed')) {
+      return false;
+    }
+
+    if (bardSidenavElement) {
+      const width = bardSidenavElement.offsetWidth;
+      if (width > 0 && width < 140) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  function getQuotaStatusClass(percentageValue) {
+    if (percentageValue >= 85) return 'status-red';
+    if (percentageValue >= 60) return 'status-orange';
+    return 'status-green';
+  }
+
+  const MONTH_PATTERNS = [
+    [/\b(?:janv\.?|janvier|ene\.?|enero|januar|gen\.?|gennaio|janeiro)\b/gi, 'Jan'],
+    [/\b(?:f[ée]vr\.?|f[ée]vrier|feb\.?|febrero|februar|febbraio|fevereiro)\b/gi, 'Feb'],
+    [/\b(?:mars|mar\.?|marzo|m[äa]rz|mar[çc]o)\b/gi, 'Mar'],
+    [/\b(?:avr\.?|avril|abr\.?|abril|april|aprile)\b/gi, 'Apr'],
+    [/\b(?:mai|mayo|maggio|maio)\b/gi, 'May'],
+    [/\b(?:juin|jun\.?|junio|juni|giu\.?|giugno|junho)\b/gi, 'Jun'],
+    [/\b(?:juil\.?|juillet|jul\.?|julio|juli|lug\.?|luglio|julho)\b/gi, 'Jul'],
+    [/\b(?:ao[uû]t|ago\.?|agosto|august)\b/gi, 'Aug'],
+    [/\b(?:sept\.?|septembre|sep\.?|septiembre|september|set\.?|settembre|setembro)\b/gi, 'Sep'],
+    [/\b(?:oct\.?|octobre|octubre|okt\.?|oktober|ott\.?|ottobre|out\.?|outubro)\b/gi, 'Oct'],
+    [/\b(?:nov\.?|novembre|noviembre|november|novembro)\b/gi, 'Nov'],
+    [/\b(?:d[ée]c\.?|d[ée]cembre|dic\.?|diciembre|dez\.?|dezember|dicembre|dezembro)\b/gi, 'Dec']
+  ];
+
+  const DAY_PATTERNS = [
+    [/\b(?:lundi|lunes|montag|luned[ìi]|segunda(?:-feira)?)\b/gi, 'Monday'],
+    [/\b(?:mardi|martes|dienstag|marted[ìi]|ter[çc]a(?:-feira)?)\b/gi, 'Tuesday'],
+    [/\b(?:mercredi|mi[ée]rcoles|mittwoch|mercoled[ìi]|quarta(?:-feira)?)\b/gi, 'Wednesday'],
+    [/\b(?:jeudi|jueves|donnerstag|gioved[ìi]|quinta(?:-feira)?)\b/gi, 'Thursday'],
+    [/\b(?:vendredi|viernes|freitag|venerd[ìi]|sexta(?:-feira)?)\b/gi, 'Friday'],
+    [/\b(?:samedi|s[áa]bado|samstag|sabato)\b/gi, 'Saturday'],
+    [/\b(?:dimanche|domingo|sonntag|domenica)\b/gi, 'Sunday']
+  ];
+
+  const MONTH_INDEX = {
+    jan: 0,
+    feb: 1,
+    mar: 2,
+    apr: 3,
+    may: 4,
+    jun: 5,
+    jul: 6,
+    aug: 7,
+    sep: 8,
+    oct: 9,
+    nov: 10,
+    dec: 11
+  };
+
+  function formatToEnglishDateString(rawString) {
+    if (!rawString) return '';
+    let str = String(rawString).trim();
+    str = str.replace(/\b(?:le|on|el|am|il|em)\s+/gi, '');
+    for (const [pattern, enMonth] of MONTH_PATTERNS) {
+      str = str.replace(pattern, enMonth);
+    }
+    for (const [pattern, enDay] of DAY_PATTERNS) {
+      str = str.replace(pattern, enDay);
+    }
+    str = str.replace(/\s+(?:[àa]|um|alle|[àa]s|a las?)\s+/gi, ' at ');
+    str = str.replace(/^(?:[àa]|um|alle|[àa]s|a las?)\s+/gi, '');
+    str = str.replace(/(\d{1,2})h(\d{2})/gi, '$1:$2');
+    str = str.replace(/\s*Uhr\b/gi, '');
+    str = str.replace(/\s+de\s+/gi, ' ');
+    const dateFirstMatch = str.match(/^(\d{1,2})\.?\s+([A-Za-z]+),?\s+at\s+(\d{1,2}:\d{2}.*)$/i);
+    if (dateFirstMatch) {
+      str = `${dateFirstMatch[2]} ${dateFirstMatch[1]} at ${dateFirstMatch[3]}`;
+    }
+    return str.trim();
+  }
+
+  function parseHourMinute(timeString) {
+    if (!timeString) return null;
+    const cleaned = String(timeString).trim();
+    const match24Hour = cleaned.match(/^(\d{1,2})[:.](\d{2})$/);
+    if (match24Hour) {
+      const hour = parseInt(match24Hour[1], 10);
+      const minute = parseInt(match24Hour[2], 10);
+      if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+        return { hour, minute };
+      }
+      return null;
+    }
+    const match12Hour = cleaned.match(/^(\d{1,2})(?:[:.](\d{2}))?\s*([AaPp][Mm])$/i);
+    if (match12Hour) {
+      let hour = parseInt(match12Hour[1], 10);
+      const minute = match12Hour[2] ? parseInt(match12Hour[2], 10) : 0;
+      if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
+      const isPm = match12Hour[3].toLowerCase() === 'pm';
+      if (isPm && hour < 12) hour += 12;
+      if (!isPm && hour === 12) hour = 0;
+      return { hour, minute };
+    }
+    return null;
+  }
+
+  function calculateResetEpochMsFromTimeString(rawTimeString) {
+    if (!rawTimeString) return null;
+    const timeString = formatToEnglishDateString(rawTimeString);
+    const parsed = parseHourMinute(timeString);
+    if (!parsed) return null;
+
+    const now = new Date();
+    const targetDate = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      parsed.hour,
+      parsed.minute,
+      0,
+      0
+    );
+
+    const diffMs = targetDate.getTime() - now.getTime();
+    if (diffMs <= 0) {
+      const nextDayDiffMs = targetDate.getTime() + 24 * 3600 * 1000 - now.getTime();
+      if (nextDayDiffMs > 0 && nextDayDiffMs <= 5.5 * 3600 * 1000) {
+        return targetDate.getTime() + 24 * 3600 * 1000;
+      }
+      return targetDate.getTime();
+    }
+
+    if (diffMs <= 5.5 * 3600 * 1000) {
+      return targetDate.getTime();
+    }
+
+    return targetDate.getTime() - 24 * 3600 * 1000;
+  }
+
+  function calculateResetEpochMs(currentMetrics) {
+    if (!currentMetrics) return null;
+    if (
+      typeof currentMetrics.resetsAtEpochMs === 'number' &&
+      !isNaN(currentMetrics.resetsAtEpochMs)
+    ) {
+      return currentMetrics.resetsAtEpochMs;
+    }
+    if (!currentMetrics.resetTime) return null;
+    return calculateResetEpochMsFromTimeString(currentMetrics.resetTime);
+  }
+
+  function computeRemainingMs5h(currentUsageMetrics) {
+    if (!currentUsageMetrics) return { ms: null, formattedTime: '' };
+
+    if (currentUsageMetrics.resetsAtEpochMs) {
+      return { ms: currentUsageMetrics.resetsAtEpochMs - Date.now(), formattedTime: '' };
+    }
+
+    if (!currentUsageMetrics.resetTime) return { ms: null, formattedTime: '' };
+
+    const timeString = formatToEnglishDateString(currentUsageMetrics.resetTime);
+    const parsed = parseHourMinute(timeString);
+    if (!parsed) return { ms: null, formattedTime: timeString };
+
+    const now = new Date();
+    const targetDate = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      parsed.hour,
+      parsed.minute,
+      0
+    );
+
+    let differenceMs = targetDate.getTime() - now.getTime();
+    if (differenceMs <= 0) {
+      const nextDayDiffMs = targetDate.getTime() + 24 * 3600 * 1000 - now.getTime();
+      if (nextDayDiffMs > 0 && nextDayDiffMs <= 5.5 * 3600 * 1000) {
+        differenceMs = nextDayDiffMs;
+      } else {
+        differenceMs = 0;
+      }
+    } else if (differenceMs > 5.5 * 3600 * 1000) {
+      differenceMs = 0;
+    }
+
+    return { ms: differenceMs, formattedTime: timeString };
+  }
+
+  function formatRemainingTime(currentUsageMetrics) {
+    if (!currentUsageMetrics) return '--';
+    const { ms, formattedTime } = computeRemainingMs5h(currentUsageMetrics);
+
+    if (ms === null) {
+      return formattedTime ? `Resets at ${formattedTime}` : '--';
+    }
+    if (ms <= 0) return 'Ready to reset';
+
+    const totalMinutes = Math.floor(ms / 60000);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    if (hours > 0) return `${hours}h ${minutes}m remaining`;
+    if (minutes > 0) return `${minutes}m remaining`;
+    return '< 1m remaining';
+  }
+
+  function calculateElapsedPercentage5h(currentUsageMetrics) {
+    const { ms } = computeRemainingMs5h(currentUsageMetrics);
+    if (ms === null) return null;
+
+    const WINDOW_5H_MS = 5 * 3600 * 1000;
+    if (ms <= 0) return 100;
+    if (ms >= WINDOW_5H_MS) return 0;
+
+    const elapsedMs = WINDOW_5H_MS - ms;
+    return Math.min(100, Math.max(0, Math.round((elapsedMs / WINDOW_5H_MS) * 100)));
+  }
+
+  function parseWeeklyTargetEpochMs(rawResetTime) {
+    const timeString = formatToEnglishDateString(rawResetTime);
+    if (!timeString) return null;
+
+    const now = new Date();
+    const cleaned = timeString.replace(/\bat\b/gi, ' ').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+
+    // Pattern 1: "Jan 15 14:30" or "Jan 15 2:30 PM" or "15 Jan 14:30"
+    const monthDayMatch =
+      cleaned.match(
+        /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:\s+(\d{4}))?(?:\s+(\d{1,2}(?:[:.]\d{2})?(?:\s*[AaPp][Mm])?))?$/i
+      ) ||
+      cleaned.match(
+        /^(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:\s+(\d{4}))?(?:\s+(\d{1,2}(?:[:.]\d{2})?(?:\s*[AaPp][Mm])?))?$/i
+      );
+
+    if (monthDayMatch) {
+      const firstIsMonth = isNaN(parseInt(monthDayMatch[1], 10));
+      const monthStr = (firstIsMonth ? monthDayMatch[1] : monthDayMatch[2]).toLowerCase();
+      const dayNum = parseInt(firstIsMonth ? monthDayMatch[2] : monthDayMatch[1], 10);
+      const explicitYear = monthDayMatch[3] ? parseInt(monthDayMatch[3], 10) : null;
+      const timePart = monthDayMatch[4] ? parseHourMinute(monthDayMatch[4]) : { hour: 0, minute: 0 };
+
+      if (monthStr in MONTH_INDEX && dayNum >= 1 && dayNum <= 31 && timePart) {
+        const target = new Date(
+          explicitYear || now.getFullYear(),
+          MONTH_INDEX[monthStr],
+          dayNum,
+          timePart.hour,
+          timePart.minute,
+          0,
+          0
+        );
+        if (!explicitYear && target.getTime() < now.getTime() - 24 * 3600 * 1000) {
+          target.setFullYear(now.getFullYear() + 1);
+        }
+        return target.getTime();
+      }
+    }
+
+    // Pattern 2: "Monday 14:30" or "Monday 2:30 PM"
+    const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const dayMatch = cleaned.match(
+      /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+(\d{1,2}(?:[:.]\d{2})?(?:\s*[AaPp][Mm])?)$/i
+    );
+    if (dayMatch) {
+      const targetDayIndex = days.indexOf(dayMatch[1].toLowerCase());
+      const timePart = parseHourMinute(dayMatch[2]);
+      if (targetDayIndex !== -1 && timePart) {
+        let daysUntil = (targetDayIndex - now.getDay() + 7) % 7;
+        if (daysUntil === 0) {
+          const todayTarget = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate(),
+            timePart.hour,
+            timePart.minute,
+            0,
+            0
+          );
+          if (todayTarget.getTime() <= now.getTime()) {
+            daysUntil = 7;
+          }
+        }
+        const target = new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getDate() + daysUntil,
+          timePart.hour,
+          timePart.minute,
+          0,
+          0
+        );
+        return target.getTime();
+      }
+    }
+
+    // Pattern 3: Fallback Date.parse with current year
+    const parsedEpoch = Date.parse(`${cleaned} ${now.getFullYear()}`);
+    if (!isNaN(parsedEpoch)) {
+      const target = new Date(parsedEpoch);
+      if (target.getTime() < now.getTime() - 24 * 3600 * 1000) {
+        target.setFullYear(now.getFullYear() + 1);
+      }
+      return target.getTime();
+    }
+
+    return null;
+  }
+
+  function calculateElapsedPercentageWeekly(weeklyMetrics) {
+    if (!weeklyMetrics || !weeklyMetrics.resetTime) return null;
+
+    const targetTime = parseWeeklyTargetEpochMs(weeklyMetrics.resetTime);
+    if (!targetTime) return null;
+
+    const WINDOW_WEEKLY_MS = 7 * 24 * 3600 * 1000;
+    const differenceMs = targetTime - Date.now();
+    if (differenceMs <= 0) return 100;
+    if (differenceMs >= WINDOW_WEEKLY_MS) return 0;
+
+    const elapsedMs = WINDOW_WEEKLY_MS - differenceMs;
+    return Math.min(100, Math.max(0, Math.round((elapsedMs / WINDOW_WEEKLY_MS) * 100)));
+  }
+
+  /**
+   * Optimized condition waiter:
+   * - Scopes MutationObserver to `options.root` (default document.body)
+   * - Disables attribute observation by default unless explicitly requested
+   * - Coalesces rapid DOM mutations via requestAnimationFrame to prevent streaming CPU spikes
+   */
+  function waitForCondition(predicate, timeoutMs = 2500, pollIntervalMs = 60, options = {}) {
+    return new Promise((resolve) => {
+      try {
+        const immediate = predicate();
+        if (immediate) {
+          resolve(immediate);
+          return;
+        }
+      } catch (_) {}
+
+      let settled = false;
+      let observer = null;
+      let pollId = null;
+      let timeoutId = null;
+      let scheduledFrame = null;
+
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (observer) observer.disconnect();
+        if (pollId) clearInterval(pollId);
+        if (timeoutId) clearTimeout(timeoutId);
+        if (scheduledFrame !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(scheduledFrame);
+        }
+        resolve(value);
+      };
+
+      const check = () => {
+        if (settled) return;
+        try {
+          const val = predicate();
+          if (val) finish(val);
+        } catch (_) {}
+      };
+
+      const scheduleCheck = () => {
+        if (settled || scheduledFrame !== null) return;
+        if (typeof requestAnimationFrame === 'function') {
+          scheduledFrame = requestAnimationFrame(() => {
+            scheduledFrame = null;
+            check();
+          });
+        } else {
+          check();
+        }
+      };
+
+      const root =
+        options.root || (typeof document !== 'undefined' ? document.body || document.documentElement : null);
+
+      if (root && typeof MutationObserver !== 'undefined') {
+        const observeOpts = {
+          childList: true,
+          subtree: true
+        };
+        if (options.attributes) {
+          observeOpts.attributes = true;
+          if (Array.isArray(options.attributeFilter) && options.attributeFilter.length > 0) {
+            observeOpts.attributeFilter = options.attributeFilter;
+          }
+        }
+        observer = new MutationObserver(scheduleCheck);
+        observer.observe(root, observeOpts);
+      }
+
+      const safePollMs = observer ? Math.max(pollIntervalMs, 90) : Math.max(pollIntervalMs, 35);
+      pollId = setInterval(check, safePollMs);
+      timeoutId = setTimeout(() => finish(null), timeoutMs);
+    });
+  }
+
+  /**
+   * Shared SPA navigation subscriber.
+   * Uses the native Navigation API (Chrome 102+) when available for zero polling overhead,
+   * falling back to popstate + gentle interval otherwise.
+   */
+  function onSpaNavigate(callback, fallbackIntervalMs = 1500) {
+    if (typeof window === 'undefined' || typeof callback !== 'function') {
+      return () => {};
+    }
+
+    let lastHref = window.location.href;
+    let lastPathname = window.location.pathname;
+
+    const emitIfChanged = () => {
+      const currentHref = window.location.href;
+      if (currentHref === lastHref) return;
+      const prevHref = lastHref;
+      const prevPathname = lastPathname;
+      lastHref = currentHref;
+      lastPathname = window.location.pathname;
+      try {
+        callback({ href: currentHref, prevHref, pathname: lastPathname, prevPathname });
+      } catch (_) {}
+    };
+
+    const hasNavApi =
+      typeof window.navigation === 'object' &&
+      window.navigation !== null &&
+      typeof window.navigation.addEventListener === 'function';
+
+    const onNavEvent = () => {
+      // Defer a microtask so location.href reflects the settled URL
+      Promise.resolve().then(emitIfChanged);
+    };
+
+    if (hasNavApi) {
+      window.navigation.addEventListener('currententrychange', onNavEvent);
+      window.navigation.addEventListener('navigatesuccess', onNavEvent);
+    }
+    window.addEventListener('popstate', emitIfChanged);
+
+    let fallbackId = null;
+    if (!hasNavApi) {
+      fallbackId = setInterval(() => {
+        if (!document.hidden) emitIfChanged();
+      }, fallbackIntervalMs);
+    }
+
+    return () => {
+      if (hasNavApi) {
+        window.navigation.removeEventListener('currententrychange', onNavEvent);
+        window.navigation.removeEventListener('navigatesuccess', onNavEvent);
+      }
+      window.removeEventListener('popstate', emitIfChanged);
+      if (fallbackId) clearInterval(fallbackId);
+    };
+  }
+
+  // --- Shared Non-Overlapping Toast Manager ---
+  let sharedToastEl = null;
+  let sharedToastTimer = null;
+
+  function ensureSharedToast() {
+    if (typeof document === 'undefined' || !document.body) return null;
+    if (sharedToastEl && sharedToastEl.isConnected) return sharedToastEl;
+    const existing = document.getElementById('gem-shared-toast');
+    if (existing) {
+      sharedToastEl = existing;
+      return sharedToastEl;
+    }
+    sharedToastEl = document.createElement('div');
+    sharedToastEl.id = 'gem-shared-toast';
+    sharedToastEl.setAttribute('role', 'status');
+    sharedToastEl.setAttribute('aria-live', 'polite');
+    document.body.appendChild(sharedToastEl);
+    return sharedToastEl;
+  }
+
+  function showToast(message, options = {}) {
+    const { duration = 2400, persistent = false, variant = 'info' } = options;
+    const el = ensureSharedToast();
+    if (!el) return;
+
+    if (sharedToastTimer) {
+      clearTimeout(sharedToastTimer);
+      sharedToastTimer = null;
+    }
+
+    el.className = `gem-toast-${variant}`;
+    el.textContent = '';
+
+    if (variant === 'loading') {
+      const spinner = document.createElement('span');
+      spinner.className = 'gem-toast-spinner';
+      el.appendChild(spinner);
+    }
+
+    const label = document.createElement('span');
+    label.textContent = String(message || '');
+    el.appendChild(label);
+
+    requestAnimationFrame(() => {
+      el.classList.add('visible');
+    });
+
+    if (!persistent && duration > 0) {
+      sharedToastTimer = setTimeout(() => {
+        hideToast();
+      }, duration);
+    }
+  }
+
+  function hideToast() {
+    if (sharedToastTimer) {
+      clearTimeout(sharedToastTimer);
+      sharedToastTimer = null;
+    }
+    if (sharedToastEl) {
+      sharedToastEl.classList.remove('visible');
+    }
+  }
+
+  globalRoot.GeminiCustomizerUtils = {
+    version: UTILS_VERSION,
+    DEBUG,
+    log,
+    sleep,
+    debounce,
+    getInitialLocationState,
+    getActiveAccountIndex,
+    isNavigationSidebarOpen,
+    getQuotaStatusClass,
+    formatToEnglishDateString,
+    calculateResetEpochMsFromTimeString,
+    calculateResetEpochMs,
+    formatRemainingTime,
+    calculateElapsedPercentage5h,
+    calculateElapsedPercentageWeekly,
+    waitForCondition,
+    onSpaNavigate,
+    showToast,
+    hideToast
+  };
+})();

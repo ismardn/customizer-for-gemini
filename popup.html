@@ -3,196 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Gemini Quota</title>
-  <style>
-    :root {
-      --bg: #0f172a;
-      --card-bg: #1e293b;
-      --border: rgba(255, 255, 255, 0.1);
-      --text: #f8fafc;
-      --text-muted: #94a3b8;
-      --green: #10b981;
-      --orange: #f59e0b;
-      --red: #ef4444;
-      --blue: #3b82f6;
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      width: 300px;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      padding: 16px;
-      user-select: none;
-    }
-
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 14px;
-    }
-
-    .title-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .title {
-      font-size: 14px;
-      font-weight: 700;
-      letter-spacing: 0.3px;
-    }
-
-    .account-badge {
-      font-size: 10px;
-      padding: 1px 6px;
-      background: rgba(59, 130, 246, 0.2);
-      color: #60a5fa;
-      border-radius: 6px;
-      border: 1px solid rgba(59, 130, 246, 0.3);
-      font-weight: 600;
-    }
-
-    .card {
-      background: var(--card-bg);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
-      margin-bottom: 12px;
-    }
-
-    .card-title-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 8px;
-    }
-
-    .card-title {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text-muted);
-    }
-
-    .pct-tag {
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 8px;
-      text-align: right;
-      margin-left: auto;
-    }
-
-    .status-green {
-      background: rgba(16, 185, 129, 0.2);
-      color: var(--green);
-      border: 1px solid rgba(16, 185, 129, 0.3);
-    }
-
-    .status-orange {
-      background: rgba(245, 158, 11, 0.2);
-      color: var(--orange);
-      border: 1px solid rgba(245, 158, 11, 0.3);
-    }
-
-    .status-red {
-      background: rgba(239, 68, 68, 0.2);
-      color: var(--red);
-      border: 1px solid rgba(239, 68, 68, 0.4);
-    }
-
-    .progress-track {
-      width: 100%;
-      height: 6px;
-      background: rgba(255, 255, 255, 0.08);
-      border-radius: 999px;
-      overflow: visible;
-      margin-bottom: 8px;
-      position: relative;
-    }
-
-    .time-marker {
-      position: absolute;
-      top: 50%;
-      width: 2px;
-      height: 11px;
-      background: #cbd5e1;
-      border-radius: 999px;
-      transform: translate(-50%, -50%);
-      z-index: 3;
-      pointer-events: auto;
-      box-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
-      opacity: 0.9;
-      transition: left 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s ease;
-      display: none;
-      cursor: default;
-    }
-
-    .time-marker:hover {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1.2);
-      box-shadow: 0 0 3px rgba(0, 0, 0, 0.8);
-    }
-
-    .progress-fill {
-      height: 100%;
-      width: 0%;
-      border-radius: 999px;
-      transition: width 0.4s ease;
-    }
-
-    .progress-fill.status-green { background: var(--green); }
-    .progress-fill.status-orange { background: var(--orange); }
-    .progress-fill.status-red { background: var(--red); }
-
-    .info-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 11px;
-      color: var(--text-muted);
-      margin-top: 4px;
-    }
-
-    .actions {
-      display: flex;
-      gap: 8px;
-    }
-
-    button {
-      flex: 1;
-      padding: 9px;
-      border-radius: 8px;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      border: none;
-      background: var(--blue);
-      color: #fff;
-      transition: all 0.2s ease;
-    }
-
-    button:hover {
-      background: #2563eb;
-    }
-
-    .spinning svg {
-      animation: spin 0.8s linear infinite;
-    }
-
-    @keyframes spin { 100% { transform: rotate(360deg); } }
-  </style>
+  <title>Customizer for Gemini</title>
+  <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <div class="header">
@@ -200,54 +12,509 @@
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
         <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="#38bdf8"/>
       </svg>
-      <span class="title">Gemini Quota</span>
+      <span class="title">Customizer for Gemini</span>
     </div>
     <span class="account-badge" id="popup-acc">u/0</span>
   </div>
 
-  <div class="card">
-    <div class="card-title-row">
-      <span class="card-title">Rolling Window (5 Hours)</span>
-      <span class="pct-tag status-green" id="popup-cur-tag">--%</span>
-    </div>
-    <div class="progress-track">
-      <div class="progress-fill status-green" id="popup-cur-fill"></div>
-      <div class="time-marker" id="popup-cur-marker" title="Time elapsed"></div>
-    </div>
-    <div class="info-row">
-      <span>Time remaining:</span>
-      <strong id="popup-countdown">--</strong>
-    </div>
-    <div class="info-row">
-      <span>Resets at:</span>
-      <span id="popup-reset-clock">--</span>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-title-row">
-      <span class="card-title">Weekly Limit</span>
-      <span class="pct-tag status-green" id="popup-week-tag">--%</span>
-    </div>
-    <div class="progress-track">
-      <div class="progress-fill status-green" id="popup-week-fill"></div>
-      <div class="time-marker" id="popup-week-marker" title="Time elapsed"></div>
-    </div>
-    <div class="info-row">
-      <span>Resets on:</span>
-      <span id="popup-week-reset">--</span>
-    </div>
-  </div>
-
-  <div class="actions">
-    <button id="popup-refresh-btn">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
+  <nav class="menu-tabs" role="tablist" aria-label="Extension menus">
+    <button class="menu-tab-btn active" data-tab="appearance" role="tab" aria-selected="true" type="button">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>
+        <circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>
+        <circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>
+        <circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
+        <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>
       </svg>
-      <span>Refresh now</span>
+      <span>Bubbles</span>
     </button>
+    <button class="menu-tab-btn" data-tab="quota" role="tab" aria-selected="false" type="button">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 14l4-4"/>
+        <path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+      </svg>
+      <span>Quota</span>
+    </button>
+    <button class="menu-tab-btn" data-tab="models" role="tab" aria-selected="false" type="button">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l1.9 5.7L19.6 10.6l-5.7 1.9L12 18.2l-1.9-5.7-5.7-1.9 5.7-1.9L12 3z"/>
+      </svg>
+      <span>Models</span>
+    </button>
+    <button class="menu-tab-btn" data-tab="modules" role="tab" aria-selected="false" type="button">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="7" height="7" rx="1"/>
+        <rect x="14" y="3" width="7" height="7" rx="1"/>
+        <rect x="14" y="14" width="7" height="7" rx="1"/>
+        <rect x="3" y="14" width="7" height="7" rx="1"/>
+      </svg>
+      <span>Modules</span>
+    </button>
+  </nav>
+
+  <div class="notice-banner" id="reload-tab-banner">
+    <span>Reload this Gemini tab once to apply live changes.</span>
+    <button class="notice-btn" id="reload-gemini-tab-btn" type="button">Reload tab</button>
   </div>
 
+  <!-- APPEARANCE PANEL -->
+  <section class="menu-panel active" id="panel-appearance">
+    <div class="notice-banner" id="bubbles-disabled-banner">
+      <span>Bubble Styling module is disabled.</span>
+      <button class="notice-btn" id="enable-bubbles-module-btn" type="button">Enable</button>
+    </div>
+
+    <div class="card">
+      <div class="preview-header">
+        <span class="preview-label">Live Preview</span>
+        <div class="preview-theme-toggle" id="preview-theme-toggle">
+          <button class="preview-theme-btn active" id="preview-dark-btn" type="button">Dark</button>
+          <button class="preview-theme-btn" id="preview-light-btn" type="button">Light</button>
+        </div>
+      </div>
+      <div class="preview-stage theme-dark" id="preview-stage">
+        <div class="preview-user-wrap">
+          <div class="preview-user-bubble is-default" id="preview-user-bubble">How do I distinguish my messages?</div>
+        </div>
+        <div class="preview-model-bubble is-default" id="preview-model-bubble">
+          With custom backgrounds, your prompts and Gemini replies stand out immediately.
+        </div>
+      </div>
+    </div>
+
+    <div class="presets-row" id="presets-row"></div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Chat Background</span>
+        <label class="switch" title="Enable custom chat background color">
+          <input type="checkbox" id="chat-bg-enabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="bubble-controls" id="chat-bg-controls">
+        <div class="control-row" style="margin-top:0;">
+          <div class="color-picker-group">
+            <input type="color" id="chat-bg-color" value="#0f0f0f" aria-label="Chat background color">
+            <input type="text" class="hex-input" id="chat-bg-hex" value="#0F0F0F" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Chat background hex color">
+          </div>
+          <div class="swatches" id="chat-bg-swatches"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Chat Width</span>
+        <label class="switch" title="Expand chat conversation width">
+          <input type="checkbox" id="chat-width-enabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="bubble-controls" id="chat-width-controls">
+        <div class="control-row" style="margin-top:0;">
+          <span class="range-label">Width</span>
+          <input type="range" id="chat-width-percent" min="50" max="100" step="1" value="85" aria-label="Chat width percentage">
+          <span class="range-val" id="chat-width-percent-val">85%</span>
+        </div>
+        <div class="width-presets-row" id="chat-width-presets">
+          <button type="button" class="width-preset-btn" data-width="70">70%</button>
+          <button type="button" class="width-preset-btn" data-width="80">80%</button>
+          <button type="button" class="width-preset-btn" data-width="90">90%</button>
+          <button type="button" class="width-preset-btn" data-width="100">100%</button>
+        </div>
+        <div class="options-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="chat-width-input" checked>
+            <span>Also widen prompt input bar</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Your Message Bubble</span>
+        <label class="switch" title="Enable custom user bubble style">
+          <input type="checkbox" id="user-enabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="bubble-controls" id="user-controls">
+        <div class="control-row">
+          <div class="color-picker-group">
+            <input type="color" id="user-color" value="#4169e1" aria-label="User bubble background color">
+            <input type="text" class="hex-input" id="user-hex" value="#4169E1" maxlength="7" spellcheck="false" autocomplete="off" aria-label="User bubble background hex color">
+          </div>
+          <div class="swatches" id="user-swatches"></div>
+        </div>
+        <div class="control-row">
+          <span class="range-label">Opacity</span>
+          <input type="range" id="user-opacity" min="0" max="100" value="100" aria-label="User bubble opacity">
+          <span class="range-val" id="user-opacity-val">100%</span>
+        </div>
+        <div class="options-row">
+          <div class="border-mode-group">
+            <span>Border:</span>
+            <select class="compact-select" id="user-border-mode" aria-label="User bubble border mode">
+              <option value="transparent">Transparent</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+          <div class="text-mode-group">
+            <span>Text:</span>
+            <select class="compact-select" id="user-text-mode" aria-label="User bubble text mode">
+              <option value="auto">Auto</option>
+              <option value="default">Default</option>
+              <option value="custom" selected>Custom</option>
+            </select>
+          </div>
+        </div>
+        <div class="sub-controls" id="user-border-controls" style="display:none;">
+          <span class="sub-controls-title">Border</span>
+          <div class="control-row">
+            <div class="color-picker-group">
+              <input type="color" id="user-border-color" value="#4169e1" aria-label="User bubble border color">
+              <input type="text" class="hex-input" id="user-border-hex" value="#4169E1" maxlength="7" spellcheck="false" autocomplete="off" aria-label="User bubble border hex color">
+            </div>
+            <div class="swatches" id="user-border-swatches"></div>
+          </div>
+          <div class="control-row">
+            <span class="range-label">Opacity</span>
+            <input type="range" id="user-border-opacity" min="0" max="100" value="100" aria-label="User bubble border opacity">
+            <span class="range-val" id="user-border-opacity-val">100%</span>
+          </div>
+        </div>
+        <div class="sub-controls" id="user-text-controls">
+          <span class="sub-controls-title">Text</span>
+          <div class="control-row">
+            <div class="color-picker-group">
+              <input type="color" id="user-text-color" value="#ffffff" aria-label="User bubble text color">
+              <input type="text" class="hex-input" id="user-text-hex" value="#FFFFFF" maxlength="7" spellcheck="false" autocomplete="off" aria-label="User bubble text hex color">
+            </div>
+            <div class="swatches" id="user-text-swatches"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Gemini Response</span>
+        <label class="switch" title="Enable custom Gemini response style">
+          <input type="checkbox" id="model-enabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="bubble-controls" id="model-controls">
+        <div class="control-row">
+          <div class="color-picker-group">
+            <input type="color" id="model-color" value="#232830" aria-label="Gemini response background color">
+            <input type="text" class="hex-input" id="model-hex" value="#232830" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Gemini response background hex color">
+          </div>
+          <div class="swatches" id="model-swatches"></div>
+        </div>
+        <div class="control-row">
+          <span class="range-label">Opacity</span>
+          <input type="range" id="model-opacity" min="0" max="100" value="100" aria-label="Gemini response opacity">
+          <span class="range-val" id="model-opacity-val">100%</span>
+        </div>
+        <div class="options-row">
+          <div class="border-mode-group">
+            <span>Border:</span>
+            <select class="compact-select" id="model-border-mode" aria-label="Gemini response border mode">
+              <option value="transparent">Transparent</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+          <div class="text-mode-group">
+            <span>Text:</span>
+            <select class="compact-select" id="model-text-mode" aria-label="Gemini response text mode">
+              <option value="auto">Auto</option>
+              <option value="default">Default</option>
+              <option value="custom" selected>Custom</option>
+            </select>
+          </div>
+        </div>
+        <div class="sub-controls" id="model-border-controls" style="display:none;">
+          <span class="sub-controls-title">Border</span>
+          <div class="control-row">
+            <div class="color-picker-group">
+              <input type="color" id="model-border-color" value="#475569" aria-label="Gemini response border color">
+              <input type="text" class="hex-input" id="model-border-hex" value="#475569" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Gemini response border hex color">
+            </div>
+            <div class="swatches" id="model-border-swatches"></div>
+          </div>
+          <div class="control-row">
+            <span class="range-label">Opacity</span>
+            <input type="range" id="model-border-opacity" min="0" max="100" value="100" aria-label="Gemini response border opacity">
+            <span class="range-val" id="model-border-opacity-val">100%</span>
+          </div>
+        </div>
+        <div class="sub-controls" id="model-text-controls">
+          <span class="sub-controls-title">Text</span>
+          <div class="control-row">
+            <div class="color-picker-group">
+              <input type="color" id="model-text-color" value="#f1f5f9" aria-label="Gemini response text color">
+              <input type="text" class="hex-input" id="model-text-hex" value="#F1F5F9" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Gemini response text hex color">
+            </div>
+            <div class="swatches" id="model-text-swatches"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- QUOTA PANEL -->
+  <section class="menu-panel" id="panel-quota">
+    <div class="notice-banner" id="usage-disabled-banner">
+      <span>Usage Tracker widget is hidden on Gemini.</span>
+      <button class="notice-btn" id="enable-usage-module-btn" type="button">Enable</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title" style="color: var(--text-muted);">Rolling Window (5 Hours)</span>
+        <span class="pct-tag status-green" id="popup-cur-tag">--%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill status-green" id="popup-cur-fill"></div>
+        <div class="time-marker" id="popup-cur-marker" title="Time elapsed"></div>
+      </div>
+      <div class="info-row">
+        <span>Time remaining:</span>
+        <strong id="popup-countdown">--</strong>
+      </div>
+      <div class="info-row">
+        <span>Resets at:</span>
+        <span id="popup-reset-clock">--</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title" style="color: var(--text-muted);">Weekly Limit</span>
+        <span class="pct-tag status-green" id="popup-week-tag">--%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill status-green" id="popup-week-fill"></div>
+        <div class="time-marker" id="popup-week-marker" title="Time elapsed"></div>
+      </div>
+      <div class="info-row">
+        <span>Resets on:</span>
+        <span id="popup-week-reset">--</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="info-row" style="margin-top:0;">
+        <span>Refresh frequency:</span>
+        <select class="compact-select" id="popup-interval-select">
+          <option value="5">Every 5 min</option>
+          <option value="10">Every 10 min</option>
+          <option value="15">Every 15 min</option>
+          <option value="30">Every 30 min</option>
+          <option value="60">Every 60 min</option>
+          <option value="0">Disabled</option>
+        </select>
+      </div>
+      <div class="info-row" style="margin-top:8px;">
+        <span>Auto-refresh prompts:</span>
+        <select class="compact-select" id="popup-prompt-select">
+          <option value="1">Every 1 prompt</option>
+          <option value="2">Every 2 prompts</option>
+          <option value="3">Every 3 prompts</option>
+          <option value="5">Every 5 prompts</option>
+          <option value="10">Every 10 prompts</option>
+          <option value="0">Disabled</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="popup-refresh-btn" type="button">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
+        </svg>
+        <span>Refresh now</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- MODELS PANEL -->
+  <section class="menu-panel" id="panel-models">
+    <div class="notice-banner" id="models-disabled-banner">
+      <span>Model Switcher module is disabled.</span>
+      <button class="notice-btn" id="enable-models-module-btn" type="button">Enable</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Default Model on Launch</span>
+        <button class="mini-icon-btn" id="models-scan-btn" type="button" title="Scan available models from active Gemini tab">
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
+          </svg>
+          <span>Scan</span>
+        </button>
+      </div>
+      <p class="card-subtitle">Automatically applied when opening Gemini or starting a new chat (unless <code>?model=</code> is in the URL).</p>
+
+      <div class="field-stack">
+        <label class="field-label" for="default-model-select">Model</label>
+        <select class="full-select" id="default-model-select">
+          <option value="">Gemini default (no override)</option>
+          <option value="__custom__">Custom query…</option>
+        </select>
+        <input
+          type="text"
+          class="text-input"
+          id="default-model-custom-input"
+          placeholder="e.g. pro, flash, thinking, auto…"
+          style="display:none;"
+        />
+
+        <label class="field-label" for="default-level-select" style="margin-top:4px;">Thinking level</label>
+        <select class="full-select" id="default-level-select">
+          <option value="">Keep model default</option>
+          <option value="low">Low (Bas)</option>
+          <option value="medium">Medium (Moyen)</option>
+          <option value="high">High (Élevé)</option>
+        </select>
+      </div>
+
+      <div class="scan-meta" id="models-scan-meta">Click Scan with a Gemini tab open to detect live models.</div>
+
+      <div class="actions">
+        <button class="btn" id="models-apply-now-btn" type="button">Apply to current tab</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row" style="margin-bottom:4px;">
+        <span class="card-title">URL Parameter Control</span>
+      </div>
+      <p class="card-subtitle">Use <code>?model=</code> in a Gemini link/bookmark to force a model &amp; level on load (the parameter is applied once and cleanly removed from the URL).</p>
+
+      <div class="url-preview-box">
+        <span class="url-preview-code" id="models-url-preview">https://gemini.google.com/u/0/app?model=pro_high</span>
+        <button class="mini-icon-btn" id="models-copy-url-btn" type="button">Copy</button>
+      </div>
+
+      <div class="options-row">
+        <label class="checkbox-label">
+          <input type="checkbox" id="models-show-toast" checked>
+          <span>Show toast when model switches</span>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- MODULES PANEL -->
+  <section class="menu-panel" id="panel-modules">
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Message Bubble Styling</span>
+        <label class="switch">
+          <input type="checkbox" id="mod-bubbles-enabled" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="card-subtitle">Customize background colors, opacity, borders, and text contrast for your prompts and Gemini replies.</p>
+      <button class="link-btn" id="goto-appearance-btn" type="button">Configure colors →</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Usage Quota Tracker</span>
+        <label class="switch">
+          <input type="checkbox" id="mod-usage-enabled" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="card-subtitle">Display 5-hour &amp; weekly quota indicators directly in Gemini's sidebar and collapsed header.</p>
+      <button class="link-btn" id="goto-quota-btn" type="button">Open quota monitor →</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Default Model &amp; URL Switcher</span>
+        <label class="switch">
+          <input type="checkbox" id="mod-models-enabled" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="card-subtitle">Control Gemini's model and thinking level dynamically via <code>?model=</code> URL parameter or a saved default.</p>
+      <button class="link-btn" id="goto-models-btn" type="button">Configure models →</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Response Context Menu</span>
+        <label class="switch" title="Enable custom right-click menu on Gemini responses">
+          <input type="checkbox" id="mod-fork-enabled" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="card-subtitle">Right-click any Gemini response to Copy, Retry, or Fork (links/images &amp; Shift+Right-Click keep the browser menu).</p>
+      <div class="options-row" id="fork-options-row">
+        <label class="checkbox-label">
+          <input type="checkbox" id="mod-fork-auto-rename" checked>
+          <span>Open rename modal once fork finishes</span>
+        </label>
+      </div>
+      <div class="options-row" id="hide-actions-options-row">
+        <label class="checkbox-label">
+          <input type="checkbox" id="mod-hide-response-actions">
+          <span>Hide action icons below bot responses</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Sidebar Cleanup</span>
+        <label class="switch" title="Hide clutter items from Gemini's left sidebar">
+          <input type="checkbox" id="mod-sidebar-cleanup-enabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="card-subtitle">Hide clutter items from the left sidebar while keeping New Chat, Conversations, Account, and Settings visible.</p>
+      <div id="sidebar-cleanup-options">
+        <div class="options-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="sb-hide-notebooks" checked>
+            <span>Hide Notebooks section</span>
+          </label>
+        </div>
+        <div class="options-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="sb-hide-extra-nav" checked>
+            <span>Hide extra shortcuts, filter &amp; Plus/More (Library, Images, Scheduled, Students, Gems…)</span>
+          </label>
+        </div>
+        <div class="options-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="sb-hide-activity" checked>
+            <span>Hide Activity button</span>
+          </label>
+        </div>
+        <div class="options-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="sb-hide-location" checked>
+            <span>Hide IP address &amp; location footer</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn btn-secondary" id="reset-all-btn" type="button">Reset all customizations</button>
+    </div>
+  </section>
+
+  <script src="utils.js"></script>
+  <script src="settings.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
