@@ -88,7 +88,7 @@
     {
       id: 'royal-dark',
       label: 'Royal Dark',
-      chatBg: { enabled: true, color: '#0f0f0f' },
+      chatBg: { enabled: false, color: '#0f0f0f' },
       user: { enabled: true, bgColor: '#4169e1', opacity: 100, borderMode: 'transparent', borderColor: '#4169e1', borderOpacity: 100, textMode: 'custom', textColor: '#ffffff' },
       model: { enabled: true, bgColor: '#232830', opacity: 100, borderMode: 'transparent', borderColor: '#475569', borderOpacity: 100, textMode: 'custom', textColor: '#f1f5f9' }
     },
@@ -239,7 +239,7 @@
         base.chatWidth.enabled = raw.chatWidth.enabled;
       }
       if (typeof raw.chatWidth.percent === 'number' && !isNaN(raw.chatWidth.percent)) {
-        base.chatWidth.percent = Math.min(100, Math.max(50, Math.round(raw.chatWidth.percent)));
+        base.chatWidth.percent = Math.min(100, Math.max(25, Math.round(raw.chatWidth.percent)));
       }
       if (typeof raw.chatWidth.widenInput === 'boolean') {
         base.chatWidth.widenInput = raw.chatWidth.widenInput;

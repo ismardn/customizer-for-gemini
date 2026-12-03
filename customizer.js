@@ -50,7 +50,7 @@
     if (!chatWidthConfig || !chatWidthConfig.enabled) {
       return null;
     }
-    const percent = Math.min(100, Math.max(50, Math.round(Number(chatWidthConfig.percent) || 85)));
+    const percent = Math.min(100, Math.max(25, Math.round(Number(chatWidthConfig.percent) || 85)));
     return {
       percent,
       widenInput: chatWidthConfig.widenInput !== false

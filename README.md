@@ -17,7 +17,7 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 ## Key Features
 
 ### 1. Message Bubble, Chat Width & Response Styling (`Bubbles` menu)
-- **Expandable Chat Width**: Widen Gemini's centered chat column (50%–100% slider + quick `70%` / `80%` / `90%` / `100%` presets) with an optional toggle to widen the prompt input bar to match.
+- **Customizable Chat Width**: Narrow or widen Gemini's centered chat column (25%–100% slider + quick `40%` / `55%` / `70%` / `85%` / `100%` presets) with an optional toggle to resize the prompt input bar to match.
 - **Independent Styling**: Configure **Chat Background**, **Your Message Bubble** (`user-query`), and **Gemini Response** (`model-response`) separately.
 - **Color, Swatches & Opacity**: Full color picker, hex input, quick swatches, and 0–100% opacity slider for translucent tints or solid cards.
 - **Subtle Borders & Auto-Contrast Text**: Optional matching border and `Auto` / `Default` / `Custom` text color modes (preserving code block syntax highlighting).

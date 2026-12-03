@@ -993,7 +993,7 @@ document.addEventListener('DOMContentLoaded', () => {
     chatWidthEnabledEl.checked = Boolean(cfg.enabled);
     chatWidthControlsEl.classList.toggle('is-disabled', !cfg.enabled);
 
-    const pct = Math.min(100, Math.max(50, Math.round(Number(cfg.percent) || 85)));
+    const pct = Math.min(100, Math.max(25, Math.round(Number(cfg.percent) || 85)));
     if (chatWidthPercentEl && chatWidthPercentEl.value !== String(pct)) {
       chatWidthPercentEl.value = String(pct);
     }
@@ -1073,7 +1073,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const onWidthUpdate = (immediate) => {
       const cfg = ensureChatWidth();
       cfg.enabled = true;
-      cfg.percent = Math.min(100, Math.max(50, parseInt(chatWidthPercentEl.value, 10) || 85));
+      cfg.percent = Math.min(100, Math.max(25, parseInt(chatWidthPercentEl.value, 10) || 85));
       renderChatWidthControls();
       saveSettings(immediate);
     };
@@ -1087,7 +1087,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isNaN(val)) return;
         const cfg = ensureChatWidth();
         cfg.enabled = true;
-        cfg.percent = Math.min(100, Math.max(50, val));
+        cfg.percent = Math.min(100, Math.max(25, val));
         renderChatWidthControls();
         saveSettings(true);
       });
@@ -1327,12 +1327,26 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       if (resp.settingsUpdated) {
-        chrome.storage.local.get([settingsLib.STORAGE_KEY], (res) => {
-          if (!chrome.runtime.lastError && res[settingsLib.STORAGE_KEY]) {
-            currentSettings = settingsLib.mergeSettings(res[settingsLib.STORAGE_KEY]);
-            renderCustomizerUI();
+        chrome.storage.local.get(
+          [settingsLib.STORAGE_KEY, 'refreshInterval', 'promptRefreshThreshold'],
+          (res) => {
+            if (chrome.runtime.lastError || !res) return;
+            if (res[settingsLib.STORAGE_KEY]) {
+              const activeTab = currentSettings.ui?.activePopupTab;
+              currentSettings = settingsLib.mergeSettings(res[settingsLib.STORAGE_KEY]);
+              if (activeTab && currentSettings.ui) {
+                currentSettings.ui.activePopupTab = activeTab;
+              }
+              renderCustomizerUI();
+            }
+            if (res.refreshInterval !== undefined) {
+              intervalSelectElement.value = String(res.refreshInterval);
+            }
+            if (res.promptRefreshThreshold !== undefined) {
+              promptSelectElement.value = String(res.promptRefreshThreshold);
+            }
           }
-        });
+        );
       }
       if (foldersBackupMeta) {
         const fc = typeof resp.folderCount === 'number' ? resp.folderCount : null;
