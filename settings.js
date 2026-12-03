@@ -1,10 +1,10 @@
 (() => {
   'use strict';
 
-  const SETTINGS_SCHEMA_VERSION = 10;
+  const SETTINGS_SCHEMA_VERSION = 12;
   if (
-    window.GeminiCustomizerSettings &&
-    window.GeminiCustomizerSettings.version >= SETTINGS_SCHEMA_VERSION
+    globalThis.GeminiCustomizerSettings &&
+    globalThis.GeminiCustomizerSettings.version >= SETTINGS_SCHEMA_VERSION
   ) {
     return;
   }
@@ -18,7 +18,12 @@
       bubbleStylingEnabled: true,
       quickForkEnabled: true,
       modelSwitcherEnabled: true,
-      sidebarCleanupEnabled: false
+      sidebarCleanupEnabled: false,
+      foldersEnabled: true
+    },
+    folders: {
+      hideFiledInRecents: false,
+      bookmarksSyncEnabled: false
     },
     sidebarCleanup: {
       hideNotebooks: true,
@@ -168,6 +173,18 @@
       if (typeof raw.modules.sidebarCleanupEnabled === 'boolean') {
         base.modules.sidebarCleanupEnabled = raw.modules.sidebarCleanupEnabled;
       }
+      if (typeof raw.modules.foldersEnabled === 'boolean') {
+        base.modules.foldersEnabled = raw.modules.foldersEnabled;
+      }
+    }
+
+    if (raw.folders && typeof raw.folders === 'object') {
+      if (typeof raw.folders.hideFiledInRecents === 'boolean') {
+        base.folders.hideFiledInRecents = raw.folders.hideFiledInRecents;
+      }
+      if (typeof raw.folders.bookmarksSyncEnabled === 'boolean') {
+        base.folders.bookmarksSyncEnabled = raw.folders.bookmarksSyncEnabled;
+      }
     }
 
     if (raw.sidebarCleanup && typeof raw.sidebarCleanup === 'object') {
@@ -312,7 +329,7 @@
     return luminance > 0.58 ? '#0f172a' : '#f8fafc';
   }
 
-  window.GeminiCustomizerSettings = {
+  globalThis.GeminiCustomizerSettings = {
     version: SETTINGS_SCHEMA_VERSION,
     STORAGE_KEY,
     DEFAULT_CUSTOMIZER_SETTINGS,

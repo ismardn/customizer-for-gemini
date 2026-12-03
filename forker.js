@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FORKER_VERSION = 5;
+  const FORKER_VERSION = 7;
   if (window.__gemForkerVersion >= FORKER_VERSION) return;
   if (typeof window.__gemForkerTeardown === 'function') {
     try {
@@ -33,6 +33,11 @@
 
   let contextMenuEl = null;
   let isContextMenuOpen = false;
+
+  let convContextMenuEl = null;
+  let isConvContextMenuOpen = false;
+  let lastRightClickedConv = null;
+  let isDeletingConv = false;
 
   let renameModalState = null;
 
@@ -72,7 +77,7 @@
     return String(str).replace(/([^\w-])/g, '\\$1');
   }
 
-  function findConversationSidebarItem(convId) {
+  function findConversationSidebarItem(convId, { allowActiveFallback = false } = {}) {
     if (convId) {
       const safeId = escapeCssIdent(convId);
       const byDataId = document.querySelector(
@@ -84,6 +89,10 @@
       const byHref = document.querySelector(`conversations-list a[href*="/${safeId}"]`);
       if (byHref) {
         return byHref.closest('gem-nav-list-item') || byHref.closest('[data-test-id="conversation"]');
+      }
+
+      if (!allowActiveFallback || getCurrentConversationId() !== convId) {
+        return null;
       }
     }
 
@@ -112,7 +121,7 @@
   }
 
   function getActiveConversationTitle() {
-    const item = findConversationSidebarItem(getCurrentConversationId());
+    const item = findConversationSidebarItem(getCurrentConversationId(), { allowActiveFallback: true });
     return getConversationTitleFromItem(item);
   }
 
@@ -251,6 +260,12 @@
   }
 
   function showContextMenu(clientX, clientY) {
+    hideConvContextMenu();
+    const folderCtx = document.getElementById('gem-folder-context-menu');
+    if (folderCtx) {
+      folderCtx.classList.remove('visible');
+      folderCtx.style.display = 'none';
+    }
     const menu = ensureContextMenuDom();
     const copySelBtn = menu.querySelector('#gem-ctx-copy-selection-action');
     const copyLabel = menu.querySelector('#gem-ctx-copy-label');
@@ -292,18 +307,202 @@
     }
   }
 
+  // --- Custom Right-Click Menu for Conversations (Folders & Native List) ---
+  function findConversationTarget(target) {
+    if (!target || typeof target.closest !== 'function') return null;
+
+    // 1) Conversation inside custom Folders section
+    const folderItem = target.closest('#gem-folders-section .gem-folder-item');
+    if (folderItem) {
+      const convId = folderItem.dataset.convId || '';
+      if (!convId) return null;
+      const title =
+        folderItem.dataset.convTitle ||
+        folderItem.querySelector('.gem-folder-item-title')?.textContent?.trim() ||
+        '';
+      return {
+        convId,
+        title,
+        isFolderItem: true,
+        element: folderItem
+      };
+    }
+
+    // 2) Native conversation row in Gemini's sidebar conversations-list
+    const nativeRow = target.closest(
+      'conversations-list gem-nav-list-item, conversations-list [data-test-id="conversation"]'
+    );
+    if (nativeRow) {
+      let convId = '';
+      const rawDataId = nativeRow.getAttribute('data-conversation-id') || '';
+      if (rawDataId) {
+        convId = rawDataId.replace(/^c_/, '');
+      }
+      if (!convId) {
+        const link = nativeRow.matches('a[href]') ? nativeRow : nativeRow.querySelector('a[href]');
+        const href = link?.getAttribute('href') || '';
+        if (href) {
+          try {
+            const url = new URL(href, window.location.origin);
+            convId = getCurrentConversationId(url.pathname) || '';
+          } catch (_) {
+            convId = getCurrentConversationId(href) || '';
+          }
+        }
+      }
+      if (!convId) return null;
+      const title = getConversationTitleFromItem(nativeRow);
+      return {
+        convId,
+        title,
+        isFolderItem: false,
+        element: nativeRow
+      };
+    }
+
+    return null;
+  }
+
+  function ensureConvContextMenuDom() {
+    if (convContextMenuEl && convContextMenuEl.isConnected) return convContextMenuEl;
+
+    const existing = document.getElementById('gem-conv-context-menu');
+    if (existing) existing.remove();
+
+    convContextMenuEl = document.createElement('div');
+    convContextMenuEl.id = 'gem-conv-context-menu';
+    convContextMenuEl.setAttribute('role', 'menu');
+    convContextMenuEl.setAttribute('aria-label', 'Conversation actions');
+    convContextMenuEl.innerHTML = `
+      <button type="button" class="gem-fork-ctx-item" id="gem-conv-ctx-rename" role="menuitem">
+        <svg class="gem-fork-ctx-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"></path>
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+        </svg>
+        <span>Rename</span>
+      </button>
+      <div class="gem-fork-ctx-divider" role="separator"></div>
+      <button type="button" class="gem-fork-ctx-item gem-ctx-item-danger" id="gem-conv-ctx-delete" role="menuitem">
+        <svg class="gem-fork-ctx-icon gem-ctx-icon-delete" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="3 6 5 6 21 6"></polyline>
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+          <path d="M10 11v6"></path>
+          <path d="M14 11v6"></path>
+          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+        </svg>
+        <span>Delete</span>
+      </button>
+    `;
+
+    document.body.appendChild(convContextMenuEl);
+
+    const renameBtn = convContextMenuEl.querySelector('#gem-conv-ctx-rename');
+    renameBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const conv = lastRightClickedConv;
+      hideConvContextMenu();
+      if (!conv || !conv.convId) return;
+      const liveItem = findConversationSidebarItem(conv.convId);
+      const currentTitle = (liveItem && getConversationTitleFromItem(liveItem)) || conv.title || '';
+      openRenameModal({
+        convId: conv.convId,
+        currentTitle,
+        sourceTitle: '',
+        mode: 'rename'
+      });
+    });
+
+    const deleteBtn = convContextMenuEl.querySelector('#gem-conv-ctx-delete');
+    deleteBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const conv = lastRightClickedConv;
+      hideConvContextMenu();
+      if (!conv || !conv.convId) return;
+      triggerDeleteConversation(conv);
+    });
+
+    convContextMenuEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    return convContextMenuEl;
+  }
+
+  function showConvContextMenu(clientX, clientY) {
+    hideContextMenu();
+    for (const id of ['gem-folder-picker', 'gem-folder-context-menu']) {
+      const other = document.getElementById(id);
+      if (other) {
+        other.classList.remove('visible');
+        other.style.display = 'none';
+      }
+    }
+
+    const menu = ensureConvContextMenuDom();
+    menu.classList.remove('visible');
+    menu.style.left = `${clientX}px`;
+    menu.style.top = `${clientY}px`;
+    menu.style.display = 'block';
+
+    const rect = menu.getBoundingClientRect();
+    const margin = 8;
+    const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
+    const left = Math.min(Math.max(margin, clientX), maxLeft);
+    const top = Math.min(Math.max(margin, clientY), maxTop);
+
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    isConvContextMenuOpen = true;
+    requestAnimationFrame(() => {
+      menu.classList.add('visible');
+    });
+  }
+
+  function hideConvContextMenu() {
+    isConvContextMenuOpen = false;
+    if (convContextMenuEl) {
+      convContextMenuEl.classList.remove('visible');
+      convContextMenuEl.style.display = 'none';
+    }
+  }
+
   function onContextMenu(e) {
+    // Allow Shift+Right-Click to always open the browser's native menu
+    if (e.shiftKey) {
+      hideContextMenu();
+      hideConvContextMenu();
+      return;
+    }
+
+    // 1) Right-click on a conversation (in Folders or native Conversations list)
+    if (!e.target?.closest?.('input, textarea')) {
+      const convTarget = findConversationTarget(e.target);
+      if (convTarget) {
+        e.preventDefault();
+        e.stopPropagation();
+        lastRightClicked = null;
+        lastRightClickedConv = convTarget;
+        showConvContextMenu(e.clientX, e.clientY);
+        return;
+      }
+    }
+
+    lastRightClickedConv = null;
+    hideConvContextMenu();
+
     if (!forkSettings.quickForkEnabled) {
       lastRightClicked = null;
       hideContextMenu();
       return;
     }
 
-    // Allow Shift+Right-Click or right-clicking native links/media/inputs to use the browser's native menu
-    if (
-      e.shiftKey ||
-      e.target?.closest?.('a[href], img, video, audio, input, textarea')
-    ) {
+    // Allow right-clicking native links/media/inputs to use the browser's native menu
+    if (e.target?.closest?.('a[href], img, video, audio, input, textarea')) {
       hideContextMenu();
       return;
     }
@@ -342,13 +541,17 @@
   }
 
   function onDocumentPointerDown(e) {
-    if (!isContextMenuOpen) return;
-    if (contextMenuEl && contextMenuEl.contains(e.target)) return;
-    hideContextMenu();
+    if (isContextMenuOpen && (!contextMenuEl || !contextMenuEl.contains(e.target))) {
+      hideContextMenu();
+    }
+    if (isConvContextMenuOpen && (!convContextMenuEl || !convContextMenuEl.contains(e.target))) {
+      hideConvContextMenu();
+    }
   }
 
   function onDismissContextMenu() {
     if (isContextMenuOpen) hideContextMenu();
+    if (isConvContextMenuOpen) hideConvContextMenu();
   }
 
   document.addEventListener('contextmenu', onContextMenu, true);
@@ -1063,7 +1266,7 @@
       const settleStart = Date.now();
       let sidebarItem = null;
       while (Date.now() - settleStart < 3800) {
-        sidebarItem = findConversationSidebarItem(newConvId);
+        sidebarItem = findConversationSidebarItem(newConvId, { allowActiveFallback: true });
         const hasResponses = Boolean(document.querySelector('model-response'));
         if (sidebarItem && (hasResponses || Date.now() - settleStart > 1200)) {
           break;
@@ -1090,7 +1293,8 @@
       chrome.storage.local.remove([PENDING_FORK_KEY]);
       hideToast();
 
-      const liveSidebarItem = sidebarItem || findConversationSidebarItem(newConvId);
+      const liveSidebarItem =
+        sidebarItem || findConversationSidebarItem(newConvId, { allowActiveFallback: true });
       const currentTitle =
         getConversationTitleFromItem(liveSidebarItem) || pending.sourceTitle || '';
 
@@ -1227,6 +1431,132 @@
     return null;
   }
 
+  function findDeleteMenuItem() {
+    const containers = document.querySelectorAll(
+      '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"], .cdk-overlay-popover [role="menu"], gem-menu[data-visible="true"]'
+    );
+    for (const container of containers) {
+      const byTestId = container.querySelector(
+        '[data-test-id="delete-button"], [data-test-id*="delete" i]'
+      );
+      if (byTestId) return byTestId;
+
+      const items = container.querySelectorAll(
+        '[role="menuitem"], button.mat-mdc-menu-item, gem-menu-item'
+      );
+      for (const item of items) {
+        const icon = item.querySelector('mat-icon');
+        const iconName = (
+          icon?.getAttribute('fonticon') ||
+          icon?.getAttribute('data-mat-icon-name') ||
+          icon?.textContent ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (
+          iconName === 'delete' ||
+          iconName === 'delete_outline' ||
+          iconName === 'delete_forever'
+        ) {
+          return item;
+        }
+        const label = `${item.textContent || ''} ${item.getAttribute('aria-label') || ''}`.trim();
+        if (
+          /\b(delete|supprimer|löschen|eliminar|elimina|excluir|削除)\b/i.test(label)
+        ) {
+          return item;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function triggerDeleteConversation(conv) {
+    if (!conv || !conv.convId || isDeletingConv) return;
+    isDeletingConv = true;
+
+    try {
+      let convItem = findConversationSidebarItem(conv.convId);
+
+      if (!convItem && !isSidebarOpen()) {
+        const openBtn = findOpenSidebarButton();
+        if (openBtn) {
+          openBtn.click();
+          await sleep(220);
+        }
+        convItem = await waitForCondition(
+          () => findConversationSidebarItem(conv.convId),
+          2500,
+          80
+        );
+      }
+
+      if (!convItem) {
+        showToast('Scroll to this conversation in Conversations first to delete it.', {
+          variant: 'warning',
+          duration: 3200
+        });
+        return;
+      }
+
+      convItem.scrollIntoView({ block: 'nearest' });
+      convItem.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      convItem.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      await sleep(40);
+
+      const actionsHost = convItem.querySelector('[data-test-id="actions-menu-button"]');
+      const actionsBtn = actionsHost
+        ? actionsHost.matches('button')
+          ? actionsHost
+          : actionsHost.querySelector('button')
+        : convItem.querySelector('button.mat-mdc-menu-trigger, button[aria-haspopup="menu"]');
+
+      if (!actionsBtn) {
+        showToast('Could not open conversation options menu.', { variant: 'error' });
+        return;
+      }
+
+      document.documentElement.classList.add('gem-fork-hide-overlays');
+      actionsBtn.click();
+
+      const deleteMenuItem = await waitForCondition(() => findDeleteMenuItem(), 2500, 40, {
+        attributes: true,
+        attributeFilter: ['data-visible']
+      });
+
+      if (!deleteMenuItem) {
+        document.documentElement.classList.remove('gem-fork-hide-overlays');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        showToast('Could not find the Delete option in Gemini’s menu.', { variant: 'error' });
+        return;
+      }
+
+      deleteMenuItem.click();
+      // Reveal Gemini's native delete confirmation dialog immediately
+      document.documentElement.classList.remove('gem-fork-hide-overlays');
+
+      // Watch briefly for deletion completion so Folders stays in sync automatically
+      const convIdToWatch = conv.convId;
+      waitForCondition(() => !findConversationSidebarItem(convIdToWatch), 20000, 350).then(
+        (deleted) => {
+          if (deleted) {
+            window.dispatchEvent(
+              new CustomEvent('gem-conv-deleted', { detail: { convId: convIdToWatch } })
+            );
+          }
+        }
+      );
+    } catch (err) {
+      document.documentElement.classList.remove('gem-fork-hide-overlays');
+      console.error('[Customizer for Gemini] Delete automation error:', err);
+      showToast('Unexpected error while opening delete dialog.', { variant: 'error' });
+    } finally {
+      document.documentElement.classList.remove('gem-fork-hide-overlays');
+      isDeletingConv = false;
+    }
+  }
+
   function findNativeRenameDialog(convItem) {
     const dialogs = document.querySelectorAll(
       'mat-dialog-container, [role="dialog"], [aria-modal="true"], dialog[open], edit-title-dialog'
@@ -1329,7 +1659,7 @@
     let keepOverlayVisibleOnExit = false;
 
     try {
-      let convItem = findConversationSidebarItem(convId);
+      let convItem = findConversationSidebarItem(convId, { allowActiveFallback: true });
 
       if (!convItem || !isSidebarOpen()) {
         if (!isSidebarOpen()) {
@@ -1341,14 +1671,14 @@
           }
         }
         convItem = await waitForCondition(
-          () => findConversationSidebarItem(convId),
+          () => findConversationSidebarItem(convId, { allowActiveFallback: true }),
           3500,
           80
         );
       }
 
       if (!convItem) {
-        return { ok: false, error: 'Could not locate the forked conversation in the sidebar.' };
+        return { ok: false, error: 'Could not locate this conversation in the sidebar.' };
       }
 
       convItem.scrollIntoView({ block: 'nearest' });
@@ -1565,7 +1895,13 @@
       setRenameModalSubmitting(false);
 
       if (result.ok) {
+        const renamedConvId = renameModalState.convId;
         closeRenameModal();
+        window.dispatchEvent(
+          new CustomEvent('gem-conv-renamed', {
+            detail: { convId: renamedConvId, newTitle }
+          })
+        );
         showToast(`Renamed to “${newTitle}”`, { variant: 'success', duration: 2400 });
         return;
       }
@@ -1609,30 +1945,51 @@
     renameModalState = null;
   }
 
-  function openRenameModal({ convId, currentTitle, sourceTitle }) {
+  function openRenameModal({ convId, currentTitle, sourceTitle, mode = 'fork' }) {
     const backdrop = ensureRenameModalDom();
+    const titleEl = backdrop.querySelector('#gem-fork-modal-title');
     const subtitleEl = backdrop.querySelector('#gem-fork-modal-subtitle');
     const input = backdrop.querySelector('#gem-fork-rename-input');
+    const skipBtn = backdrop.querySelector('#gem-fork-skip-btn');
     const saveBtn = backdrop.querySelector('#gem-fork-save-btn');
     const errorEl = backdrop.querySelector('#gem-fork-modal-error');
 
-    const cleanedDefault =
-      stripBranchPrefixes(currentTitle) ||
-      stripBranchPrefixes(sourceTitle) ||
-      currentTitle ||
-      '';
+    const isRenameMode = mode === 'rename';
+    const initialValue = isRenameMode
+      ? currentTitle || ''
+      : stripBranchPrefixes(currentTitle) ||
+        stripBranchPrefixes(sourceTitle) ||
+        currentTitle ||
+        '';
 
     renameModalState = {
       convId,
       currentTitle: currentTitle || '',
+      mode,
       submitting: false
     };
 
+    if (titleEl) {
+      titleEl.textContent = isRenameMode ? 'Rename conversation' : 'Rename forked conversation';
+    }
+    if (skipBtn) {
+      skipBtn.textContent = isRenameMode ? 'Cancel' : 'Keep default';
+    }
+    if (input) {
+      input.placeholder = isRenameMode
+        ? 'Enter a new name for this conversation…'
+        : 'Enter a name for this branch…';
+    }
+
     if (currentTitle) {
-      subtitleEl.textContent = `Default title: ${currentTitle}`;
+      subtitleEl.textContent = isRenameMode
+        ? `Current title: ${currentTitle}`
+        : `Default title: ${currentTitle}`;
       subtitleEl.style.display = 'block';
     } else {
-      subtitleEl.textContent = 'Give your new forked conversation a clear name.';
+      subtitleEl.textContent = isRenameMode
+        ? 'Enter a new name for this conversation.'
+        : 'Give your new forked conversation a clear name.';
       subtitleEl.style.display = 'block';
     }
 
@@ -1640,8 +1997,8 @@
     errorEl.classList.remove('visible');
     setRenameModalSubmitting(false);
 
-    input.value = cleanedDefault;
-    saveBtn.disabled = !cleanedDefault.trim();
+    input.value = initialValue;
+    saveBtn.disabled = !initialValue.trim();
 
     backdrop.classList.add('active');
 
@@ -1689,10 +2046,11 @@
   // --- Global Escape Handler ---
   function onGlobalKeyDown(e) {
     if (e.key !== 'Escape') return;
-    if (isContextMenuOpen) {
+    if (isContextMenuOpen || isConvContextMenuOpen) {
       e.preventDefault();
       e.stopPropagation();
       hideContextMenu();
+      hideConvContextMenu();
       return;
     }
     if (renameModalState && !renameModalState.submitting) {
@@ -1716,13 +2074,15 @@
     chrome.runtime.onMessage.removeListener(onRuntimeMessage);
     chrome.storage.onChanged.removeListener(onStorageChanged);
     hideContextMenu();
+    hideConvContextMenu();
     if (contextMenuEl) contextMenuEl.remove();
+    if (convContextMenuEl) convContextMenuEl.remove();
     const renameBackdrop = document.getElementById('gem-fork-rename-backdrop');
     if (renameBackdrop) renameBackdrop.remove();
   };
 
   // --- Init ---
-  log('forker.js v5 initialized on', window.location.href);
+  log('forker.js v7 initialized on', window.location.href);
   loadSettings();
   checkPendingForkOnStartup();
 })();

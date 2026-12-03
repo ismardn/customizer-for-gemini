@@ -40,6 +40,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const modForkAutoRenameInput = document.getElementById('mod-fork-auto-rename');
   const modHideResponseActionsInput = document.getElementById('mod-hide-response-actions');
   const forkOptionsRow = document.getElementById('fork-options-row');
+  const modFoldersEnabledInput = document.getElementById('mod-folders-enabled');
+  const foldersOptionsRow = document.getElementById('folders-options-row');
+  const foldersHideFiledInput = document.getElementById('folders-hide-filed');
+  const foldersBookmarksSyncInput = document.getElementById('folders-bookmarks-sync');
+  const foldersSyncNowBtn = document.getElementById('folders-sync-now-btn');
+  const foldersExportBtn = document.getElementById('folders-export-btn');
+  const foldersImportBtn = document.getElementById('folders-import-btn');
+  const foldersImportFile = document.getElementById('folders-import-file');
+  const foldersBackupMeta = document.getElementById('folders-backup-meta');
   const modSidebarCleanupInput = document.getElementById('mod-sidebar-cleanup-enabled');
   const sidebarCleanupOptionsEl = document.getElementById('sidebar-cleanup-options');
   const sbHideNotebooksInput = document.getElementById('sb-hide-notebooks');
@@ -147,7 +156,7 @@ document.addEventListener('DOMContentLoaded', () => {
       chrome.scripting.executeScript(
         {
           target: { tabId },
-          files: ['utils.js', 'settings.js', 'customizer.js', 'forker.js', 'model-switcher.js', 'content.js']
+          files: ['utils.js', 'settings.js', 'customizer.js', 'forker.js', 'model-switcher.js', 'folders.js', 'content.js']
         },
         () => {
         if (chrome.runtime.lastError) {
@@ -651,6 +660,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const forkEnabled = currentSettings.modules.quickForkEnabled !== false;
     const autoRenameModal = currentSettings.fork?.autoRenameModal !== false;
     const hideResponseActions = Boolean(currentSettings.fork?.hideResponseActions);
+    const foldersEnabled = currentSettings.modules.foldersEnabled !== false;
+    const hideFiledInRecents = Boolean(currentSettings.folders?.hideFiledInRecents);
+    const bookmarksSyncEnabled = Boolean(currentSettings.folders?.bookmarksSyncEnabled);
     const sidebarCleanupEnabled = Boolean(currentSettings.modules.sidebarCleanupEnabled);
     const sbCfg = currentSettings.sidebarCleanup || {
       hideNotebooks: true,
@@ -672,6 +684,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (forkOptionsRow) {
       forkOptionsRow.style.opacity = forkEnabled ? '1' : '0.48';
+    }
+
+    if (modFoldersEnabledInput) modFoldersEnabledInput.checked = foldersEnabled;
+    if (foldersHideFiledInput) {
+      foldersHideFiledInput.checked = hideFiledInRecents;
+      foldersHideFiledInput.disabled = !foldersEnabled;
+    }
+    if (foldersBookmarksSyncInput) {
+      foldersBookmarksSyncInput.checked = bookmarksSyncEnabled;
+      foldersBookmarksSyncInput.disabled = !foldersEnabled;
+    }
+    if (foldersSyncNowBtn) {
+      foldersSyncNowBtn.style.display = foldersEnabled && bookmarksSyncEnabled ? 'inline-flex' : 'none';
+    }
+    if (foldersOptionsRow) {
+      foldersOptionsRow.style.opacity = foldersEnabled ? '1' : '0.48';
     }
 
     if (modSidebarCleanupInput) modSidebarCleanupInput.checked = sidebarCleanupEnabled;
@@ -1233,6 +1261,231 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  const ensureFoldersSettings = () => {
+    if (!currentSettings.folders) {
+      currentSettings.folders = { hideFiledInRecents: false, bookmarksSyncEnabled: false };
+    }
+    return currentSettings.folders;
+  };
+
+  function triggerBookmarksSync(mode = 'merge') {
+    if (foldersBackupMeta) {
+      foldersBackupMeta.textContent = 'Syncing with Bookmarks…';
+    }
+    chrome.runtime.sendMessage({ action: 'SYNC_FOLDERS_BOOKMARKS', mode }, (resp) => {
+      if (chrome.runtime.lastError || !resp || !resp.ok) {
+        if (foldersBackupMeta) {
+          foldersBackupMeta.textContent = resp?.error
+            ? `Sync error: ${resp.error}`
+            : 'Could not sync with Bookmarks.';
+        }
+        return;
+      }
+      if (resp.settingsUpdated) {
+        chrome.storage.local.get([settingsLib.STORAGE_KEY], (res) => {
+          if (!chrome.runtime.lastError && res[settingsLib.STORAGE_KEY]) {
+            currentSettings = settingsLib.mergeSettings(res[settingsLib.STORAGE_KEY]);
+            renderCustomizerUI();
+          }
+        });
+      }
+      if (foldersBackupMeta) {
+        const fc = typeof resp.folderCount === 'number' ? resp.folderCount : null;
+        const cc = typeof resp.chatCount === 'number' ? resp.chatCount : null;
+        const cfgNote = resp.settingsUpdated ? ' + settings' : '';
+        foldersBackupMeta.textContent =
+          fc !== null
+            ? `Synced with Bookmarks (${fc} folder${fc === 1 ? '' : 's'}, ${cc} chat${cc === 1 ? '' : 's'}${cfgNote})!`
+            : 'Synced with Bookmarks!';
+        setTimeout(refreshFoldersBackupSummary, 2400);
+      }
+    });
+  }
+
+  if (modFoldersEnabledInput) {
+    modFoldersEnabledInput.addEventListener('change', () => {
+      currentSettings.modules.foldersEnabled = modFoldersEnabledInput.checked;
+      renderModuleStates();
+      saveSettings(true);
+    });
+  }
+
+  if (foldersHideFiledInput) {
+    foldersHideFiledInput.addEventListener('change', () => {
+      ensureFoldersSettings().hideFiledInRecents = foldersHideFiledInput.checked;
+      renderModuleStates();
+      saveSettings(true);
+    });
+  }
+
+  if (foldersBookmarksSyncInput) {
+    foldersBookmarksSyncInput.addEventListener('change', () => {
+      const wantsEnable = foldersBookmarksSyncInput.checked;
+      if (!wantsEnable) {
+        ensureFoldersSettings().bookmarksSyncEnabled = false;
+        renderModuleStates();
+        saveSettings(true);
+        refreshFoldersBackupSummary();
+        return;
+      }
+
+      if (!chrome.permissions || !chrome.permissions.request) {
+        foldersBookmarksSyncInput.checked = false;
+        if (foldersBackupMeta) foldersBackupMeta.textContent = 'Bookmarks API unavailable.';
+        return;
+      }
+
+      chrome.permissions.request({ permissions: ['bookmarks'] }, (granted) => {
+        if (chrome.runtime.lastError || !granted) {
+          foldersBookmarksSyncInput.checked = false;
+          ensureFoldersSettings().bookmarksSyncEnabled = false;
+          renderModuleStates();
+          saveSettings(true);
+          if (foldersBackupMeta) {
+            foldersBackupMeta.textContent = 'Bookmarks permission not granted.';
+          }
+          return;
+        }
+
+        ensureFoldersSettings().bookmarksSyncEnabled = true;
+        renderModuleStates();
+        currentSettings.schemaVersion = settingsLib.version;
+        chrome.storage.local.set({ [settingsLib.STORAGE_KEY]: currentSettings }, () => {
+          broadcastSettingsToGeminiTabs();
+          triggerBookmarksSync('merge');
+        });
+      });
+    });
+  }
+
+  if (foldersSyncNowBtn) {
+    foldersSyncNowBtn.addEventListener('click', () => {
+      triggerBookmarksSync('merge');
+    });
+  }
+
+  function getFolderSyncStorage() {
+    return chrome.storage && chrome.storage.sync ? chrome.storage.sync : chrome.storage.local;
+  }
+
+  function refreshFoldersBackupSummary() {
+    if (!foldersBackupMeta) return;
+    getFolderSyncStorage().get(null, (all) => {
+      if (chrome.runtime.lastError || !all) return;
+      const folderKeys = Object.keys(all).filter((k) => k.startsWith('gem_f_item_'));
+      let totalChats = 0;
+      for (const k of folderKeys) {
+        if (Array.isArray(all[k]?.items)) totalChats += all[k].items.length;
+      }
+      if (folderKeys.length > 0) {
+        const syncSuffix = currentSettings.folders?.bookmarksSyncEnabled ? ' • Bookmarks sync ON' : '';
+        foldersBackupMeta.textContent = `${folderKeys.length} folder${folderKeys.length > 1 ? 's' : ''}, ${totalChats} filed chat${totalChats > 1 ? 's' : ''} saved${syncSuffix}.`;
+      } else {
+        foldersBackupMeta.textContent = currentSettings.folders?.bookmarksSyncEnabled
+          ? 'Bookmarks sync ON — click + in Gemini’s sidebar or Sync.'
+          : 'No folders yet — click + in Gemini’s sidebar to create one.';
+      }
+    });
+  }
+
+  if (foldersExportBtn) {
+    foldersExportBtn.addEventListener('click', () => {
+      getFolderSyncStorage().get(null, (all) => {
+        if (chrome.runtime.lastError || !all) return;
+        const backup = {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          data: {}
+        };
+        for (const [k, v] of Object.entries(all)) {
+          if (k.startsWith('gem_f_meta_u') || k.startsWith('gem_f_item_')) {
+            backup.data[k] = v;
+          }
+        }
+        const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'customizer-for-gemini-folders.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (foldersBackupMeta) {
+          foldersBackupMeta.textContent = 'Folders backup exported!';
+          setTimeout(refreshFoldersBackupSummary, 2000);
+        }
+      });
+    });
+  }
+
+  if (foldersImportBtn && foldersImportFile) {
+    foldersImportBtn.addEventListener('click', () => {
+      foldersImportFile.value = '';
+      foldersImportFile.click();
+    });
+
+    foldersImportFile.addEventListener('change', () => {
+      const file = foldersImportFile.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || '{}'));
+          const payload = parsed && typeof parsed.data === 'object' ? parsed.data : parsed;
+          const sanitized = {};
+          let importedFolders = 0;
+
+          for (const [k, v] of Object.entries(payload || {})) {
+            if (k.startsWith('gem_f_meta_u') && v && Array.isArray(v.order)) {
+              sanitized[k] = {
+                v: 1,
+                order: v.order.filter((id) => typeof id === 'string').slice(0, 100)
+              };
+            } else if (k.startsWith('gem_f_item_') && v && typeof v.name === 'string') {
+              sanitized[k] = {
+                id: typeof v.id === 'string' ? v.id : k.slice('gem_f_item_'.length),
+                acc: typeof v.acc === 'string' && /^\d+$/.test(v.acc) ? v.acc : '0',
+                name: v.name.trim().slice(0, 60) || 'Folder',
+                color: typeof v.color === 'string' && /^#[0-9a-f]{6}$/i.test(v.color) ? v.color.toLowerCase() : '#3b82f6',
+                collapsed: Boolean(v.collapsed),
+                items: Array.isArray(v.items)
+                  ? v.items
+                      .filter((it) => it && typeof it.id === 'string')
+                      .map((it) => ({
+                        id: it.id,
+                        title: String(it.title || 'Untitled chat').trim().slice(0, 90),
+                        path: typeof it.path === 'string' && it.path.startsWith('/') ? it.path : `/app/${it.id}`
+                      }))
+                  : []
+              };
+              importedFolders++;
+            }
+          }
+
+          if (Object.keys(sanitized).length === 0) {
+            if (foldersBackupMeta) foldersBackupMeta.textContent = 'Invalid or empty folders JSON file.';
+            return;
+          }
+
+          getFolderSyncStorage().set(sanitized, () => {
+            if (chrome.runtime.lastError) {
+              if (foldersBackupMeta) foldersBackupMeta.textContent = 'Import failed (storage quota exceeded).';
+              return;
+            }
+            if (foldersBackupMeta) {
+              foldersBackupMeta.textContent = `Imported ${importedFolders} folder${importedFolders > 1 ? 's' : ''}!`;
+              setTimeout(refreshFoldersBackupSummary, 2200);
+            }
+          });
+        } catch (_) {
+          if (foldersBackupMeta) foldersBackupMeta.textContent = 'Could not parse JSON file.';
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
+
   const ensureSidebarCleanup = () => {
     if (!currentSettings.sidebarCleanup) {
       currentSettings.sidebarCleanup = {
@@ -1631,6 +1884,18 @@ document.addEventListener('DOMContentLoaded', () => {
       intervalSelectElement.value = res.refreshInterval !== undefined ? String(res.refreshInterval) : '0';
       promptSelectElement.value = res.promptRefreshThreshold !== undefined ? String(res.promptRefreshThreshold) : '3';
       checkActiveGeminiTabConnection();
+      if (currentSettings.folders?.bookmarksSyncEnabled && chrome.permissions?.contains) {
+        chrome.permissions.contains({ permissions: ['bookmarks'] }, (granted) => {
+          if (!chrome.runtime.lastError && !granted) {
+            currentSettings.folders.bookmarksSyncEnabled = false;
+            renderModuleStates();
+            saveSettings(true);
+          }
+          refreshFoldersBackupSummary();
+        });
+      } else {
+        refreshFoldersBackupSummary();
+      }
     }
   );
 

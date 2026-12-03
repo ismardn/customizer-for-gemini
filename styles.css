@@ -876,6 +876,43 @@ html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a st
   color: #10b981;
 }
 
+.gem-fork-ctx-icon.gem-ctx-icon-delete {
+  color: #ef4444;
+}
+
+.gem-fork-ctx-item.gem-ctx-item-danger:hover,
+.gem-fork-ctx-item.gem-ctx-item-danger:focus-visible {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+
+#gem-conv-context-menu,
+#gem-folder-context-menu {
+  position: fixed;
+  z-index: 999999;
+  display: none;
+  padding: 5px;
+  min-width: 184px;
+  border-radius: 11px;
+  background: var(--gem-tracker-modal-bg);
+  border: 1px solid var(--gem-tracker-modal-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  opacity: 0;
+  transform: scale(0.95);
+  transform-origin: top left;
+  transition: opacity 0.12s ease, transform 0.14s cubic-bezier(0.2, 0, 0, 1);
+  user-select: none;
+}
+
+#gem-conv-context-menu.visible,
+#gem-folder-context-menu.visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
 .gem-fork-ctx-divider {
   height: 1px;
   margin: 4px 6px;
@@ -1082,6 +1119,532 @@ html.gem-model-hide-overlays bard-mode-switcher .submenu-container {
 }
 
 #gem-fork-rename-modal .gem-modal-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* --- Conversation Folders (Sidebar Section, Picker Popover & Modal) --- */
+
+html[data-gem-folders-enabled="false"] #gem-folders-section,
+html[data-gem-folders-enabled="false"] #gem-conversations-heading,
+html[data-gem-sidebar-open="false"] #gem-folders-section,
+html[data-gem-sidebar-open="false"] #gem-conversations-heading,
+bard-sidenav.collapsed #gem-folders-section,
+bard-sidenav.collapsed #gem-conversations-heading,
+.sidenav-with-history-container.collapsed #gem-folders-section,
+.sidenav-with-history-container.collapsed #gem-conversations-heading {
+  display: none !important;
+}
+
+html[data-gem-folders-enabled="true"] [data-gem-native-conv-heading="true"] {
+  display: none !important;
+}
+
+/* Collapse orphan divider after hidden Notebooks section */
+html[data-gem-hide-sb-notebooks="true"] bard-sidenav expandable-section[storagekey="notebooks"] + .section-divider,
+html[data-gem-hide-sb-notebooks="true"] bard-sidenav [data-gem-sb-role="notebooks"] + .section-divider {
+  display: none !important;
+}
+
+/* Hide the empty native "All / Toutes" + Filter header row above Conversations */
+html[data-gem-hide-sb-extra="true"] bard-sidenav expandable-section[storagekey="chats"] > .expandable-section-header-row,
+html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="chats-expandable-section"] > .expandable-section-header-row,
+html[data-gem-folders-enabled="true"] bard-sidenav expandable-section[storagekey="chats"] > .expandable-section-header-row,
+html[data-gem-folders-enabled="true"] bard-sidenav [data-test-id="chats-expandable-section"] > .expandable-section-header-row {
+  display: none !important;
+}
+
+/* Tighten vertical gap between New Chat and Folders when top shortcuts/notebooks are hidden */
+html[data-gem-folders-enabled="true"] bard-sidenav .top-action-list,
+html[data-gem-hide-sb-extra="true"] bard-sidenav .top-action-list {
+  margin-bottom: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+html[data-gem-folders-enabled="true"] bard-sidenav .top-action-list > mat-nav-list:first-of-type {
+  padding-bottom: 4px !important;
+}
+
+html[data-gem-hide-sb-extra="true"][data-gem-hide-sb-notebooks="true"] bard-sidenav expandable-section[storagekey="chats"],
+html[data-gem-hide-sb-extra="true"][data-gem-hide-sb-notebooks="true"] bard-sidenav [data-test-id="chats-expandable-section"] {
+  margin-top: 0 !important;
+  padding-top: 0 !important;
+}
+
+html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="true"] {
+  display: none !important;
+}
+
+#gem-folders-section {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 30px 0 0 0;
+  padding: 0 var(--gem-folders-inset-right, 12px) 0 var(--gem-folders-inset-left, 12px);
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  user-select: none;
+}
+
+#gem-conversations-heading {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  margin: 28px 0 10px 0;
+  padding: 0 var(--gem-folders-inset-right, 12px) 0 calc(var(--gem-folders-inset-left, 12px) + 12px);
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  user-select: none;
+}
+
+.gem-folders-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 4px 12px;
+}
+
+.gem-folders-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--gem-tracker-text-subtle);
+}
+
+.gem-folders-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--gem-tracker-text-subtle);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.gem-folders-add-btn:hover {
+  background: var(--gem-tracker-hover-bg);
+  color: var(--gem-tracker-text-main);
+}
+
+.gem-folders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gem-folder-row {
+  position: relative;
+  width: 100%;
+  height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  border-radius: 999px;
+  color: var(--gem-tracker-text-main);
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.gem-folder-row:hover {
+  background: var(--gem-tracker-hover-bg);
+}
+
+.gem-folder-row.is-drop-target {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(59, 130, 246, 0.55);
+}
+
+.gem-folder-block.is-dragging-folder {
+  opacity: 0.42;
+}
+
+.gem-folder-row.is-drop-before::before,
+.gem-folder-row.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  border-radius: 2px;
+  background: #3b82f6;
+  box-shadow: 0 0 6px rgba(59, 130, 246, 0.55);
+  pointer-events: none;
+}
+
+.gem-folder-row.is-drop-before::before {
+  top: -2px;
+}
+
+.gem-folder-row.is-drop-after::after {
+  bottom: -2px;
+}
+
+.gem-folder-chevron {
+  color: var(--gem-tracker-text-subtle);
+  flex-shrink: 0;
+  transform: rotate(90deg);
+  transition: transform 0.15s ease;
+}
+
+.gem-folder-block.is-collapsed .gem-folder-chevron {
+  transform: rotate(0deg);
+}
+
+.gem-folder-icon {
+  flex-shrink: 0;
+}
+
+.gem-folder-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gem-folder-count {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--gem-tracker-text-subtle);
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--gem-tracker-modal-card-bg);
+  flex-shrink: 0;
+}
+
+.gem-folder-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 4px 18px;
+}
+
+.gem-folder-empty {
+  padding: 5px 12px;
+  font-size: 11.5px;
+  color: var(--gem-tracker-text-subtle);
+  opacity: 0.78;
+}
+
+.gem-folder-item {
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 0 6px 0 0;
+  transition: background-color 0.12s ease, opacity 0.12s ease;
+}
+
+.gem-folder-item:hover {
+  background: var(--gem-tracker-hover-bg);
+}
+
+.gem-folder-item.is-active {
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.gem-folder-item.is-dragging {
+  opacity: 0.45;
+}
+
+.gem-folder-item-link {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  color: var(--gem-tracker-text-main);
+  text-decoration: none;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.gem-folder-item-icon {
+  color: var(--gem-tracker-text-subtle);
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.gem-folder-item-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gem-folder-item-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--gem-tracker-text-subtle);
+  cursor: pointer;
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.gem-folder-item:hover .gem-folder-item-remove,
+.gem-folder-item:focus-within .gem-folder-item-remove {
+  opacity: 1;
+}
+
+.gem-folder-item-remove:hover {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+/* Hover "Add to folder" button injected onto Gemini Recents rows */
+conversations-list gem-nav-list-item,
+conversations-list [data-test-id="conversation"] {
+  position: relative;
+}
+
+.gem-recents-folder-btn {
+  position: absolute;
+  top: 50%;
+  right: 36px;
+  transform: translateY(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  background: var(--gem-tracker-modal-bg);
+  color: var(--gem-tracker-text-subtle);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+conversations-list gem-nav-list-item:hover .gem-recents-folder-btn,
+conversations-list [data-test-id="conversation"]:hover .gem-recents-folder-btn,
+.gem-recents-folder-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.gem-recents-folder-btn:hover {
+  color: #3b82f6;
+}
+
+/* Folder Picker Popover */
+#gem-folder-picker {
+  position: fixed;
+  z-index: 999999;
+  display: none;
+  min-width: 190px;
+  max-width: 260px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--gem-tracker-modal-bg);
+  border: 1px solid var(--gem-tracker-modal-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  opacity: 0;
+  transform: scale(0.95);
+  transform-origin: top left;
+  transition: opacity 0.12s ease, transform 0.14s cubic-bezier(0.2, 0, 0, 1);
+  user-select: none;
+}
+
+#gem-folder-picker.visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.gem-folder-picker-header {
+  padding: 5px 9px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--gem-tracker-text-subtle);
+}
+
+.gem-folder-picker-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--gem-tracker-text-main);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.gem-folder-picker-item:hover {
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.gem-folder-picker-item.is-selected {
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.gem-folder-picker-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gem-folder-picker-check {
+  color: #3b82f6;
+  flex-shrink: 0;
+}
+
+.gem-folder-picker-create {
+  color: #3b82f6;
+}
+
+/* Create / Edit / Delete Folder Modals */
+#gem-folder-modal-backdrop,
+#gem-folder-delete-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  z-index: 999999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+}
+
+#gem-folder-modal-backdrop.active,
+#gem-folder-delete-backdrop.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#gem-folder-modal,
+#gem-folder-delete-modal {
+  width: 92%;
+  max-width: 380px;
+  background: var(--gem-tracker-modal-bg);
+  border: 1px solid var(--gem-tracker-modal-border);
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  transform: scale(0.96) translateY(8px);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  color: var(--gem-tracker-text-main);
+  box-sizing: border-box;
+}
+
+#gem-folder-modal-backdrop.active #gem-folder-modal,
+#gem-folder-delete-backdrop.active #gem-folder-delete-modal {
+  transform: scale(1) translateY(0);
+}
+
+.gem-delete-modal-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.gem-delete-modal-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+  flex-shrink: 0;
+}
+
+.gem-delete-modal-message {
+  margin: 0 0 6px 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--gem-tracker-text-main);
+  word-break: break-word;
+}
+
+.gem-delete-modal-note {
+  margin: 0 0 18px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--gem-tracker-text-subtle);
+}
+
+.gem-modal-btn-danger {
+  background: #ef4444;
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.gem-modal-btn-danger:hover {
+  background: #dc2626;
+}
+
+.gem-folder-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.gem-folder-color-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.gem-folder-color-dot:hover {
+  transform: scale(1.14);
+}
+
+.gem-folder-color-dot.active {
+  border-color: var(--gem-tracker-text-main);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.45);
+}
+
+#gem-folder-modal .gem-modal-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }

@@ -1,6 +1,7 @@
-importScripts('utils.js');
+importScripts('utils.js', 'settings.js', 'bookmarks-sync.js');
 
 const utils = globalThis.GeminiCustomizerUtils;
+const bookmarksSync = globalThis.GeminiBookmarksSync;
 const calculateResetEpochMs = utils ? utils.calculateResetEpochMs : () => null;
 
 const DEFAULT_REFRESH_INTERVAL_MINUTES = 0;
@@ -266,6 +267,7 @@ async function injectCustomizerIntoOpenTabs() {
           'customizer.js',
           'forker.js',
           'model-switcher.js',
+          'folders.js',
           'content.js'
         ]
       })
@@ -371,6 +373,10 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   updateActionBadge();
+  if (bookmarksSync) {
+    bookmarksSync.attachBookmarkListeners();
+    bookmarksSync.runSync('merge');
+  }
   getLocalStorage([
     'refreshInterval',
     'last_updated',
@@ -554,5 +560,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         .catch(() => sendResponse({ ok: false }));
       return true;
     }
+  }
+
+  if (message.action === 'SYNC_FOLDERS_BOOKMARKS') {
+    if (!bookmarksSync) {
+      sendResponse({ ok: false, error: 'sync_module_unavailable' });
+      return true;
+    }
+    bookmarksSync.attachBookmarkListeners();
+    bookmarksSync
+      .runSync(message.mode || 'merge')
+      .then((res) => sendResponse(res));
+    return true;
   }
 });

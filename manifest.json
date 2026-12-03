@@ -14,6 +14,9 @@
     "alarms",
     "scripting"
   ],
+  "optional_permissions": [
+    "bookmarks"
+  ],
   "host_permissions": [
     "https://gemini.google.com/*"
   ],
@@ -48,7 +51,7 @@
         "https://gemini.google.com/usage*",
         "https://gemini.google.com/*/usage*"
       ],
-      "js": ["forker.js", "model-switcher.js", "content.js"],
+      "js": ["forker.js", "model-switcher.js", "folders.js", "content.js"],
       "run_at": "document_end",
       "all_frames": false
     },

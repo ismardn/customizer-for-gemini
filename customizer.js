@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CUSTOMIZER_VERSION = 8;
+  const CUSTOMIZER_VERSION = 11;
   if (window.__gemCustomizerVersion >= CUSTOMIZER_VERSION) return;
   if (typeof window.__gemCustomizerTeardown === 'function') {
     try {
@@ -134,7 +134,10 @@
     if (
       el.id === 'gem-usage-sidebar-widget' ||
       el.id === 'gem-usage-circle-widget' ||
-      el.closest('#gem-usage-sidebar-widget, #gem-usage-circle-widget, conversations-list')
+      el.id === 'gem-folders-section' ||
+      el.closest(
+        '#gem-usage-sidebar-widget, #gem-usage-circle-widget, #gem-folders-section, conversations-list'
+      )
     ) {
       return true;
     }
@@ -144,7 +147,7 @@
     if (
       el.querySelector &&
       el.querySelector(
-        '#gem-usage-sidebar-widget, conversations-list, [data-test-id="new-chat-button"], [data-test-id="settings-and-help-button"]'
+        '#gem-usage-sidebar-widget, #gem-folders-section, conversations-list, [data-test-id="new-chat-button"], [data-test-id="settings-and-help-button"]'
       )
     ) {
       return true;
@@ -434,6 +437,33 @@
         }
       }
     }
+
+    // 6. Collapse the scrollable extra-shortcuts list container when every entry inside it is hidden
+    const scrollableExtraLists = sidebarRoot.querySelectorAll(
+      'mat-nav-list.top-action-list-scrollable'
+    );
+    for (const list of scrollableExtraLists) {
+      if (
+        list.querySelector('[data-test-id="new-chat-button"], conversations-list') ||
+        isProtectedSidebarElement(list)
+      ) {
+        list.removeAttribute('data-gem-sb-role');
+        continue;
+      }
+      const listItems = Array.from(list.querySelectorAll('gem-nav-list-item'));
+      const allHidden =
+        listItems.length > 0 &&
+        listItems.every((li) => li.getAttribute('data-gem-sb-role') === 'extra-nav');
+      if (allHidden) {
+        list.setAttribute('data-gem-sb-role', 'extra-nav');
+      } else {
+        list.removeAttribute('data-gem-sb-role');
+      }
+    }
+
+    try {
+      window.dispatchEvent(new CustomEvent('gem-sidebar-cleanup-applied'));
+    } catch (_) {}
   }
 
   function scheduleSidebarScan() {
@@ -503,6 +533,16 @@
     root.setAttribute(
       'data-gem-usage-enabled',
       settings.modules.usageTrackerEnabled ? 'true' : 'false'
+    );
+    root.setAttribute(
+      'data-gem-folders-enabled',
+      settings.modules.foldersEnabled !== false ? 'true' : 'false'
+    );
+    root.setAttribute(
+      'data-gem-hide-filed-recents',
+      settings.modules.foldersEnabled !== false && Boolean(settings.folders?.hideFiledInRecents)
+        ? 'true'
+        : 'false'
     );
     root.setAttribute(
       'data-gem-hide-response-actions',
@@ -768,7 +808,7 @@
     document.removeEventListener('click', onNewChatOpenInNewTab, true);
   };
 
-  log('customizer.js v8 initialized on', window.location.href);
+  log('customizer.js v11 initialized on', window.location.href);
   cleanupLegacyInlineStyles();
   loadAndApplySettings();
   if (document.readyState === 'loading') {

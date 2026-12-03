@@ -37,9 +37,10 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 - **Hide Response Action Icons**: Opt-in toggle to hide the row of small icons below Gemini's responses (`message-actions`) while keeping Copy, Retry, and Fork accessible via right-click.
 - **Instant Post-Fork Rename Modal**: As soon as Gemini finishes creating the branch, a modal opens automatically (pre-filled with a cleaned title without repeated `Branche •` / `Branch •` prefixes) so you can rename the forked chat immediately.
 
-### 5. Sidebar Cleanup & Modular Controls (`Modules` menu)
-- **Sidebar Cleanup**: Optional toggle to hide clutter from Gemini's left sidebar (Notebooks section, extra shortcuts like Library/Images/Scheduled/Students/Gems, Activity button, and IP address location footer) while keeping New Chat, Conversations, and Settings intact.
-- **Modular Toggles**: Toggle individual features (`Message Bubble Styling`, `Usage Quota Tracker`, `Default Model & URL Switcher`, `Response Context Menu`, `Sidebar Cleanup`) on or off at any time, or reset all customizations back to defaults.
+### 5. Conversation Folders, Sidebar Cleanup & Modular Controls (`Modules` menu)
+- **Conversation Folders**: Create colored collapsible folders in Gemini's sidebar, drag & drop conversations (or use the hover folder picker), reorder folders via drag & drop, rename/delete folders and conversations via right-click context menus (with custom confirmation modals), jump directly to older chats without infinite-scrolling, optionally hide folder chats from *Conversations*, and Export/Import JSON backups. Includes an opt-in **Sync via Bookmarks Bar (`•`)** mode (`optional_permissions: ["bookmarks"]`) that mirrors folders, folder colors, and global extension settings under a discreet `•` folder on the Bookmarks Bar so **Brave Sync** and Chrome Sync keep everything synced across profiles and devices.
+- **Sidebar Cleanup**: Optional toggle to hide clutter from Gemini's left sidebar (Notebooks section, extra shortcuts/filter/Plus, Activity button, and IP address location footer) while keeping New Chat, Conversations, Account, and Settings intact.
+- **Modular Toggles**: Toggle individual features (`Message Bubble Styling`, `Usage Quota Tracker`, `Default Model & URL Switcher`, `Response Context Menu`, `Conversation Folders`, `Sidebar Cleanup`) on or off at any time, or reset all customizations back to defaults.
 
 ---
 
@@ -60,6 +61,7 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 - `settings.js` — Shared schema, neutral defaults, presets, color/opacity & contrast helpers.
 - `customizer.js` — Applies `customizerSettings` to `document.documentElement` CSS variables & attributes at `document_start` with zero runtime `MutationObserver` overhead.
 - `forker.js` — Right-click context menu on AI responses, fork completion watcher, post-fork rename modal, and Gemini sidebar rename automation.
+- `folders.js` / `bookmarks-sync.js` — Collapsible sidebar folders per Google account (`/u/X`), drag & drop filing & folder reordering, folder right-click menu & custom delete confirmation modal, folder picker popover, live title sync, sharded `chrome.storage.sync` persistence, and opt-in two-way Bookmarks Bar (`•`) sync for folders and settings.
 - `model-switcher.js` — Dynamic model & thinking-level discovery, `?model=` URL parameter switching, and default model launcher.
 - `styles.css` — Extension widget styles (Light/Dark theme-aware, zero `:has()` on `chat-app`) and CSS overrides for Gemini user bubbles and model response containers.
 - `popup.html` / `popup.css` / `popup.js` — Multi-menu popup UI (`Bubbles`, `Quota`, `Models`, `Modules`).

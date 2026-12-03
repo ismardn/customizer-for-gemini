@@ -473,6 +473,38 @@
 
     <div class="card">
       <div class="card-title-row">
+        <span class="card-title">Conversation Folders</span>
+        <label class="switch" title="Organize Gemini conversations into collapsible folders">
+          <input type="checkbox" id="mod-folders-enabled" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="card-subtitle">Create colored folders in the sidebar, drag &amp; drop chats, and jump directly to older conversations.</p>
+      <div id="folders-options-row">
+        <div class="options-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="folders-hide-filed">
+            <span>Hide folder chats from Conversations</span>
+          </label>
+        </div>
+        <div class="options-row">
+          <label class="checkbox-label" title="Mirror folders &amp; extension settings inside a discreet “•” folder on your Bookmarks Bar so Brave Sync / Chrome Sync keeps everything in sync across devices">
+            <input type="checkbox" id="folders-bookmarks-sync">
+            <span>Sync folders &amp; settings via Bookmarks Bar (•)</span>
+          </label>
+          <button class="mini-icon-btn" id="folders-sync-now-btn" type="button" style="display:none;" title="Merge &amp; sync folders and settings with Bookmarks now">Sync</button>
+        </div>
+      </div>
+      <div class="actions" style="margin-top:8px;">
+        <button class="btn btn-secondary" id="folders-export-btn" type="button">Export JSON</button>
+        <button class="btn btn-secondary" id="folders-import-btn" type="button">Import JSON</button>
+        <input type="file" id="folders-import-file" accept=".json,application/json" style="display:none;" />
+      </div>
+      <div class="scan-meta" id="folders-backup-meta"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
         <span class="card-title">Sidebar Cleanup</span>
         <label class="switch" title="Hide clutter items from Gemini's left sidebar">
           <input type="checkbox" id="mod-sidebar-cleanup-enabled">
