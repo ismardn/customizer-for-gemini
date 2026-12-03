@@ -96,21 +96,32 @@ document.addEventListener('DOMContentLoaded', () => {
   let isCustomModelMode = false;
   let activeAccountForUrl = '0';
   let saveTimer = null;
+  let previewRafId = null;
+  const foldersCommon = window.GeminiFoldersCommon || null;
 
-  // --- Settings Persistence ---
-  function broadcastSettingsToGeminiTabs() {
+  // --- Settings Persistence (rAF live preview on drag + debounced storage.local.set; storage.onChanged notifies all tabs once) ---
+  function sendPreviewToActiveGeminiTabs() {
     if (!chrome.tabs || !chrome.tabs.query) return;
-    chrome.tabs.query({ url: 'https://gemini.google.com/*' }, (tabs) => {
+    chrome.tabs.query({ url: 'https://gemini.google.com/*', active: true }, (tabs) => {
       if (chrome.runtime.lastError || !tabs) return;
       tabs.forEach((tab) => {
+        if (!tab.id || USAGE_URL_RE.test(tab.url || '')) return;
         chrome.tabs.sendMessage(
           tab.id,
-          { action: 'APPLY_CUSTOMIZER_SETTINGS', settings: currentSettings },
+          { action: 'PREVIEW_CUSTOMIZER_SETTINGS', settings: currentSettings },
           () => {
             void chrome.runtime.lastError;
           }
         );
       });
+    });
+  }
+
+  function scheduleLivePreview() {
+    if (previewRafId !== null) return;
+    previewRafId = requestAnimationFrame(() => {
+      previewRafId = null;
+      sendPreviewToActiveGeminiTabs();
     });
   }
 
@@ -122,18 +133,30 @@ document.addEventListener('DOMContentLoaded', () => {
     const write = () => {
       currentSettings.schemaVersion = settingsLib.version;
       chrome.storage.local.set({ [settingsLib.STORAGE_KEY]: currentSettings }, () => {
-        broadcastSettingsToGeminiTabs();
+        void chrome.runtime.lastError;
       });
     };
     if (immediate) {
       write();
     } else {
-      saveTimer = setTimeout(write, 40);
+      // Smooth live preview while dragging without spamming storage writes or double-applying
+      scheduleLivePreview();
+      saveTimer = setTimeout(write, 220);
     }
   }
 
   let activeGeminiTabId = null;
   const USAGE_URL_RE = /\/(?:u\/\d+\/)?usage(?:\/|\?|#|$)/i;
+  const FULL_CONTENT_SCRIPTS = [
+    'utils.js',
+    'settings.js',
+    'customizer.js',
+    'forker.js',
+    'model-switcher.js',
+    'folders-common.js',
+    'folders.js',
+    'content.js'
+  ];
 
   function ensureModelSwitcherSettings() {
     if (!currentSettings.modelSwitcher) {
@@ -146,60 +169,98 @@ document.addEventListener('DOMContentLoaded', () => {
     return currentSettings.modelSwitcher;
   }
 
-  function injectCustomizerIntoTab(tabId) {
+  function ensureCssThenInjectScripts(tabId, files, callback) {
     if (!chrome.scripting) {
-      reloadTabBanner.classList.add('visible');
+      callback(false);
       return;
     }
-    chrome.scripting.insertCSS({ target: { tabId }, files: ['styles.css'] }, () => {
-      void chrome.runtime.lastError;
-      chrome.scripting.executeScript(
-        {
-          target: { tabId },
-          files: ['utils.js', 'settings.js', 'customizer.js', 'forker.js', 'model-switcher.js', 'folders.js', 'content.js']
-        },
-        () => {
-        if (chrome.runtime.lastError) {
-          reloadTabBanner.classList.add('visible');
+    chrome.scripting.executeScript(
+      {
+        target: { tabId },
+        func: () =>
+          Boolean(
+            getComputedStyle(document.documentElement)
+              .getPropertyValue('--gem-tracker-bg')
+              .trim()
+          )
+      },
+      (probeRes) => {
+        const hasCss = Boolean(!chrome.runtime.lastError && probeRes?.[0]?.result);
+        const runScripts = () => {
+          chrome.scripting.executeScript({ target: { tabId }, files }, () => {
+            callback(!chrome.runtime.lastError);
+          });
+        };
+        if (hasCss) {
+          runScripts();
+        } else {
+          chrome.scripting.insertCSS({ target: { tabId }, files: ['styles.css'] }, () => {
+            void chrome.runtime.lastError;
+            runScripts();
+          });
+        }
+      }
+    );
+  }
+
+  function sendToActiveGeminiTab(payload, injectFiles, onDone) {
+    if (!chrome.tabs || !chrome.tabs.query) {
+      onDone({ noTab: true });
+      return;
+    }
+    chrome.tabs.query(
+      { url: 'https://gemini.google.com/*', active: true, currentWindow: true },
+      (tabs) => {
+        if (chrome.runtime.lastError || !tabs || tabs.length === 0) {
+          onDone({ noTab: true });
           return;
         }
-        setTimeout(() => {
-          chrome.tabs.sendMessage(
-            tabId,
-            { action: 'APPLY_CUSTOMIZER_SETTINGS', settings: currentSettings },
-            (resp) => {
-              if (chrome.runtime.lastError || !resp || !resp.ok) {
-                reloadTabBanner.classList.add('visible');
-              } else {
-                reloadTabBanner.classList.remove('visible');
-              }
+        const tab = tabs[0];
+        if (USAGE_URL_RE.test(tab.url || '')) {
+          onDone({ isUsageTab: true, tab });
+          return;
+        }
+        activeGeminiTabId = tab.id;
+        chrome.tabs.sendMessage(tab.id, payload, (resp) => {
+          if (!chrome.runtime.lastError && resp) {
+            onDone({ ok: true, resp, tab });
+            return;
+          }
+          if (!injectFiles || injectFiles.length === 0) {
+            onDone({ ok: false, tab });
+            return;
+          }
+          ensureCssThenInjectScripts(tab.id, injectFiles, (injected) => {
+            if (!injected) {
+              onDone({ ok: false, tab });
+              return;
             }
-          );
-        }, 60);
-      });
-    });
+            setTimeout(() => {
+              chrome.tabs.sendMessage(tab.id, payload, (retryResp) => {
+                if (chrome.runtime.lastError || !retryResp) {
+                  onDone({ ok: false, tab });
+                } else {
+                  onDone({ ok: true, resp: retryResp, tab });
+                }
+              });
+            }, 80);
+          });
+        });
+      }
+    );
   }
 
   function checkActiveGeminiTabConnection() {
-    if (!chrome.tabs || !chrome.tabs.query) return;
-    chrome.tabs.query({ url: 'https://gemini.google.com/*', active: true, currentWindow: true }, (tabs) => {
-      if (chrome.runtime.lastError || !tabs || tabs.length === 0) {
+    sendToActiveGeminiTab({ action: 'PING_CUSTOMIZER' }, FULL_CONTENT_SCRIPTS, (res) => {
+      if (res.noTab || res.isUsageTab) {
         reloadTabBanner.classList.remove('visible');
         return;
       }
-      const tab = tabs[0];
-      if (USAGE_URL_RE.test(tab.url || '')) {
+      if (res.ok && res.resp?.ok) {
         reloadTabBanner.classList.remove('visible');
-        return;
+      } else {
+        reloadTabBanner.classList.add('visible');
       }
-      activeGeminiTabId = tab.id;
-      chrome.tabs.sendMessage(tab.id, { action: 'PING_CUSTOMIZER' }, (resp) => {
-        if (chrome.runtime.lastError || !resp || !resp.ok) {
-          injectCustomizerIntoTab(tab.id);
-        } else {
-          reloadTabBanner.classList.remove('visible');
-        }
-      });
     });
   }
 
@@ -449,27 +510,37 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function initChatBgSwatches() {
-    if (!chatBgSwatchesEl || chatBgSwatchButtons.length > 0) return;
-    chatBgSwatchesEl.innerHTML = '';
-    settingsLib.CHAT_BG_SWATCHES.forEach((swatchHex) => {
+  function createSwatchRow(container, swatches, labelPrefix, targetArray, onSelect) {
+    if (!container || targetArray.length > 0) return;
+    container.textContent = '';
+    swatches.forEach((swatchHex) => {
       const hexLower = swatchHex.toLowerCase();
       const dot = document.createElement('button');
       dot.type = 'button';
       dot.className = 'swatch-dot';
       dot.style.backgroundColor = swatchHex;
       dot.title = swatchHex.toUpperCase();
-      dot.setAttribute('aria-label', `Select chat background ${swatchHex}`);
-      dot.addEventListener('click', () => {
+      dot.setAttribute('aria-label', `${labelPrefix} ${swatchHex}`);
+      dot.addEventListener('click', () => onSelect(hexLower));
+      container.appendChild(dot);
+      targetArray.push({ dot, hexLower });
+    });
+  }
+
+  function initChatBgSwatches() {
+    createSwatchRow(
+      chatBgSwatchesEl,
+      settingsLib.CHAT_BG_SWATCHES,
+      'Select chat background',
+      chatBgSwatchButtons,
+      (hexLower) => {
         currentSettings.modules.bubbleStylingEnabled = true;
         currentSettings.chatBg.enabled = true;
         currentSettings.chatBg.color = hexLower;
         renderAppearanceUI();
         saveSettings(true);
-      });
-      chatBgSwatchesEl.appendChild(dot);
-      chatBgSwatchButtons.push({ dot, hexLower });
-    });
+      }
+    );
   }
 
   function renderChatBgControls() {
@@ -492,32 +563,23 @@ document.addEventListener('DOMContentLoaded', () => {
   function initRoleSwatches(role) {
     const store = roleSwatchButtons[role];
 
-    const bgContainer = document.getElementById(`${role}-swatches`);
-    if (bgContainer && store.bg.length === 0) {
-      bgContainer.innerHTML = '';
-      settingsLib.COLOR_SWATCHES.forEach((swatchHex) => {
-        const hexLower = swatchHex.toLowerCase();
-        const dot = document.createElement('button');
-        dot.type = 'button';
-        dot.className = 'swatch-dot';
-        dot.style.backgroundColor = swatchHex;
-        dot.title = swatchHex.toUpperCase();
-        dot.setAttribute('aria-label', `Select color ${swatchHex}`);
-        dot.addEventListener('click', () => {
-          currentSettings.modules.bubbleStylingEnabled = true;
-          currentSettings.bubbles[role].enabled = true;
-          currentSettings.bubbles[role].bgColor = hexLower;
-          renderAppearanceUI();
-          saveSettings(true);
-        });
-        bgContainer.appendChild(dot);
-        store.bg.push({ dot, hexLower });
-      });
-    }
+    createSwatchRow(
+      document.getElementById(`${role}-swatches`),
+      settingsLib.COLOR_SWATCHES,
+      'Select color',
+      store.bg,
+      (hexLower) => {
+        currentSettings.modules.bubbleStylingEnabled = true;
+        currentSettings.bubbles[role].enabled = true;
+        currentSettings.bubbles[role].bgColor = hexLower;
+        renderAppearanceUI();
+        saveSettings(true);
+      }
+    );
 
     const borderContainer = document.getElementById(`${role}-border-swatches`);
     if (borderContainer && store.border.length === 0) {
-      borderContainer.innerHTML = '';
+      borderContainer.textContent = '';
       const transparentDot = document.createElement('button');
       transparentDot.type = 'button';
       transparentDot.className = 'swatch-dot swatch-transparent';
@@ -555,29 +617,20 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
-    const textContainer = document.getElementById(`${role}-text-swatches`);
-    if (textContainer && store.text.length === 0) {
-      textContainer.innerHTML = '';
-      settingsLib.TEXT_COLOR_SWATCHES.forEach((swatchHex) => {
-        const hexLower = swatchHex.toLowerCase();
-        const dot = document.createElement('button');
-        dot.type = 'button';
-        dot.className = 'swatch-dot';
-        dot.style.backgroundColor = swatchHex;
-        dot.title = swatchHex.toUpperCase();
-        dot.setAttribute('aria-label', `Select text color ${swatchHex}`);
-        dot.addEventListener('click', () => {
-          currentSettings.modules.bubbleStylingEnabled = true;
-          currentSettings.bubbles[role].enabled = true;
-          currentSettings.bubbles[role].textMode = 'custom';
-          currentSettings.bubbles[role].textColor = hexLower;
-          renderAppearanceUI();
-          saveSettings(true);
-        });
-        textContainer.appendChild(dot);
-        store.text.push({ dot, hexLower });
-      });
-    }
+    createSwatchRow(
+      document.getElementById(`${role}-text-swatches`),
+      settingsLib.TEXT_COLOR_SWATCHES,
+      'Select text color',
+      store.text,
+      (hexLower) => {
+        currentSettings.modules.bubbleStylingEnabled = true;
+        currentSettings.bubbles[role].enabled = true;
+        currentSettings.bubbles[role].textMode = 'custom';
+        currentSettings.bubbles[role].textColor = hexLower;
+        renderAppearanceUI();
+        saveSettings(true);
+      }
+    );
   }
 
   function renderRoleSwatches(role) {
@@ -608,24 +661,52 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // Cache DOM references per role once instead of 32 getElementById calls per slider drag tick
+  const roleDomCache = {};
+  function getRoleDom(role) {
+    if (!roleDomCache[role]) {
+      roleDomCache[role] = {
+        enabledEl: document.getElementById(`${role}-enabled`),
+        controlsEl: document.getElementById(`${role}-controls`),
+        colorEl: document.getElementById(`${role}-color`),
+        hexEl: document.getElementById(`${role}-hex`),
+        opacityEl: document.getElementById(`${role}-opacity`),
+        opacityValEl: document.getElementById(`${role}-opacity-val`),
+        borderModeEl: document.getElementById(`${role}-border-mode`),
+        borderControlsEl: document.getElementById(`${role}-border-controls`),
+        borderColorEl: document.getElementById(`${role}-border-color`),
+        borderHexEl: document.getElementById(`${role}-border-hex`),
+        borderOpacityEl: document.getElementById(`${role}-border-opacity`),
+        borderOpacityValEl: document.getElementById(`${role}-border-opacity-val`),
+        textModeEl: document.getElementById(`${role}-text-mode`),
+        textControlsEl: document.getElementById(`${role}-text-controls`),
+        textColorEl: document.getElementById(`${role}-text-color`),
+        textHexEl: document.getElementById(`${role}-text-hex`)
+      };
+    }
+    return roleDomCache[role];
+  }
+
   function renderRoleControls(role) {
     const cfg = currentSettings.bubbles[role];
-    const enabledEl = document.getElementById(`${role}-enabled`);
-    const controlsEl = document.getElementById(`${role}-controls`);
-    const colorEl = document.getElementById(`${role}-color`);
-    const hexEl = document.getElementById(`${role}-hex`);
-    const opacityEl = document.getElementById(`${role}-opacity`);
-    const opacityValEl = document.getElementById(`${role}-opacity-val`);
-    const borderModeEl = document.getElementById(`${role}-border-mode`);
-    const borderControlsEl = document.getElementById(`${role}-border-controls`);
-    const borderColorEl = document.getElementById(`${role}-border-color`);
-    const borderHexEl = document.getElementById(`${role}-border-hex`);
-    const borderOpacityEl = document.getElementById(`${role}-border-opacity`);
-    const borderOpacityValEl = document.getElementById(`${role}-border-opacity-val`);
-    const textModeEl = document.getElementById(`${role}-text-mode`);
-    const textControlsEl = document.getElementById(`${role}-text-controls`);
-    const textColorEl = document.getElementById(`${role}-text-color`);
-    const textHexEl = document.getElementById(`${role}-text-hex`);
+    const {
+      enabledEl,
+      controlsEl,
+      colorEl,
+      hexEl,
+      opacityEl,
+      opacityValEl,
+      borderModeEl,
+      borderControlsEl,
+      borderColorEl,
+      borderHexEl,
+      borderOpacityEl,
+      borderOpacityValEl,
+      textModeEl,
+      textControlsEl,
+      textColorEl,
+      textHexEl
+    } = getRoleDom(role);
 
     enabledEl.checked = cfg.enabled;
     controlsEl.classList.toggle('is-disabled', !cfg.enabled);
@@ -866,71 +947,30 @@ document.addEventListener('DOMContentLoaded', () => {
       modelsApplyNowBtn.disabled = !hasTarget;
       modelsApplyNowBtn.style.opacity = hasTarget ? '1' : '0.55';
     }
-
-    if (isUsingCustom && document.activeElement !== defaultModelCustomInput) {
-      defaultModelCustomInput.value = savedModel;
-    }
   }
 
   function scanModelsFromActiveTab(silent = false) {
-    if (!chrome.tabs || !chrome.tabs.query) return;
     if (!silent && modelsScanBtn) modelsScanBtn.classList.add('spinning');
-
-    chrome.tabs.query({ url: 'https://gemini.google.com/*', active: true, currentWindow: true }, (tabs) => {
-      const done = () => {
+    sendToActiveGeminiTab(
+      { action: 'SCAN_GEMINI_MODELS' },
+      ['utils.js', 'settings.js', 'model-switcher.js'],
+      (res) => {
         if (modelsScanBtn) modelsScanBtn.classList.remove('spinning');
-      };
-
-      if (chrome.runtime.lastError || !tabs || tabs.length === 0) {
-        done();
-        if (!silent && modelsScanMeta) {
-          modelsScanMeta.textContent = 'Open a Gemini tab first to scan models.';
-        }
-        return;
-      }
-
-      const tab = tabs[0];
-      const sendScan = () => {
-        chrome.tabs.sendMessage(tab.id, { action: 'SCAN_GEMINI_MODELS' }, (resp) => {
-          done();
-          if (chrome.runtime.lastError || !resp || !resp.ok) {
-            if (!silent && modelsScanMeta) {
-              modelsScanMeta.textContent = resp?.error || 'Reload the Gemini tab and try Scan again.';
-            }
-            return;
-          }
-          discoveredCatalog = resp.catalog;
-          renderModelsUI();
-        });
-      };
-
-      chrome.tabs.sendMessage(tab.id, { action: 'SCAN_GEMINI_MODELS' }, (resp) => {
-        if (chrome.runtime.lastError || !resp) {
-          if (chrome.scripting) {
-            chrome.scripting.executeScript(
-              { target: { tabId: tab.id }, files: ['utils.js', 'settings.js', 'model-switcher.js'] },
-              () => {
-                if (chrome.runtime.lastError) {
-                  done();
-                  return;
-                }
-                setTimeout(sendScan, 80);
-              }
-            );
-          } else {
-            done();
+        if (res.noTab || res.isUsageTab) {
+          if (!silent && modelsScanMeta) {
+            modelsScanMeta.textContent = 'Open a Gemini tab first to scan models.';
           }
           return;
         }
-        done();
-        if (resp.ok && resp.catalog) {
-          discoveredCatalog = resp.catalog;
+        if (res.ok && res.resp?.ok && res.resp.catalog) {
+          discoveredCatalog = res.resp.catalog;
           renderModelsUI();
         } else if (!silent && modelsScanMeta) {
-          modelsScanMeta.textContent = resp.error || 'Could not scan models.';
+          modelsScanMeta.textContent =
+            res.resp?.error || 'Reload the Gemini tab and try Scan again.';
         }
-      });
-    });
+      }
+    );
   }
 
   function maybeAutoScanModels() {
@@ -1060,17 +1100,19 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function bindRoleEvents(role) {
-    const enabledEl = document.getElementById(`${role}-enabled`);
-    const colorEl = document.getElementById(`${role}-color`);
-    const hexEl = document.getElementById(`${role}-hex`);
-    const opacityEl = document.getElementById(`${role}-opacity`);
-    const borderModeEl = document.getElementById(`${role}-border-mode`);
-    const borderColorEl = document.getElementById(`${role}-border-color`);
-    const borderHexEl = document.getElementById(`${role}-border-hex`);
-    const borderOpacityEl = document.getElementById(`${role}-border-opacity`);
-    const textModeEl = document.getElementById(`${role}-text-mode`);
-    const textColorEl = document.getElementById(`${role}-text-color`);
-    const textHexEl = document.getElementById(`${role}-text-hex`);
+    const {
+      enabledEl,
+      colorEl,
+      hexEl,
+      opacityEl,
+      borderModeEl,
+      borderColorEl,
+      borderHexEl,
+      borderOpacityEl,
+      textModeEl,
+      textColorEl,
+      textHexEl
+    } = getRoleDom(role);
 
     enabledEl.addEventListener('change', () => {
       currentSettings.bubbles[role].enabled = enabledEl.checked;
@@ -1242,7 +1284,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (modForkAutoRenameInput) {
     modForkAutoRenameInput.addEventListener('change', () => {
       if (!currentSettings.fork) {
-        currentSettings.fork = { autoRenameModal: true, hideResponseActions: true };
+        currentSettings.fork = { autoRenameModal: true, hideResponseActions: false };
       }
       currentSettings.fork.autoRenameModal = modForkAutoRenameInput.checked;
       renderCustomizerUI();
@@ -1351,7 +1393,7 @@ document.addEventListener('DOMContentLoaded', () => {
         renderModuleStates();
         currentSettings.schemaVersion = settingsLib.version;
         chrome.storage.local.set({ [settingsLib.STORAGE_KEY]: currentSettings }, () => {
-          broadcastSettingsToGeminiTabs();
+          void chrome.runtime.lastError;
           triggerBookmarksSync('merge');
         });
       });
@@ -1443,21 +1485,38 @@ document.addEventListener('DOMContentLoaded', () => {
                 order: v.order.filter((id) => typeof id === 'string').slice(0, 100)
               };
             } else if (k.startsWith('gem_f_item_') && v && typeof v.name === 'string') {
+              const cleanItems = [];
+              if (Array.isArray(v.items)) {
+                for (const it of v.items.slice(0, 500)) {
+                  if (!it || typeof it.id !== 'string') continue;
+                  const safeId = foldersCommon
+                    ? foldersCommon.sanitizeConvId(it.id)
+                    : /^[a-zA-Z0-9_-]{3,128}$/.test(it.id.trim())
+                      ? it.id.trim()
+                      : null;
+                  if (!safeId) continue;
+                  const safePath = foldersCommon
+                    ? foldersCommon.normalizeGeminiPath(it.path, safeId)
+                    : typeof it.path === 'string' &&
+                        /^\/(?!\/)(?:app|gem)\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(
+                          it.path.trim()
+                        )
+                      ? it.path.trim()
+                      : `/app/${safeId}`;
+                  if (!safePath) continue;
+                  cleanItems.push({
+                    id: safeId,
+                    title: String(it.title || 'Untitled chat').trim().slice(0, 90),
+                    path: safePath
+                  });
+                }
+              }
               sanitized[k] = {
-                id: typeof v.id === 'string' ? v.id : k.slice('gem_f_item_'.length),
+                id: typeof v.id === 'string' ? v.id.slice(0, 64) : k.slice('gem_f_item_'.length),
                 acc: typeof v.acc === 'string' && /^\d+$/.test(v.acc) ? v.acc : '0',
                 name: v.name.trim().slice(0, 60) || 'Folder',
                 color: typeof v.color === 'string' && /^#[0-9a-f]{6}$/i.test(v.color) ? v.color.toLowerCase() : '#3b82f6',
-                collapsed: Boolean(v.collapsed),
-                items: Array.isArray(v.items)
-                  ? v.items
-                      .filter((it) => it && typeof it.id === 'string')
-                      .map((it) => ({
-                        id: it.id,
-                        title: String(it.title || 'Untitled chat').trim().slice(0, 90),
-                        path: typeof it.path === 'string' && it.path.startsWith('/') ? it.path : `/app/${it.id}`
-                      }))
-                  : []
+                items: cleanItems
               };
               importedFolders++;
             }
@@ -1599,84 +1658,57 @@ document.addEventListener('DOMContentLoaded', () => {
     modelsScanBtn.addEventListener('click', () => scanModelsFromActiveTab(false));
   }
 
+  let copyUrlResetTimer = null;
   if (modelsCopyUrlBtn) {
+    const defaultCopyLabel = modelsCopyUrlBtn.textContent || 'Copy';
     modelsCopyUrlBtn.addEventListener('click', () => {
       const urlText = modelsUrlPreview ? modelsUrlPreview.textContent : '';
       if (!urlText) return;
       navigator.clipboard?.writeText(urlText).then(() => {
-        const prev = modelsCopyUrlBtn.textContent;
+        if (copyUrlResetTimer) clearTimeout(copyUrlResetTimer);
         modelsCopyUrlBtn.textContent = 'Copied!';
-        setTimeout(() => {
-          modelsCopyUrlBtn.textContent = prev;
+        copyUrlResetTimer = setTimeout(() => {
+          copyUrlResetTimer = null;
+          modelsCopyUrlBtn.textContent = defaultCopyLabel;
         }, 1300);
       }).catch(() => {});
     });
   }
 
+  let applyNowResetTimer = null;
   if (modelsApplyNowBtn) {
     modelsApplyNowBtn.addEventListener('click', () => {
       const cfg = currentSettings.modelSwitcher || {};
       if (!cfg.defaultModel && !cfg.defaultThinkingLevel) return;
-      chrome.tabs.query({ url: 'https://gemini.google.com/*', active: true, currentWindow: true }, (tabs) => {
-        if (chrome.runtime.lastError || !tabs || tabs.length === 0) {
+      if (applyNowResetTimer) clearTimeout(applyNowResetTimer);
+      modelsApplyNowBtn.textContent = 'Applying…';
+      const payload = {
+        action: 'APPLY_MODEL_NOW',
+        modelQuery: cfg.defaultModel || '',
+        levelQuery: cfg.defaultThinkingLevel || ''
+      };
+      sendToActiveGeminiTab(payload, ['utils.js', 'settings.js', 'model-switcher.js'], (res) => {
+        if (res.noTab || res.isUsageTab) {
           modelsApplyNowBtn.textContent = 'No active Gemini tab';
-          setTimeout(() => {
-            modelsApplyNowBtn.textContent = 'Apply to current tab';
-          }, 1600);
-          return;
+        } else if (!res.ok || !res.resp?.ok) {
+          modelsApplyNowBtn.textContent = res.resp?.error || 'Reload Gemini tab';
+        } else {
+          if (res.resp.catalog) {
+            discoveredCatalog = res.resp.catalog;
+            renderModelsUI();
+          }
+          modelsApplyNowBtn.textContent = 'Applied!';
         }
-        const tab = tabs[0];
-        modelsApplyNowBtn.textContent = 'Applying…';
-        const payload = {
-          action: 'APPLY_MODEL_NOW',
-          modelQuery: cfg.defaultModel || '',
-          levelQuery: cfg.defaultThinkingLevel || ''
-        };
-
-        const handleApplyResp = (resp) => {
-          if (chrome.runtime.lastError || !resp || !resp.ok) {
-            modelsApplyNowBtn.textContent = resp?.error || 'Reload Gemini tab';
-          } else {
-            if (resp.catalog) {
-              discoveredCatalog = resp.catalog;
-              renderModelsUI();
-            }
-            modelsApplyNowBtn.textContent = 'Applied!';
-          }
-          setTimeout(() => {
-            modelsApplyNowBtn.textContent = 'Apply to current tab';
-          }, 1600);
-        };
-
-        chrome.tabs.sendMessage(tab.id, payload, (resp) => {
-          if (chrome.runtime.lastError || !resp) {
-            if (chrome.scripting) {
-              chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['styles.css'] }, () => {
-                void chrome.runtime.lastError;
-                chrome.scripting.executeScript(
-                  { target: { tabId: tab.id }, files: ['utils.js', 'settings.js', 'model-switcher.js'] },
-                  () => {
-                    if (chrome.runtime.lastError) {
-                      handleApplyResp(null);
-                      return;
-                    }
-                    setTimeout(() => {
-                      chrome.tabs.sendMessage(tab.id, payload, handleApplyResp);
-                    }, 80);
-                  }
-                );
-              });
-            } else {
-              handleApplyResp(null);
-            }
-            return;
-          }
-          handleApplyResp(resp);
-        });
+        applyNowResetTimer = setTimeout(() => {
+          applyNowResetTimer = null;
+          modelsApplyNowBtn.textContent = 'Apply to current tab';
+        }, 1600);
       });
     });
   }
 
+  let resetBtnTimer = null;
+  const defaultResetBtnLabel = resetAllBtn.textContent || 'Reset all customizations';
   resetAllBtn.addEventListener('click', () => {
     const activeTab = currentSettings.ui.activePopupTab;
     isCustomModelMode = false;
@@ -1685,10 +1717,11 @@ document.addEventListener('DOMContentLoaded', () => {
     renderCustomizerUI();
     saveSettings(true);
 
-    const originalLabel = resetAllBtn.textContent;
+    if (resetBtnTimer) clearTimeout(resetBtnTimer);
     resetAllBtn.textContent = 'Reset complete!';
-    setTimeout(() => {
-      resetAllBtn.textContent = originalLabel;
+    resetBtnTimer = setTimeout(() => {
+      resetBtnTimer = null;
+      resetAllBtn.textContent = defaultResetBtnLabel;
     }, 1500);
   });
 
@@ -1709,68 +1742,70 @@ document.addEventListener('DOMContentLoaded', () => {
   let cachedUsageMetrics = null;
   let cachedActiveAccount = '0';
 
+  function renderQuotaBar({
+    metrics,
+    pctTagEl,
+    fillEl,
+    markerId,
+    elapsedFn,
+    resetEl,
+    countdownEl = null
+  }) {
+    const hasPct = metrics && typeof metrics.percentage === 'number' && !isNaN(metrics.percentage);
+    const pct = hasPct ? Math.round(metrics.percentage) : 0;
+    const statusClass = getQuotaStatusClass(pct);
+    pctTagEl.textContent = hasPct ? `${pct}%` : '--%';
+    pctTagEl.className = `pct-tag ${statusClass}`;
+    fillEl.style.width = `${pct}%`;
+    fillEl.className = `progress-fill ${statusClass}`;
+    if (countdownEl) {
+      countdownEl.textContent = metrics ? formatCountdown(metrics) : '--';
+    }
+    resetEl.textContent = metrics ? formatToEnglishDateString(metrics.resetTime) || '--' : '--';
+
+    const marker = document.getElementById(markerId);
+    if (marker) {
+      const elapsed = metrics ? elapsedFn(metrics) : null;
+      if (elapsed !== null) {
+        marker.style.left = `${elapsed}%`;
+        marker.style.display = 'block';
+        const pacingText = hasPct
+          ? pct > elapsed
+            ? ' • High burn rate'
+            : ' • Pacing on track'
+          : '';
+        marker.title = `Time elapsed: ${elapsed}%${pacingText}`;
+      } else {
+        marker.style.display = 'none';
+      }
+    }
+  }
+
   function renderMetrics(usageMetrics, activeAccountIndex) {
     activeAccountForUrl = activeAccountIndex || '0';
-    accountIndicatorElement.textContent = `u/${activeAccountIndex}`;
+    accountIndicatorElement.textContent = `u/${activeAccountForUrl}`;
     if (modelsUrlPreview) {
       modelsUrlPreview.textContent = buildExampleModelUrl();
     }
 
-    if (!usageMetrics) return;
+    renderQuotaBar({
+      metrics: usageMetrics?.current || null,
+      pctTagEl: currentPercentageTagElement,
+      fillEl: currentProgressFillElement,
+      markerId: 'popup-cur-marker',
+      elapsedFn: calculateElapsedPercentage5h,
+      resetEl: currentResetClockElement,
+      countdownEl: currentCountdownElement
+    });
 
-    const currentMetrics = usageMetrics.current;
-    const weeklyMetrics = usageMetrics.weekly;
-
-    if (currentMetrics) {
-      const percentage = currentMetrics.percentage;
-      const statusClass = getQuotaStatusClass(percentage);
-      currentPercentageTagElement.textContent = `${percentage}%`;
-      currentPercentageTagElement.className = `pct-tag ${statusClass}`;
-      currentProgressFillElement.style.width = `${percentage}%`;
-      currentProgressFillElement.className = `progress-fill ${statusClass}`;
-      currentCountdownElement.textContent = formatCountdown(currentMetrics);
-      currentResetClockElement.textContent = formatToEnglishDateString(currentMetrics.resetTime) || '--';
-
-      const curMarker = document.getElementById('popup-cur-marker');
-      if (curMarker) {
-        const elapsed5h = calculateElapsedPercentage5h(currentMetrics);
-        if (elapsed5h !== null) {
-          curMarker.style.left = `${elapsed5h}%`;
-          curMarker.style.display = 'block';
-          const pacingText = (typeof percentage === 'number')
-            ? (percentage > elapsed5h ? ' • High burn rate' : ' • Pacing on track')
-            : '';
-          curMarker.title = `Time elapsed: ${elapsed5h}%${pacingText}`;
-        } else {
-          curMarker.style.display = 'none';
-        }
-      }
-    }
-
-    if (weeklyMetrics) {
-      const percentage = weeklyMetrics.percentage;
-      const statusClass = getQuotaStatusClass(percentage);
-      weeklyPercentageTagElement.textContent = `${percentage}%`;
-      weeklyPercentageTagElement.className = `pct-tag ${statusClass}`;
-      weeklyProgressFillElement.style.width = `${percentage}%`;
-      weeklyProgressFillElement.className = `progress-fill ${statusClass}`;
-      weeklyResetElement.textContent = formatToEnglishDateString(weeklyMetrics.resetTime) || '--';
-
-      const weekMarker = document.getElementById('popup-week-marker');
-      if (weekMarker) {
-        const elapsedWeek = calculateElapsedPercentageWeekly(weeklyMetrics);
-        if (elapsedWeek !== null) {
-          weekMarker.style.left = `${elapsedWeek}%`;
-          weekMarker.style.display = 'block';
-          const pacingText = (typeof percentage === 'number')
-            ? (percentage > elapsedWeek ? ' • High burn rate' : ' • Pacing on track')
-            : '';
-          weekMarker.title = `Time elapsed: ${elapsedWeek}%${pacingText}`;
-        } else {
-          weekMarker.style.display = 'none';
-        }
-      }
-    }
+    renderQuotaBar({
+      metrics: usageMetrics?.weekly || null,
+      pctTagEl: weeklyPercentageTagElement,
+      fillEl: weeklyProgressFillElement,
+      markerId: 'popup-week-marker',
+      elapsedFn: calculateElapsedPercentageWeekly,
+      resetEl: weeklyResetElement
+    });
   }
 
   let isPopupRefreshing = false;
@@ -1787,75 +1822,87 @@ document.addEventListener('DOMContentLoaded', () => {
       lastPopupResetRefreshTime = now;
       isPopupRefreshing = true;
       refreshButtonElement.classList.add('spinning');
-      chrome.runtime.sendMessage({ action: 'FORCE_REFRESH' }, () => {
-        setTimeout(() => {
-          isPopupRefreshing = false;
-          refreshButtonElement.classList.remove('spinning');
-          loadLatestUsageData();
-        }, 2500);
-      });
+      chrome.runtime.sendMessage(
+        { action: 'FORCE_REFRESH', accountIndex: activeAccountForUrl },
+        () => {
+          void chrome.runtime.lastError;
+          setTimeout(() => {
+            isPopupRefreshing = false;
+            refreshButtonElement.classList.remove('spinning');
+            loadLatestUsageData();
+          }, 2500);
+        }
+      );
     }
   }
 
   function loadLatestUsageData() {
-    chrome.storage.local.get(['last_active_account', 'last_updated', 'usage_0'], (baseItems) => {
+    chrome.storage.local.get(['last_active_account'], (baseItems) => {
       if (chrome.runtime.lastError || !baseItems) return;
       const activeAccount = baseItems.last_active_account || '0';
       const accountKey = `usage_${activeAccount}`;
 
-      const applyLoaded = (storedMetrics) => {
-        let metrics = storedMetrics;
-        const timestamp = metrics?.timestamp || baseItems.last_updated || 0;
-        if (Date.now() - timestamp > 5 * 3600 * 1000 && metrics) {
-          metrics = {
-            ...metrics,
-            current: {
-              percentage: 0,
-              resetTime: '',
-              resetsAtEpochMs: null
-            }
-          };
+      // Strict per-account lookup: never show /u/0 usage metrics under /u/1
+      chrome.storage.local.get([accountKey], (accItems) => {
+        if (chrome.runtime.lastError) return;
+        let metrics = accItems?.[accountKey] || null;
+        if (metrics) {
+          const timestamp = metrics.timestamp || 0;
+          if (Date.now() - timestamp > 5 * 3600 * 1000) {
+            metrics = {
+              ...metrics,
+              current: {
+                percentage: 0,
+                resetTime: '',
+                resetsAtEpochMs: null
+              }
+            };
+          }
         }
-
         cachedUsageMetrics = metrics;
         cachedActiveAccount = activeAccount;
         renderMetrics(metrics, activeAccount);
         checkPopupResetRefresh(metrics?.current);
-      };
-
-      if (activeAccount === '0') {
-        applyLoaded(baseItems.usage_0);
-      } else {
-        chrome.storage.local.get([accountKey], (accItems) => {
-          if (chrome.runtime.lastError) return;
-          applyLoaded(accItems?.[accountKey] || baseItems.usage_0);
-        });
-      }
+      });
     });
   }
 
   intervalSelectElement.addEventListener('change', (e) => {
-    chrome.runtime.sendMessage({
-      action: 'SET_REFRESH_INTERVAL',
-      minutes: parseInt(e.target.value, 10)
-    });
+    chrome.runtime.sendMessage(
+      {
+        action: 'SET_REFRESH_INTERVAL',
+        minutes: parseInt(e.target.value, 10)
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
   });
 
   promptSelectElement.addEventListener('change', (e) => {
-    chrome.runtime.sendMessage({
-      action: 'SET_PROMPT_THRESHOLD',
-      threshold: parseInt(e.target.value, 10)
-    });
+    chrome.runtime.sendMessage(
+      {
+        action: 'SET_PROMPT_THRESHOLD',
+        threshold: parseInt(e.target.value, 10)
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
   });
 
   refreshButtonElement.addEventListener('click', () => {
     refreshButtonElement.classList.add('spinning');
-    chrome.runtime.sendMessage({ action: 'FORCE_REFRESH', accountIndex: activeAccountForUrl }, () => {
-      setTimeout(() => {
-        refreshButtonElement.classList.remove('spinning');
-        loadLatestUsageData();
-      }, 2500);
-    });
+    chrome.runtime.sendMessage(
+      { action: 'FORCE_REFRESH', accountIndex: activeAccountForUrl },
+      () => {
+        void chrome.runtime.lastError;
+        setTimeout(() => {
+          refreshButtonElement.classList.remove('spinning');
+          loadLatestUsageData();
+        }, 2500);
+      }
+    );
   });
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -1876,6 +1923,7 @@ document.addEventListener('DOMContentLoaded', () => {
   chrome.storage.local.get(
     [settingsLib.STORAGE_KEY, 'discoveredGeminiModels', 'refreshInterval', 'promptRefreshThreshold'],
     (res) => {
+      if (chrome.runtime.lastError || !res) return;
       discoveredCatalog = res.discoveredGeminiModels || null;
       currentSettings = settingsLib.mergeSettings(res[settingsLib.STORAGE_KEY]);
       switchTab(currentSettings.ui.activePopupTab, false);

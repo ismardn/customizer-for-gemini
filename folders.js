@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 6;
+  const FOLDERS_VERSION = 7;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -13,28 +13,37 @@
 
   const settingsLib = window.GeminiCustomizerSettings;
   const utils = window.GeminiCustomizerUtils;
+  const common = window.GeminiFoldersCommon;
+  if (!common) return;
+
+  const {
+    META_PREFIX,
+    ITEM_PREFIX,
+    LOCAL_COLLAPSED_PREFIX,
+    MAX_SYNC_ITEM_BYTES,
+    FOLDER_COLORS,
+    getFolderStorage,
+    storageGet: commonStorageGet,
+    storageSet: commonStorageSet,
+    storageRemove: commonStorageRemove,
+    estimateSyncItemBytes,
+    sanitizeTitle: commonSanitizeTitle,
+    isValidHexColor,
+    sanitizeAccountIndex,
+    sanitizeConvId,
+    normalizeGeminiPath,
+    buildGeminiBookmarkUrl,
+    generateFolderId
+  } = common;
+
   const STORAGE_KEY = settingsLib ? settingsLib.STORAGE_KEY : 'customizerSettings';
   const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
   const onSpaNavigate = utils ? utils.onSpaNavigate : () => () => {};
   const showToast = utils ? utils.showToast : () => {};
   const log = utils ? utils.log : () => {};
 
-  const META_PREFIX = 'gem_f_meta_u';
-  const ITEM_PREFIX = 'gem_f_item_';
   const DRAG_MIME = 'application/x-gem-conv';
   const FOLDER_DRAG_MIME = 'application/x-gem-folder';
-  const MAX_FOLDER_ITEM_BYTES = 7400;
-
-  const FOLDER_COLORS = [
-    '#3b82f6',
-    '#10b981',
-    '#8b5cf6',
-    '#f59e0b',
-    '#ef4444',
-    '#ec4899',
-    '#06b6d4',
-    '#94a3b8'
-  ];
 
   const T = {
     folders: 'Folders',
@@ -56,7 +65,6 @@
     addToFolder: 'Add to folder',
     removeFromFolder: 'Remove from folder',
     emptyFolder: 'Drag a chat here',
-    noActiveChat: 'Open a Gemini conversation first to file it.',
     addedTo: (name) => `Added to “${name}”`,
     removedFrom: (name) => `Removed from “${name}”`,
     alreadyIn: (name) => `Already in “${name}”`,
@@ -68,11 +76,12 @@
 
   let foldersEnabled = true;
   let hideFiledInRecents = false;
-  let activeAccount = getActiveAccountIndex();
+  let activeAccount = sanitizeAccountIndex(getActiveAccountIndex());
 
   let folderOrder = [];
   let foldersById = new Map(); // folderId -> { id, acc, name, color, collapsed, items: [{ id, title, path }] }
   let filedConvIds = new Set();
+  let collapsedByFolderId = {}; // device-local UI state stored in chrome.storage.local
 
   let sectionEl = null;
   let convHeadingEl = null;
@@ -88,69 +97,49 @@
   let observedRecentsRoot = null;
   let recentsSyncTimer = null;
   let mountRetryTimer = null;
+  let alignRafId = null;
+  let lastAlignKey = '';
   let unsubscribeSpaNav = null;
   let titleSyncTimer = null;
-  let pendingTitleUpdates = new Map(); // folderId -> true
-
-  // --- Storage Area (chrome.storage.sync with automatic fallback to local) ---
-  function getSyncStorage() {
-    return chrome.storage && chrome.storage.sync ? chrome.storage.sync : chrome.storage.local;
-  }
+  let pendingTitleUpdates = new Map();
+  let loadGeneration = 0;
+  let ignoreSyncEchoUntil = 0;
+  let tornDown = false;
+  const nativeRowDragHandlers = new WeakMap();
 
   function storageGet(keys) {
-    return new Promise((resolve) => {
-      getSyncStorage().get(keys, (res) => {
-        if (chrome.runtime.lastError || !res) {
-          resolve({});
-          return;
-        }
-        resolve(res);
-      });
-    });
+    return commonStorageGet(getFolderStorage(), keys);
   }
 
-  function storageSet(payload) {
-    return new Promise((resolve) => {
-      getSyncStorage().set(payload, () => {
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message || 'storage_error' });
-          return;
-        }
-        resolve({ ok: true });
-      });
-    });
+  async function storageSet(payload) {
+    ignoreSyncEchoUntil = Date.now() + 500;
+    const ok = await commonStorageSet(getFolderStorage(), payload);
+    return { ok };
   }
 
   function storageRemove(keys) {
-    return new Promise((resolve) => {
-      getSyncStorage().remove(keys, () => {
-        void chrome.runtime.lastError;
-        resolve();
-      });
-    });
+    ignoreSyncEchoUntil = Date.now() + 500;
+    return commonStorageRemove(getFolderStorage(), keys);
   }
 
   function getMetaKey(acc = activeAccount) {
-    return `${META_PREFIX}${acc}`;
+    return `${META_PREFIX}${sanitizeAccountIndex(acc)}`;
   }
 
   function getItemKey(folderId) {
     return `${ITEM_PREFIX}${folderId}`;
   }
 
-  function generateFolderId() {
-    return `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  function getLocalCollapsedKey(acc = activeAccount) {
+    return `${LOCAL_COLLAPSED_PREFIX}${sanitizeAccountIndex(acc)}`;
   }
 
   function sanitizeTitle(raw) {
-    return String(raw || '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 90);
+    return commonSanitizeTitle(raw, 90);
   }
 
   function sanitizeColor(hex) {
-    return typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : '#3b82f6';
+    return isValidHexColor(hex) ? hex.toLowerCase() : '#3b82f6';
   }
 
   function parseConversationFromPath(pathname) {
@@ -158,35 +147,20 @@
     const cleanPath = pathname.replace(/^\/u\/\d+/, '');
     const appMatch = cleanPath.match(/^\/app\/([a-zA-Z0-9_-]+)/);
     if (appMatch) {
-      return { id: appMatch[1], path: `/app/${appMatch[1]}` };
+      const safeId = sanitizeConvId(appMatch[1]);
+      if (safeId) return { id: safeId, path: `/app/${safeId}` };
     }
-    const gemMatch = cleanPath.match(/^\/gem\/([^/]+)\/([a-zA-Z0-9_-]+)/);
+    const gemMatch = cleanPath.match(/^\/gem\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)/);
     if (gemMatch) {
-      return { id: gemMatch[2], path: `/gem/${gemMatch[1]}/${gemMatch[2]}` };
+      const safeId = sanitizeConvId(gemMatch[2]);
+      if (safeId) return { id: safeId, path: `/gem/${gemMatch[1]}/${safeId}` };
     }
     return null;
   }
 
-  function getCurrentConversationInfo() {
-    const parsed = parseConversationFromPath(window.location.pathname);
-    if (!parsed) return null;
-
-    // Try reading live title from active sidebar row
-    let title = '';
-    const sidebarRow = findNativeConversationRow(parsed.id);
-    if (sidebarRow) {
-      title = extractTitleFromNativeRow(sidebarRow);
-    }
-    if (!title) {
-      const docTitle = (document.title || '').replace(/\s*[-–—|]\s*Google Gemini$/i, '').replace(/^Google Gemini$/i, '').trim();
-      title = docTitle || parsed.id;
-    }
-
-    return {
-      id: parsed.id,
-      path: parsed.path,
-      title: sanitizeTitle(title) || 'Untitled chat'
-    };
+  function persistLocalCollapsedState() {
+    const key = getLocalCollapsedKey(activeAccount);
+    return commonStorageSet(chrome.storage.local, { [key]: collapsedByFolderId });
   }
 
   function extractConvInfoFromNativeRow(row) {
@@ -267,8 +241,23 @@
 
   // --- Load & Persist Folders ---
   async function loadFoldersForAccount(acc = activeAccount) {
-    const metaKey = getMetaKey(acc);
-    const metaRes = await storageGet([metaKey]);
+    const safeAcc = sanitizeAccountIndex(acc);
+    const myGen = ++loadGeneration;
+    const metaKey = getMetaKey(safeAcc);
+    const collapsedKey = getLocalCollapsedKey(safeAcc);
+
+    const [metaRes, localCollapsedRes] = await Promise.all([
+      storageGet([metaKey]),
+      commonStorageGet(chrome.storage.local, [collapsedKey])
+    ]);
+    if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccount) return;
+
+    const localCollapsed =
+      localCollapsedRes[collapsedKey] && typeof localCollapsedRes[collapsedKey] === 'object'
+        ? localCollapsedRes[collapsedKey]
+        : {};
+    collapsedByFolderId = { ...localCollapsed };
+
     const meta = metaRes[metaKey];
     const order = Array.isArray(meta?.order) ? meta.order.filter((id) => typeof id === 'string') : [];
 
@@ -283,6 +272,8 @@
 
     const itemKeys = order.map(getItemKey);
     const itemsRes = await storageGet(itemKeys);
+    if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccount) return;
+
     const nextOrder = [];
     const nextMap = new Map();
 
@@ -290,21 +281,31 @@
       const raw = itemsRes[getItemKey(folderId)];
       if (!raw || typeof raw !== 'object' || !raw.name) continue;
       nextOrder.push(folderId);
+      const cleanItems = [];
+      if (Array.isArray(raw.items)) {
+        for (const it of raw.items) {
+          if (!it) continue;
+          const safeId = sanitizeConvId(it.id);
+          const safePath = normalizeGeminiPath(it.path, safeId);
+          if (!safeId || !safePath) continue;
+          cleanItems.push({
+            id: safeId,
+            title: sanitizeTitle(it.title) || 'Untitled chat',
+            path: safePath
+          });
+        }
+      }
+      const isCollapsed =
+        folderId in collapsedByFolderId
+          ? Boolean(collapsedByFolderId[folderId])
+          : Boolean(raw.collapsed);
       nextMap.set(folderId, {
         id: folderId,
-        acc: raw.acc || acc,
+        acc: sanitizeAccountIndex(raw.acc || safeAcc),
         name: sanitizeTitle(raw.name) || 'Folder',
         color: sanitizeColor(raw.color),
-        collapsed: Boolean(raw.collapsed),
-        items: Array.isArray(raw.items)
-          ? raw.items
-              .filter((it) => it && typeof it.id === 'string')
-              .map((it) => ({
-                id: it.id,
-                title: sanitizeTitle(it.title) || 'Untitled chat',
-                path: typeof it.path === 'string' && it.path.startsWith('/') ? it.path : `/app/${it.id}`
-              }))
-          : []
+        collapsed: isCollapsed,
+        items: cleanItems
       });
     }
 
@@ -315,13 +316,25 @@
     syncRecentsList();
   }
 
+  function buildSyncFolderPayload(folder) {
+    // Device-local `collapsed` state is intentionally omitted from sync storage
+    return {
+      id: folder.id,
+      acc: sanitizeAccountIndex(folder.acc || activeAccount),
+      name: folder.name,
+      color: folder.color,
+      items: folder.items
+    };
+  }
+
   async function persistFolder(folder) {
-    const serialized = JSON.stringify(folder);
-    if (serialized.length > MAX_FOLDER_ITEM_BYTES) {
+    const key = getItemKey(folder.id);
+    const syncObj = buildSyncFolderPayload(folder);
+    if (estimateSyncItemBytes(key, syncObj) > MAX_SYNC_ITEM_BYTES) {
       showToast(T.folderFull, { variant: 'error', duration: 3200 });
       return false;
     }
-    const res = await storageSet({ [getItemKey(folder.id)]: folder });
+    const res = await storageSet({ [key]: syncObj });
     if (!res.ok) {
       showToast(T.syncQuotaError, { variant: 'error', duration: 3500 });
       return false;
@@ -359,7 +372,13 @@
 
     folderOrder.push(folder.id);
     foldersById.set(folder.id, folder);
-    await persistMeta();
+    const okMeta = await persistMeta();
+    if (!okMeta) {
+      folderOrder.pop();
+      foldersById.delete(folder.id);
+      await storageRemove([getItemKey(folder.id)]);
+      return null;
+    }
     rebuildFiledIndex();
     renderFoldersSection();
     showToast(T.folderCreated(folder.name), { variant: 'success', duration: 1800 });
@@ -371,13 +390,18 @@
     if (!folder) return false;
     const cleanName = sanitizeTitle(name).slice(0, 60);
     if (!cleanName) return false;
+    const prevName = folder.name;
+    const prevColor = folder.color;
     folder.name = cleanName;
     folder.color = sanitizeColor(color);
     const ok = await persistFolder(folder);
-    if (ok) {
-      renderFoldersSection();
+    if (!ok) {
+      folder.name = prevName;
+      folder.color = prevColor;
+      return false;
     }
-    return ok;
+    renderFoldersSection();
+    return true;
   }
 
   async function deleteFolder(folderId) {
@@ -385,6 +409,8 @@
     if (!folder) return;
     folderOrder = folderOrder.filter((id) => id !== folderId);
     foldersById.delete(folderId);
+    delete collapsedByFolderId[folderId];
+    persistLocalCollapsedState();
     await storageRemove([getItemKey(folderId)]);
     await persistMeta();
     rebuildFiledIndex();
@@ -397,8 +423,10 @@
     const folder = foldersById.get(folderId);
     if (!folder) return;
     folder.collapsed = !folder.collapsed;
+    collapsedByFolderId[folderId] = folder.collapsed;
     renderFoldersSection();
-    await persistFolder(folder);
+    // Device-local only: zero chrome.storage.sync writes and zero bookmark reconciliations!
+    await persistLocalCollapsedState();
   }
 
   async function reorderFolder(sourceId, targetId, position = 'before') {
@@ -442,11 +470,15 @@
       return true;
     }
 
+    const safeConvId = sanitizeConvId(conv.id);
+    const safePath = normalizeGeminiPath(conv.path, safeConvId);
+    if (!safeConvId || !safePath) return false;
+
     const nextItems = [
       {
-        id: conv.id,
+        id: safeConvId,
         title: sanitizeTitle(conv.title) || 'Untitled chat',
-        path: typeof conv.path === 'string' && conv.path.startsWith('/') ? conv.path : `/app/${conv.id}`
+        path: safePath
       },
       ...folder.items
     ];
@@ -456,10 +488,15 @@
     if (!ok) return false;
 
     folder.collapsed = false;
+    collapsedByFolderId[folderId] = false;
+    persistLocalCollapsedState();
     folder.items = nextItems;
 
     if (moveFromFolderId && moveFromFolderId !== folderId) {
-      await removeConversationFromFolder(moveFromFolderId, conv.id, { silent: true });
+      await removeConversationFromFolder(moveFromFolderId, safeConvId, {
+        silent: true,
+        skipRender: true
+      });
     }
 
     rebuildFiledIndex();
@@ -472,7 +509,7 @@
   }
 
   async function removeConversationFromFolder(folderId, convId, options = {}) {
-    const { silent = false } = options;
+    const { silent = false, skipRender = false } = options;
     const folder = foldersById.get(folderId);
     if (!folder) return;
     const before = folder.items.length;
@@ -480,23 +517,33 @@
     if (folder.items.length === before) return;
 
     await persistFolder(folder);
-    rebuildFiledIndex();
-    renderFoldersSection();
-    syncRecentsList();
+    if (!skipRender) {
+      rebuildFiledIndex();
+      renderFoldersSection();
+      syncRecentsList();
+    }
     if (!silent) {
       showToast(T.removedFrom(folder.name), { variant: 'info', duration: 1600 });
     }
   }
 
-  function flushPendingTitleUpdates() {
+  async function flushPendingTitleUpdates() {
     titleSyncTimer = null;
+    if (pendingTitleUpdates.size === 0) return;
+    const batch = {};
     for (const folderId of pendingTitleUpdates.keys()) {
       const folder = foldersById.get(folderId);
-      if (folder) {
-        persistFolder(folder);
+      if (!folder) continue;
+      const key = getItemKey(folder.id);
+      const syncObj = buildSyncFolderPayload(folder);
+      if (estimateSyncItemBytes(key, syncObj) <= MAX_SYNC_ITEM_BYTES) {
+        batch[key] = syncObj;
       }
     }
     pendingTitleUpdates.clear();
+    if (Object.keys(batch).length > 0) {
+      await storageSet(batch);
+    }
   }
 
   function queueTitleUpdate(folderId) {
@@ -527,8 +574,6 @@
     folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>',
     folderPlus: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line>',
     plus: '<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>',
-    edit: '<path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>',
-    trash: '<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path>',
     close: '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>',
     chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>',
     check: '<polyline points="20 6 9 17 4 12"></polyline>'
@@ -543,38 +588,49 @@
     return null;
   }
 
-  function syncFoldersHorizontalAlignment(convList) {
-    if (!sectionEl || !convList) return;
-    try {
-      const parentRect = sectionEl.parentElement?.getBoundingClientRect();
-      const sampleRow =
-        convList.querySelector('gem-nav-list-item a[href]') ||
-        convList.querySelector('gem-nav-list-item') ||
-        convList.querySelector('[data-test-id="conversation"]');
+  function scheduleFoldersHorizontalAlignment(convList) {
+    if (!sectionEl || !convList || alignRafId !== null) return;
+    alignRafId = requestAnimationFrame(() => {
+      alignRafId = null;
+      if (tornDown || !sectionEl || !sectionEl.isConnected || !convList.isConnected) return;
+      try {
+        const parentRect = sectionEl.parentElement?.getBoundingClientRect();
+        const sampleRow =
+          convList.querySelector('gem-nav-list-item a[href]') ||
+          convList.querySelector('gem-nav-list-item') ||
+          convList.querySelector('[data-test-id="conversation"]');
 
-      if (parentRect && parentRect.width > 0 && sampleRow) {
-        const rowRect = sampleRow.getBoundingClientRect();
-        if (rowRect.width > 80) {
-          const insetLeft = Math.max(0, Math.round(rowRect.left - parentRect.left));
-          const insetRight = Math.max(0, Math.round(parentRect.right - rowRect.right));
-          sectionEl.style.setProperty('--gem-folders-inset-left', `${insetLeft}px`);
-          sectionEl.style.setProperty('--gem-folders-inset-right', `${insetRight}px`);
-          if (convHeadingEl) {
-            convHeadingEl.style.setProperty('--gem-folders-inset-left', `${insetLeft}px`);
-            convHeadingEl.style.setProperty('--gem-folders-inset-right', `${insetRight}px`);
+        let insetLeftVal = '12px';
+        let insetRightVal = '12px';
+
+        if (parentRect && parentRect.width > 0 && sampleRow) {
+          const rowRect = sampleRow.getBoundingClientRect();
+          if (rowRect.width > 80) {
+            insetLeftVal = `${Math.max(0, Math.round(rowRect.left - parentRect.left))}px`;
+            insetRightVal = `${Math.max(0, Math.round(parentRect.right - rowRect.right))}px`;
+          } else {
+            const cs = window.getComputedStyle(convList);
+            insetLeftVal = cs.paddingLeft || '12px';
+            insetRightVal = cs.paddingRight || '12px';
           }
-          return;
+        } else {
+          const cs = window.getComputedStyle(convList);
+          insetLeftVal = cs.paddingLeft || '12px';
+          insetRightVal = cs.paddingRight || '12px';
         }
-      }
 
-      const cs = window.getComputedStyle(convList);
-      sectionEl.style.setProperty('--gem-folders-inset-left', cs.paddingLeft || '12px');
-      sectionEl.style.setProperty('--gem-folders-inset-right', cs.paddingRight || '12px');
-      if (convHeadingEl) {
-        convHeadingEl.style.setProperty('--gem-folders-inset-left', cs.paddingLeft || '12px');
-        convHeadingEl.style.setProperty('--gem-folders-inset-right', cs.paddingRight || '12px');
-      }
-    } catch (_) {}
+        const key = `${insetLeftVal}|${insetRightVal}`;
+        if (key === lastAlignKey) return;
+        lastAlignKey = key;
+
+        sectionEl.style.setProperty('--gem-folders-inset-left', insetLeftVal);
+        sectionEl.style.setProperty('--gem-folders-inset-right', insetRightVal);
+        if (convHeadingEl) {
+          convHeadingEl.style.setProperty('--gem-folders-inset-left', insetLeftVal);
+          convHeadingEl.style.setProperty('--gem-folders-inset-right', insetRightVal);
+        }
+      } catch (_) {}
+    });
   }
 
   function hideDuplicateNativeConversationsHeading(convList) {
@@ -626,9 +682,18 @@
         target.parent.insertBefore(sectionEl, convHeadingEl);
       }
       hideDuplicateNativeConversationsHeading(target.convList);
-      syncFoldersHorizontalAlignment(target.convList);
+      scheduleFoldersHorizontalAlignment(target.convList);
     }
     return true;
+  }
+
+  function updateActiveFolderItemHighlight() {
+    if (!sectionEl || !sectionEl.isConnected) return;
+    const currentConv = parseConversationFromPath(window.location.pathname);
+    const activeConvId = currentConv ? currentConv.id : null;
+    sectionEl.querySelectorAll('.gem-folder-item').forEach((itemRow) => {
+      itemRow.classList.toggle('is-active', Boolean(activeConvId && itemRow.dataset.convId === activeConvId));
+    });
   }
 
   function navigateToConversation(item, event) {
@@ -651,6 +716,7 @@
   function renderFoldersSection() {
     if (!foldersEnabled) {
       if (sectionEl && sectionEl.isConnected) sectionEl.remove();
+      if (convHeadingEl && convHeadingEl.isConnected) convHeadingEl.remove();
       return;
     }
     if (!ensureSectionMounted() || !sectionEl) return;
@@ -744,7 +810,7 @@
         }
       });
 
-      // Drag & Drop handlers on folder header (supports both folder reordering & chat filing)
+      // Drag & Drop handlers: drag source on header row; drop target on entire folderBlock (including "Drag a chat here" placeholder!)
       row.setAttribute('draggable', 'true');
 
       row.addEventListener('dragstart', (e) => {
@@ -765,7 +831,7 @@
         }
       });
 
-      row.addEventListener('dragover', (e) => {
+      folderBlock.addEventListener('dragover', (e) => {
         const isFolderDrag =
           Boolean(draggingFolderId) || Boolean(e.dataTransfer?.types?.includes(FOLDER_DRAG_MIME));
         if (isFolderDrag) {
@@ -774,25 +840,36 @@
           e.dataTransfer.dropEffect = 'move';
           const rect = row.getBoundingClientRect();
           const dropAfter = e.clientY >= rect.top + rect.height / 2;
-          row.classList.toggle('is-drop-after', dropAfter);
-          row.classList.toggle('is-drop-before', !dropAfter);
-          row.classList.remove('is-drop-target');
+          if (dropAfter && !row.classList.contains('is-drop-after')) {
+            row.classList.add('is-drop-after');
+            row.classList.remove('is-drop-before');
+          } else if (!dropAfter && !row.classList.contains('is-drop-before')) {
+            row.classList.add('is-drop-before');
+            row.classList.remove('is-drop-after');
+          }
+          folderBlock.classList.remove('is-drop-target');
           return;
         }
 
         if (!e.dataTransfer?.types?.includes(DRAG_MIME)) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
-        row.classList.add('is-drop-target');
+        if (!folderBlock.classList.contains('is-drop-target')) {
+          folderBlock.classList.add('is-drop-target');
+        }
       });
 
-      row.addEventListener('dragleave', () => {
-        row.classList.remove('is-drop-target', 'is-drop-before', 'is-drop-after');
+      folderBlock.addEventListener('dragleave', (e) => {
+        // Ignore child-to-child transitions inside the same folderBlock to prevent flicker
+        if (e.relatedTarget && folderBlock.contains(e.relatedTarget)) return;
+        folderBlock.classList.remove('is-drop-target');
+        row.classList.remove('is-drop-before', 'is-drop-after');
       });
 
-      row.addEventListener('drop', (e) => {
+      folderBlock.addEventListener('drop', (e) => {
         const dropAfter = row.classList.contains('is-drop-after');
-        row.classList.remove('is-drop-target', 'is-drop-before', 'is-drop-after');
+        folderBlock.classList.remove('is-drop-target');
+        row.classList.remove('is-drop-before', 'is-drop-after');
 
         const folderSourceId =
           draggingFolderId || e.dataTransfer?.getData(FOLDER_DRAG_MIME) || '';
@@ -1340,23 +1417,55 @@
   }
 
   // --- Recents List Integration (Drag source, hover folder button, filed badge, live title sync) ---
+  function cleanupNativeRows() {
+    const convList = document.querySelector('conversations-list');
+    if (convList) {
+      convList.querySelectorAll('gem-nav-list-item, [data-test-id="conversation"]').forEach((row) => {
+        row.removeAttribute('data-gem-filed');
+        const btn = row.querySelector('.gem-recents-folder-btn');
+        if (btn) btn.remove();
+        const handler = nativeRowDragHandlers.get(row);
+        if (handler) {
+          row.removeEventListener('dragstart', handler);
+          nativeRowDragHandlers.delete(row);
+        }
+        if (row.dataset.gemDragBound) {
+          row.removeAttribute('draggable');
+          delete row.dataset.gemDragBound;
+        }
+      });
+    }
+    document.querySelectorAll('[data-gem-native-conv-heading]').forEach((el) => {
+      el.removeAttribute('data-gem-native-conv-heading');
+    });
+  }
+
   function syncRecentsList() {
     const convList = document.querySelector('conversations-list');
     if (!convList) return;
+
+    if (!foldersEnabled) {
+      cleanupNativeRows();
+      return;
+    }
 
     const rows = convList.querySelectorAll('gem-nav-list-item, [data-test-id="conversation"]');
     let anyTitleChanged = false;
 
     for (const row of rows) {
+      // Avoid double-matching nested [data-test-id="conversation"] inside gem-nav-list-item
+      if (row.parentElement?.closest('gem-nav-list-item, [data-test-id="conversation"]')) {
+        continue;
+      }
+
       const info = extractConvInfoFromNativeRow(row);
       if (!info) continue;
 
-      const isFiled = foldersEnabled && filedConvIds.has(info.id);
+      const isFiled = filedConvIds.has(info.id);
       if (isFiled) {
         if (row.getAttribute('data-gem-filed') !== 'true') {
           row.setAttribute('data-gem-filed', 'true');
         }
-        // Keep saved titles fresh if renamed in Gemini
         for (const folderId of folderOrder) {
           const folder = foldersById.get(folderId);
           if (!folder) continue;
@@ -1371,26 +1480,26 @@
         row.removeAttribute('data-gem-filed');
       }
 
-      if (!foldersEnabled) {
-        const oldBtn = row.querySelector('.gem-recents-folder-btn');
-        if (oldBtn) oldBtn.remove();
-        continue;
-      }
-
-      // Enable drag-and-drop onto folders once per row
+      // Enable drag-and-drop onto folders while preserving native URI drag to tab bar / bookmarks
       if (!row.dataset.gemDragBound) {
         row.dataset.gemDragBound = '1';
         row.setAttribute('draggable', 'true');
-        row.addEventListener('dragstart', (e) => {
+        const onDragStart = (e) => {
           if (!foldersEnabled || !e.dataTransfer) return;
           const liveInfo = extractConvInfoFromNativeRow(row);
           if (!liveInfo) return;
-          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.effectAllowed = 'copyMove';
           e.dataTransfer.setData(DRAG_MIME, JSON.stringify(liveInfo));
-        });
+          const fullUrl = buildGeminiBookmarkUrl(activeAccount, liveInfo.path, liveInfo.id);
+          if (fullUrl) {
+            e.dataTransfer.setData('text/uri-list', fullUrl);
+            e.dataTransfer.setData('text/plain', fullUrl);
+          }
+        };
+        nativeRowDragHandlers.set(row, onDragStart);
+        row.addEventListener('dragstart', onDragStart);
       }
 
-      // Attach compact hover folder-picker button once per row
       if (!row.querySelector('.gem-recents-folder-btn')) {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -1412,39 +1521,70 @@
     if (anyTitleChanged) {
       renderFoldersSection();
     }
-    syncFoldersHorizontalAlignment(convList);
+    scheduleFoldersHorizontalAlignment(convList);
   }
 
-  function scheduleRecentsSync() {
+  function isExtensionOnlyMutation(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    for (const m of mutations) {
+      if (m.type !== 'childList') return false;
+      const nodes = [...m.addedNodes, ...m.removedNodes];
+      for (const n of nodes) {
+        if (n.nodeType !== 1) continue;
+        const el = n;
+        if (
+          !el.classList?.contains('gem-recents-folder-btn') &&
+          !el.classList?.contains('mat-ripple-element')
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function scheduleRecentsSync(mutations) {
+    if (!foldersEnabled || tornDown) return;
+    if (mutations && isExtensionOnlyMutation(mutations)) return;
     if (recentsSyncTimer) return;
     recentsSyncTimer = setTimeout(() => {
       recentsSyncTimer = null;
+      if (!foldersEnabled || tornDown) return;
       ensureSectionMounted();
       syncRecentsList();
-    }, 140);
+    }, 150);
   }
 
-  function attachRecentsObserver(retries = 0) {
-    if (!foldersEnabled) {
+  function attachRecentsObserver(retries = 0, { forceRender = true } = {}) {
+    if (!foldersEnabled || tornDown) {
       stopRecentsObserver();
       return;
     }
 
     const convList = document.querySelector('conversations-list');
     if (!convList) {
+      if (mountRetryTimer) {
+        clearTimeout(mountRetryTimer);
+        mountRetryTimer = null;
+      }
       if (retries < 18) {
         mountRetryTimer = setTimeout(() => {
           mountRetryTimer = null;
-          attachRecentsObserver(retries + 1);
+          attachRecentsObserver(retries + 1, { forceRender });
         }, 350);
       }
       return;
     }
 
+    const alreadyAttached = observedRecentsRoot === convList && Boolean(recentsObserver);
     ensureSectionMounted();
-    renderFoldersSection();
+    if (forceRender || !sectionEl?.isConnected || !sectionEl.hasChildNodes()) {
+      renderFoldersSection();
+    } else {
+      updateActiveFolderItemHighlight();
+    }
 
-    if (observedRecentsRoot === convList && recentsObserver) {
+    if (alreadyAttached) {
       syncRecentsList();
       return;
     }
@@ -1472,6 +1612,19 @@
     if (mountRetryTimer) {
       clearTimeout(mountRetryTimer);
       mountRetryTimer = null;
+    }
+    if (alignRafId !== null) {
+      cancelAnimationFrame(alignRafId);
+      alignRafId = null;
+    }
+  }
+
+  function startSpaWatcherIfEnabled() {
+    if (foldersEnabled && !unsubscribeSpaNav) {
+      unsubscribeSpaNav = onSpaNavigate(handleSpaNavigation, 2000);
+    } else if (!foldersEnabled && unsubscribeSpaNav) {
+      unsubscribeSpaNav();
+      unsubscribeSpaNav = null;
     }
   }
 
@@ -1504,6 +1657,8 @@
       );
     }
 
+    startSpaWatcherIfEnabled();
+
     if (!foldersEnabled) {
       hideFolderPicker();
       hideFolderContextMenu();
@@ -1512,9 +1667,9 @@
       stopRecentsObserver();
       if (sectionEl && sectionEl.isConnected) sectionEl.remove();
       if (convHeadingEl && convHeadingEl.isConnected) convHeadingEl.remove();
-      syncRecentsList();
+      cleanupNativeRows();
     } else if (enabledChanged || !sectionEl?.isConnected) {
-      attachRecentsObserver(0);
+      attachRecentsObserver(0, { forceRender: true });
     }
   }
 
@@ -1529,6 +1684,18 @@
         hideFolderContextMenu();
       }
     }
+    // If sidebar started collapsed (>6.3s) and user opens it later, mount folders on demand
+    if (
+      foldersEnabled &&
+      (!sectionEl?.isConnected || !recentsObserver) &&
+      e.target?.closest?.(
+        'button[aria-label*="barre latérale" i], button[aria-label*="sidebar" i], button[aria-label*="sidenav" i], .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-menu-button"]'
+      )
+    ) {
+      setTimeout(() => {
+        if (foldersEnabled && !tornDown) attachRecentsObserver(0, { forceRender: false });
+      }, 220);
+    }
   }
 
   function onDismissOverlays() {
@@ -1538,6 +1705,14 @@
 
   function onDocumentKeyDown(e) {
     if (e.key === 'Escape') {
+      const handled =
+        (pickerEl && pickerEl.style.display === 'block') ||
+        (folderCtxMenuEl && folderCtxMenuEl.style.display === 'block') ||
+        Boolean(modalState) ||
+        Boolean(deleteModalFolderId);
+      if (!handled) return;
+      e.preventDefault();
+      e.stopPropagation();
       hideFolderPicker();
       hideFolderContextMenu();
       if (modalState) closeFolderModal();
@@ -1551,10 +1726,16 @@
       return;
     }
     if (areaName === 'sync' || areaName === 'local') {
-      const hasFolderChange = Object.keys(changes).some(
-        (k) => k.startsWith(META_PREFIX) || k.startsWith(ITEM_PREFIX)
+      if (Date.now() < ignoreSyncEchoUntil) return;
+      const currentMetaKey = getMetaKey(activeAccount);
+      const hasRelevantFolderChange = Object.keys(changes).some(
+        (k) =>
+          k === currentMetaKey ||
+          (k.startsWith(ITEM_PREFIX) &&
+            (foldersById.has(k.slice(ITEM_PREFIX.length)) ||
+              changes[k]?.newValue?.acc === activeAccount))
       );
-      if (hasFolderChange) {
+      if (hasRelevantFolderChange) {
         loadFoldersForAccount(activeAccount);
       }
     }
@@ -1568,13 +1749,16 @@
   }
 
   function handleSpaNavigation() {
-    const nextAcc = getActiveAccountIndex();
+    const nextAcc = sanitizeAccountIndex(getActiveAccountIndex());
     if (nextAcc !== activeAccount) {
       activeAccount = nextAcc;
       loadFoldersForAccount(activeAccount);
     } else if (foldersEnabled) {
-      renderFoldersSection();
-      attachRecentsObserver(0);
+      // Lightweight in-place active highlight update instead of double full DOM rebuild
+      updateActiveFolderItemHighlight();
+      if (!observedRecentsRoot || !observedRecentsRoot.isConnected || !sectionEl?.isConnected) {
+        attachRecentsObserver(0, { forceRender: !sectionEl?.isConnected });
+      }
     }
   }
 
@@ -1583,9 +1767,10 @@
     const target = findSidebarMountTarget();
     if (target) {
       if (!sectionEl || !sectionEl.isConnected) {
-        renderFoldersSection();
+        attachRecentsObserver(0, { forceRender: true });
       } else {
-        syncFoldersHorizontalAlignment(target.convList);
+        lastAlignKey = '';
+        scheduleFoldersHorizontalAlignment(target.convList);
       }
     }
   }
@@ -1610,12 +1795,19 @@
   async function onExternalConvDeleted(e) {
     const convId = e?.detail?.convId;
     if (!convId) return;
+    let changed = false;
     for (const folderId of [...folderOrder]) {
       const folder = foldersById.get(folderId);
       if (!folder) continue;
       if (folder.items.some((it) => it.id === convId)) {
-        await removeConversationFromFolder(folderId, convId, { silent: true });
+        await removeConversationFromFolder(folderId, convId, { silent: true, skipRender: true });
+        changed = true;
       }
+    }
+    if (changed) {
+      rebuildFiledIndex();
+      renderFoldersSection();
+      syncRecentsList();
     }
   }
 
@@ -1629,12 +1821,20 @@
   window.addEventListener('gem-conv-deleted', onExternalConvDeleted);
   chrome.storage.onChanged.addListener(onStorageChanged);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
-  unsubscribeSpaNav = onSpaNavigate(handleSpaNavigation, 2000);
 
   window.__gemFoldersTeardown = () => {
+    tornDown = true;
     stopRecentsObserver();
     if (titleSyncTimer) clearTimeout(titleSyncTimer);
-    if (unsubscribeSpaNav) unsubscribeSpaNav();
+    if (unsubscribeSpaNav) {
+      unsubscribeSpaNav();
+      unsubscribeSpaNav = null;
+    }
+    cleanupNativeRows();
+    if (document.documentElement) {
+      document.documentElement.removeAttribute('data-gem-folders-enabled');
+      document.documentElement.removeAttribute('data-gem-hide-filed-recents');
+    }
     document.removeEventListener('pointerdown', onDocumentPointerDown, true);
     document.removeEventListener('keydown', onDocumentKeyDown, true);
     window.removeEventListener('scroll', onDismissOverlays, true);
@@ -1660,18 +1860,17 @@
   };
 
   // --- Init ---
-  // Clean up any stale spacer attribute from older extension versions on hot reload
-  document.querySelectorAll('[data-gem-empty-spacer]').forEach((el) => {
-    el.removeAttribute('data-gem-empty-spacer');
-  });
-  log('folders.js v6 initialized on', window.location.href);
+  log('folders.js v7 initialized on', window.location.href);
   chrome.storage.local.get([STORAGE_KEY], (res) => {
-    if (!chrome.runtime.lastError) {
+    if (tornDown) return;
+    if (!chrome.runtime.lastError && res) {
       applySettings(res[STORAGE_KEY]);
+    } else {
+      startSpaWatcherIfEnabled();
     }
     loadFoldersForAccount(activeAccount).then(() => {
-      if (foldersEnabled) {
-        attachRecentsObserver(0);
+      if (!tornDown && foldersEnabled) {
+        attachRecentsObserver(0, { forceRender: true });
       }
     });
   });

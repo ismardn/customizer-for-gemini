@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Customizer for Gemini",
-  "version": "1.0.0",
+  "version": "1",
   "description": "Unofficial workspace customizer for Google Gemini: custom bubbles & colors, quick response context menu, default model switcher, and usage quota monitor.",
   "icons": {
     "16": "icons/icon16.png",
@@ -51,7 +51,7 @@
         "https://gemini.google.com/usage*",
         "https://gemini.google.com/*/usage*"
       ],
-      "js": ["forker.js", "model-switcher.js", "folders.js", "content.js"],
+      "js": ["forker.js", "model-switcher.js", "folders-common.js", "folders.js", "content.js"],
       "run_at": "document_end",
       "all_frames": false
     },

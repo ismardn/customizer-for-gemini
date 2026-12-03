@@ -1,4 +1,4 @@
-importScripts('utils.js', 'settings.js', 'bookmarks-sync.js');
+importScripts('utils.js', 'settings.js', 'folders-common.js', 'bookmarks-sync.js');
 
 const utils = globalThis.GeminiCustomizerUtils;
 const bookmarksSync = globalThis.GeminiBookmarksSync;
@@ -162,11 +162,23 @@ async function resolveTargetAccountIndex(preferredAccountIndex = null) {
   if (preferredAccountIndex !== null && preferredAccountIndex !== undefined && /^\d+$/.test(String(preferredAccountIndex))) {
     return String(preferredAccountIndex);
   }
+  const focusedTabs = await new Promise((resolve) => {
+    chrome.tabs.query(
+      { url: 'https://gemini.google.com/*', active: true, lastFocusedWindow: true },
+      (tabs) => {
+        if (chrome.runtime.lastError || !tabs) {
+          resolve([]);
+          return;
+        }
+        resolve(tabs);
+      }
+    );
+  });
+  const fromFocused = extractAccountIndexFromUrl(focusedTabs[0]?.url);
+  if (fromFocused) return fromFocused;
+
   const tabs = await queryGeminiTabs();
-  const activeTab =
-    tabs.find((t) => t.active && t.lastFocusedWindow) ||
-    tabs.find((t) => t.active) ||
-    tabs[0];
+  const activeTab = tabs.find((t) => t.active) || tabs[0];
   const fromTab = extractAccountIndexFromUrl(activeTab?.url);
   if (fromTab) return fromTab;
 
@@ -243,23 +255,30 @@ async function runBackgroundUsageExtraction({
   }
 }
 
-function updateActionBadge() {
-  chrome.action.setBadgeText({ text: '' });
-}
-
 async function injectCustomizerIntoOpenTabs() {
   if (!chrome.scripting) return;
   const tabs = await queryGeminiTabs();
   for (const tab of tabs) {
     if (!tab.id || USAGE_URL_RE.test(tab.url || '')) continue;
-    chrome.scripting
-      .insertCSS({
+    try {
+      // Only insert styles.css if not already loaded on this tab to avoid stacking duplicate stylesheets
+      const probe = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        files: ['styles.css']
-      })
-      .catch(() => {});
-    chrome.scripting
-      .executeScript({
+        func: () =>
+          Boolean(
+            getComputedStyle(document.documentElement)
+              .getPropertyValue('--gem-tracker-bg')
+              .trim()
+          )
+      });
+      const hasCss = Boolean(probe?.[0]?.result);
+      if (!hasCss) {
+        await chrome.scripting.insertCSS({
+          target: { tabId: tab.id },
+          files: ['styles.css']
+        });
+      }
+      await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         files: [
           'utils.js',
@@ -267,11 +286,12 @@ async function injectCustomizerIntoOpenTabs() {
           'customizer.js',
           'forker.js',
           'model-switcher.js',
+          'folders-common.js',
           'folders.js',
           'content.js'
         ]
-      })
-      .catch(() => {});
+      });
+    } catch (_) {}
   }
 }
 
@@ -330,7 +350,6 @@ chrome.tabs.onRemoved.addListener((closedTabId) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  updateActionBadge();
   injectCustomizerIntoOpenTabs();
 
   getLocalStorage([
@@ -372,7 +391,6 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  updateActionBadge();
   if (bookmarksSync) {
     bookmarksSync.attachBookmarkListeners();
     bookmarksSync.runSync('merge');
@@ -470,7 +488,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         last_updated: now
       });
 
-      updateActionBadge();
       scheduleResetAlarm(usageData.current);
 
       if (senderTabId !== null && session.extractionTabId === senderTabId) {

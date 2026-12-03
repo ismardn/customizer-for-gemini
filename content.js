@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 3;
+  const CONTENT_VERSION = 4;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -40,6 +40,9 @@
   let sidebarSpinTimer = null;
   let modalSpinTimer = null;
   let unsubscribeSpaNav = null;
+  let sidebarSyncRafId = null;
+  let bootRefreshTimerId = null;
+  let tornDown = false;
 
   let lastResetRefreshAttemptTime = 0;
   let resetRefreshRetryCount = 0;
@@ -253,9 +256,7 @@
   }
 
   function renderUsageInterface() {
-    if (!latestUsageData) return;
-
-    const currentMetrics = latestUsageData.current;
+    const currentMetrics = latestUsageData?.current || null;
     const hasCurrent =
       currentMetrics &&
       typeof currentMetrics.percentage === 'number' &&
@@ -714,9 +715,11 @@
 
   // --- Lightweight Sidebar & Navigation Observers ---
   function scheduleSyncAndMount() {
+    if (!isUsageTrackerEnabled || tornDown) return;
     if (mountDebounceTimer) return;
     mountDebounceTimer = setTimeout(() => {
       mountDebounceTimer = null;
+      if (!isUsageTrackerEnabled || tornDown) return;
       mountWidgetsToDOM();
       synchronizeSidebarWidgetVisibility();
       attachSidebarClassObserver();
@@ -724,7 +727,16 @@
     }, 90);
   }
 
+  function scheduleSidebarVisibilitySync() {
+    if (sidebarSyncRafId !== null) return;
+    sidebarSyncRafId = requestAnimationFrame(() => {
+      sidebarSyncRafId = null;
+      if (!tornDown) synchronizeSidebarWidgetVisibility();
+    });
+  }
+
   function attachSidebarClassObserver() {
+    if (!isUsageTrackerEnabled) return;
     const chatApp = document.querySelector('chat-app');
     if (!chatApp) return;
 
@@ -733,7 +745,7 @@
     }
 
     sidebarClassObserver = new MutationObserver(() => {
-      synchronizeSidebarWidgetVisibility();
+      scheduleSidebarVisibilitySync();
     });
 
     sidebarClassObserver.observe(chatApp, {
@@ -844,23 +856,18 @@
     activeAccountIndex = getActiveAccountIndex();
     const accountKey = `usage_${activeAccountIndex}`;
     const keys = [
-      'last_active_account',
-      'last_updated',
       'promptRefreshThreshold',
       'promptCounter',
-      'usage_0',
       accountKey
     ];
 
     chrome.storage.local.get(keys, (storageResult) => {
-      if (chrome.runtime.lastError || !storageResult) return;
-      const fallbackAccount = storageResult.last_active_account || '0';
-      const fallbackKey = `usage_${fallbackAccount}`;
+      if (tornDown || chrome.runtime.lastError || !storageResult) return;
 
-      let savedData =
-        storageResult[accountKey] || storageResult[fallbackKey] || storageResult.usage_0;
+      // Strict per-account lookup: never show /u/0 data under /u/1
+      let savedData = storageResult[accountKey] || null;
       if (savedData) {
-        const timestamp = savedData.timestamp || storageResult.last_updated || 0;
+        const timestamp = savedData.timestamp || 0;
         const ageMs = Date.now() - timestamp;
         if (ageMs > 5 * 3600 * 1000) {
           savedData = {
@@ -875,6 +882,9 @@
         latestUsageData = savedData;
         renderUsageInterface();
         checkIfResetRefreshNeeded();
+      } else {
+        latestUsageData = null;
+        renderUsageInterface();
       }
 
       const threshold =
@@ -883,6 +893,53 @@
           : 3;
       updateModalPromptProgress(storageResult.promptCounter || 0, threshold);
     });
+  }
+
+  function startUsageTrackerRuntime() {
+    if (!isUsageTrackerEnabled || tornDown) return;
+    loadPersistedUsageData();
+    mountWidgetsToDOM();
+    attachSidebarClassObserver();
+    attachPromptObserver();
+
+    if (!countdownIntervalId) {
+      countdownIntervalId = setInterval(() => {
+        if (!document.hidden && isUsageTrackerEnabled && latestUsageData) {
+          renderUsageInterface();
+          checkIfResetRefreshNeeded();
+        }
+      }, 15000);
+    }
+
+    if (!mountHealthIntervalId) {
+      mountHealthIntervalId = setInterval(verifyMountsHealth, 4000);
+    }
+  }
+
+  function stopUsageTrackerRuntime() {
+    dismissUsageDetailsModal();
+    if (countdownIntervalId) {
+      clearInterval(countdownIntervalId);
+      countdownIntervalId = null;
+    }
+    if (mountHealthIntervalId) {
+      clearInterval(mountHealthIntervalId);
+      mountHealthIntervalId = null;
+    }
+    if (bootRefreshTimerId) {
+      clearTimeout(bootRefreshTimerId);
+      bootRefreshTimerId = null;
+    }
+    if (sidebarClassObserver) {
+      sidebarClassObserver.disconnect();
+      sidebarClassObserver = null;
+    }
+    if (promptObserver) {
+      promptObserver.disconnect();
+      promptObserver = null;
+      observedInputContainer = null;
+    }
+    synchronizeSidebarWidgetVisibility();
   }
 
   function onStorageChanged(changes, areaName) {
@@ -894,25 +951,23 @@
       if (nextEnabled !== isUsageTrackerEnabled) {
         isUsageTrackerEnabled = nextEnabled;
         if (!isUsageTrackerEnabled) {
-          dismissUsageDetailsModal();
+          stopUsageTrackerRuntime();
         } else {
-          mountWidgetsToDOM();
-          loadPersistedUsageData();
+          startUsageTrackerRuntime();
         }
-        synchronizeSidebarWidgetVisibility();
       }
     }
 
-    const hasUsageChange = Object.keys(changes).some(
-      (key) => key.startsWith('usage_') || key === 'last_active_account'
-    );
-    if (hasUsageChange) {
+    if (!isUsageTrackerEnabled) return;
+
+    const currentAccountKey = `usage_${activeAccountIndex}`;
+    if (changes[currentAccountKey]) {
       loadPersistedUsageData();
     }
 
     if (changes.promptCounter || changes.promptRefreshThreshold) {
       chrome.storage.local.get(['promptCounter', 'promptRefreshThreshold'], (res) => {
-        if (chrome.runtime.lastError) return;
+        if (tornDown || chrome.runtime.lastError) return;
         const threshold =
           res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
         updateModalPromptProgress(res.promptCounter || 0, threshold);
@@ -924,6 +979,15 @@
     if (!incomingMessage || !incomingMessage.action) return;
 
     if (incomingMessage.action === 'SYNC_USAGE_DATA' && incomingMessage.data) {
+      const msgAcc =
+        incomingMessage.accountIndex !== undefined
+          ? String(incomingMessage.accountIndex)
+          : incomingMessage.data.accountIndex !== undefined
+            ? String(incomingMessage.data.accountIndex)
+            : null;
+      if (msgAcc !== null && msgAcc !== String(activeAccountIndex)) {
+        return;
+      }
       latestUsageData = incomingMessage.data;
       isExtractionInProgress = false;
       setSidebarRefreshSpinning(false);
@@ -962,16 +1026,15 @@
   unsubscribeSpaNav = onSpaNavigate(handleRouteChange, 2500);
 
   window.__gemContentTeardown = () => {
-    if (countdownIntervalId) clearInterval(countdownIntervalId);
-    if (mountHealthIntervalId) clearInterval(mountHealthIntervalId);
+    tornDown = true;
+    stopUsageTrackerRuntime();
     if (promptEvalTimer) clearTimeout(promptEvalTimer);
     if (mountDebounceTimer) clearTimeout(mountDebounceTimer);
     if (resetRefreshTimeoutId) clearTimeout(resetRefreshTimeoutId);
     if (sidebarSpinTimer) clearTimeout(sidebarSpinTimer);
     if (modalSpinTimer) clearTimeout(modalSpinTimer);
+    if (sidebarSyncRafId !== null) cancelAnimationFrame(sidebarSyncRafId);
     if (onWindowResize.cancel) onWindowResize.cancel();
-    if (sidebarClassObserver) sidebarClassObserver.disconnect();
-    if (promptObserver) promptObserver.disconnect();
     if (unsubscribeSpaNav) unsubscribeSpaNav();
     chrome.storage.onChanged.removeListener(onStorageChanged);
     chrome.runtime.onMessage.removeListener(onRuntimeMessage);
@@ -982,45 +1045,41 @@
   };
 
   function initializeApplication() {
-    chrome.storage.local.get(['customizerSettings', 'last_updated'], (storageResult) => {
-      if (chrome.runtime.lastError) return;
-      isUsageTrackerEnabled =
-        storageResult.customizerSettings?.modules?.usageTrackerEnabled !== false;
+    activeAccountIndex = getActiveAccountIndex();
+    const accountKey = `usage_${activeAccountIndex}`;
+    chrome.storage.local.get(
+      ['customizerSettings', 'refreshInterval', accountKey],
+      (storageResult) => {
+        if (tornDown || chrome.runtime.lastError || !storageResult) return;
+        isUsageTrackerEnabled =
+          storageResult.customizerSettings?.modules?.usageTrackerEnabled !== false;
 
-      loadPersistedUsageData();
-      mountWidgetsToDOM();
-      attachSidebarClassObserver();
-      attachPromptObserver();
-
-      // Countdown displays minutes, so 15s interval is ample and skips hidden tabs
-      countdownIntervalId = setInterval(() => {
-        if (!document.hidden && isUsageTrackerEnabled && latestUsageData) {
-          renderUsageInterface();
-          checkIfResetRefreshNeeded();
+        if (!isUsageTrackerEnabled) {
+          synchronizeSidebarWidgetVisibility();
+          return;
         }
-      }, 15000);
 
-      // Gentle DOM mount health check in case Angular recreates sidebar nodes
-      mountHealthIntervalId = setInterval(verifyMountsHealth, 4000);
+        startUsageTrackerRuntime();
 
-      if (!isUsageTrackerEnabled) return;
+        // Avoid spawning a background /usage tab on every new Gemini tab open:
+        // Only auto-refresh on boot if account data is missing, > 5h stale, or exceeds configured refreshInterval.
+        const savedAccountUsage = storageResult[accountKey] || null;
+        const savedTs = savedAccountUsage?.timestamp || 0;
+        const ageMs = savedTs ? Date.now() - savedTs : Infinity;
+        const refreshIntervalMin = parseInt(storageResult.refreshInterval, 10) || 0;
+        const intervalStaleMs =
+          refreshIntervalMin > 0 ? refreshIntervalMin * 60 * 1000 : 5 * 3600 * 1000;
 
-      const lastUpdated = storageResult.last_updated || 0;
-      const ageMs = Date.now() - lastUpdated;
-      if (ageMs > 5 * 3600 * 1000) {
-        setTimeout(() => {
-          if (isUsageTrackerEnabled) {
-            requestUsageRefresh({ force: false });
-          }
-        }, 2500);
-      } else {
-        setTimeout(() => {
-          if (isUsageTrackerEnabled) {
-            requestUsageRefresh({ force: false });
-          }
-        }, 3500);
+        if (!savedAccountUsage || ageMs >= intervalStaleMs) {
+          bootRefreshTimerId = setTimeout(() => {
+            bootRefreshTimerId = null;
+            if (!tornDown && isUsageTrackerEnabled) {
+              requestUsageRefresh({ force: false });
+            }
+          }, 3000);
+        }
       }
-    });
+    );
   }
 
   if (document.readyState === 'loading') {

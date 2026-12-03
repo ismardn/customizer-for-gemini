@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 10;
+  const MODEL_SWITCHER_VERSION = 11;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -55,12 +55,54 @@
   let cachedCatalog = null;
   let initialBootComplete = false;
   let isOperationRunning = false;
+  let operationDonePromise = Promise.resolve();
+  let resolveOperationDone = null;
   let lastAppliedRouteSignature = null;
   let lastObservedHref = window.location.href;
   let lastObservedPathname = window.location.pathname;
   let unsubscribeSpaNav = null;
   let userSwitchVerifyTimer = null;
   let newChatApplyTimer = null;
+  let bootTimeoutId = null;
+  let tornDown = false;
+
+  function beginOperationLock() {
+    isOperationRunning = true;
+    operationDonePromise = new Promise((resolve) => {
+      resolveOperationDone = resolve;
+    });
+  }
+
+  function endOperationLock() {
+    isOperationRunning = false;
+    const done = resolveOperationDone;
+    resolveOperationDone = null;
+    if (done) done();
+  }
+
+  function waitForOperationLock(timeoutMs = 3000) {
+    if (!isOperationRunning) return Promise.resolve(true);
+    return Promise.race([
+      operationDonePromise.then(() => !isOperationRunning),
+      sleep(timeoutMs).then(() => !isOperationRunning)
+    ]);
+  }
+
+  function getOverlayWaitRoot() {
+    return (
+      document.querySelector('.cdk-overlay-container') ||
+      document.querySelector('bard-mode-switcher') ||
+      document.body
+    );
+  }
+
+  function getComposerWaitRoot() {
+    return (
+      document.querySelector('input-container') ||
+      document.querySelector('main') ||
+      document.body
+    );
+  }
 
   // --- Helpers ---
   const log = utils ? utils.log : () => {};
@@ -576,6 +618,7 @@
 
     const hadDialogBefore = isNativeDialogOpen();
     const waitOpts = {
+      root: getOverlayWaitRoot(),
       attributes: true,
       attributeFilter: ['data-visible', 'aria-expanded']
     };
@@ -649,16 +692,21 @@
     if (already) return already;
 
     const inner = thinkingTrigger.querySelector('gem-menu-item-content') || thinkingTrigger;
+    const subRoot = modeMenu || getOverlayWaitRoot();
     for (const evtName of ['pointerenter', 'pointerover', 'mouseenter', 'mouseover']) {
-      thinkingTrigger.dispatchEvent(new MouseEvent(evtName, { bubbles: true }));
-      inner.dispatchEvent(new MouseEvent(evtName, { bubbles: true }));
+      const EventCtor =
+        evtName.startsWith('pointer') && typeof PointerEvent === 'function'
+          ? PointerEvent
+          : MouseEvent;
+      thinkingTrigger.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
+      inner.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
     }
 
     let submenu = await waitForCondition(
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
       260,
       35,
-      { attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
+      { root: subRoot, attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
     );
     if (submenu) return submenu;
 
@@ -669,7 +717,7 @@
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
       600,
       40,
-      { attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
+      { root: subRoot, attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
     );
     if (submenu) return submenu;
 
@@ -680,7 +728,7 @@
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
       600,
       40,
-      { attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
+      { root: subRoot, attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
     );
     if (submenu) return submenu;
 
@@ -925,7 +973,9 @@
       return { ok: false, error: 'Model switcher is busy.' };
     }
 
-    const modeBtn = await waitForCondition(() => findModeSwitcherButton(), silent ? 2500 : 4000, 80);
+    const modeBtn = await waitForCondition(() => findModeSwitcherButton(), silent ? 2500 : 4000, 80, {
+      root: getComposerWaitRoot()
+    });
     if (!modeBtn) {
       return { ok: false, error: 'Model picker not found on this Gemini page.' };
     }
@@ -941,7 +991,7 @@
     }
 
     const prevFocus = restoreFocus ? captureEditableFocus() : null;
-    isOperationRunning = true;
+    beginOperationLock();
     document.documentElement.classList.add('gem-model-hide-overlays');
     try {
       const modeMenu = await openModeMenu(modeBtn);
@@ -994,7 +1044,7 @@
       return { ok: false, error: 'Failed to scan models.' };
     } finally {
       document.documentElement.classList.remove('gem-model-hide-overlays');
-      isOperationRunning = false;
+      endOperationLock();
       if (restoreFocus && prevFocus) {
         restoreEditableFocus(prevFocus);
       }
@@ -1004,18 +1054,39 @@
   async function applyTargetModel({ modelQuery = '', levelQuery = '', source = 'url' }) {
     if (!modelQuery && !levelQuery) return { ok: true, skipped: true };
     if (isOperationRunning) {
-      // Wait briefly if another scan/switch is finishing
-      await waitForCondition(() => !isOperationRunning, 3000, 60);
+      await waitForOperationLock(3000);
       if (isOperationRunning) return { ok: false, error: 'Model switcher busy.' };
     }
 
-    const modeBtn = await waitForCondition(() => findModeSwitcherButton(), 8000, 100);
+    const modeBtn = await waitForCondition(() => findModeSwitcherButton(), 8000, 100, {
+      root: getComposerWaitRoot()
+    });
     if (!modeBtn) {
       return { ok: false, error: 'Model selector button not found.' };
     }
 
     const prevFocus = captureEditableFocus();
-    isOperationRunning = true;
+
+    // For automatic default switching, never interrupt an open menu/dialog or an active user draft
+    if (source === 'default') {
+      const hasOpenUi =
+        isNativeDialogOpen() ||
+        modeBtn.getAttribute('aria-expanded') === 'true' ||
+        Boolean(findOpenModeMenu(modeBtn)) ||
+        Boolean(
+          document.querySelector(
+            '.cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"]'
+          )
+        );
+      const userHasTyped = Boolean(
+        prevFocus && ((prevFocus.value || prevFocus.innerText || '').trim().length > 0)
+      );
+      if (hasOpenUi || userHasTyped) {
+        return { ok: true, skipped: true };
+      }
+    }
+
+    beginOperationLock();
     document.documentElement.classList.add('gem-model-hide-overlays');
 
     try {
@@ -1034,7 +1105,11 @@
       if (resolvedModelQuery) {
         const match = findBestModel(resolvedModelQuery, modelOptions);
         if (!match) {
-          saveCatalogToStorage(modelOptions, [], getCurrentButtonLabel(modeBtn));
+          saveCatalogToStorage(
+            modelOptions,
+            cachedCatalog?.thinkingLevels || [],
+            getCurrentButtonLabel(modeBtn)
+          );
           await closeModeMenu(modeBtn);
           if (source === 'url' || source === 'manual') {
             showToast(`Model “${resolvedModelQuery}” not found`, 'error', 3000);
@@ -1053,7 +1128,11 @@
               getCurrentButtonLabel(modeBtn) !== prevBtnLabel,
             1200,
             40,
-            { attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
+            {
+              root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
+              attributes: true,
+              attributeFilter: ['data-visible', 'aria-expanded']
+            }
           );
           await sleep(180);
         }
@@ -1065,10 +1144,7 @@
       let levelChanged = false;
       let discoveredLevels = [];
 
-      const shouldInspectThinkingLevel = Boolean(resolvedLevelQuery);
-
-      if (shouldInspectThinkingLevel) {
-        // Wait briefly if menu is mid-closing, then reopen cleanly if needed
+      if (resolvedLevelQuery) {
         modeMenu = findOpenModeMenu(modeBtn);
         if (!modeMenu) {
           modeMenu = await openModeMenu(modeBtn);
@@ -1078,78 +1154,62 @@
         }
 
         if (modeMenu) {
-          let thinkingTrigger = resolvedLevelQuery
-            ? await waitForCondition(() => findThinkingTrigger(modeMenu), 500, 35)
-            : findThinkingTrigger(modeMenu);
+          let thinkingTrigger = await waitForCondition(
+            () => findThinkingTrigger(modeMenu),
+            500,
+            35,
+            { root: modeMenu }
+          );
 
-          // If the menu finished closing right after model click, reopen once and locate thinkingTrigger again
           if (!thinkingTrigger && !findOpenModeMenu(modeBtn)) {
             modeMenu = await openModeMenu(modeBtn);
             if (modeMenu) {
               modelOptions = extractModeItems(modeMenu);
-              thinkingTrigger = resolvedLevelQuery
-                ? await waitForCondition(() => findThinkingTrigger(modeMenu), 500, 35)
-                : findThinkingTrigger(modeMenu);
+              thinkingTrigger = await waitForCondition(
+                () => findThinkingTrigger(modeMenu),
+                500,
+                35,
+                { root: modeMenu }
+              );
             }
           }
           if (thinkingTrigger) {
-            if (resolvedLevelQuery) {
-              const submenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
-              if (submenu) {
-                discoveredLevels = extractThinkingItems(submenu);
-                const levelMatch = findBestThinkingLevel(resolvedLevelQuery, discoveredLevels);
-                if (levelMatch) {
-                  chosenLevel = levelMatch.option;
-                  if (!chosenLevel.selected) {
-                    clickMenuItem(chosenLevel.el);
-                    levelChanged = true;
-                    await sleep(180);
-                  }
-                } else if (source === 'url' || source === 'manual') {
-                  showToast(`Thinking level “${resolvedLevelQuery}” not found`, 'error', 2800);
+            const submenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
+            if (submenu) {
+              discoveredLevels = extractThinkingItems(submenu);
+              const levelMatch = findBestThinkingLevel(resolvedLevelQuery, discoveredLevels);
+              if (levelMatch) {
+                chosenLevel = levelMatch.option;
+                if (!chosenLevel.selected) {
+                  clickMenuItem(chosenLevel.el);
+                  levelChanged = true;
+                  await sleep(180);
                 }
-              }
-            } else {
-              const triggerLevel = readThinkingLevelFromTrigger(thinkingTrigger);
-              if (triggerLevel) {
-                chosenLevel = triggerLevel;
-                if (cachedCatalog?.thinkingLevels?.length > 0) {
-                  discoveredLevels = cachedCatalog.thinkingLevels.map((t) => ({
-                    ...t,
-                    selected:
-                      (t.canonical && t.canonical === triggerLevel.canonical) ||
-                      t.slug === triggerLevel.slug
-                  }));
-                }
-              } else {
-                const submenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
-                if (submenu) {
-                  discoveredLevels = extractThinkingItems(submenu);
-                  chosenLevel = discoveredLevels.find((t) => t.selected) || null;
-                }
+              } else if (source === 'url' || source === 'manual') {
+                showToast(`Thinking level “${resolvedLevelQuery}” not found`, 'error', 2800);
               }
             }
           }
         }
       }
 
-      // Close menu if still open
       await closeModeMenu(modeBtn);
 
-      // Update cached catalog with refreshed selected states
       if (chosenModel) {
         modelOptions.forEach((m) => {
           m.selected = m.modeId === chosenModel.modeId;
         });
       }
-      const activeLevel = chosenLevel || discoveredLevels.find((t) => t.selected) || null;
+      const levelsToPersist =
+        discoveredLevels.length > 0 ? discoveredLevels : cachedCatalog?.thinkingLevels || [];
+      const activeLevel = chosenLevel || levelsToPersist.find((t) => t.selected) || null;
       if (activeLevel && discoveredLevels.length > 0) {
         discoveredLevels.forEach((t) => {
           t.selected = t.slug === activeLevel.slug || t.label === activeLevel.label;
         });
       }
       const btnLabel = getCurrentButtonLabel(modeBtn);
-      const catalog = saveCatalogToStorage(modelOptions, discoveredLevels, btnLabel);
+      const catalog = saveCatalogToStorage(modelOptions, levelsToPersist, btnLabel);
 
       if (chosenModel) {
         updateActiveModelState({
@@ -1189,7 +1249,7 @@
       return { ok: false, error: 'Failed to switch model.' };
     } finally {
       document.documentElement.classList.remove('gem-model-hide-overlays');
-      isOperationRunning = false;
+      endOperationLock();
       if (prevFocus) {
         restoreEditableFocus(prevFocus);
       }
@@ -1317,26 +1377,21 @@
       buttonLabel: ''
     });
 
-    // Update cached catalog selected state
+    // Update cached catalog selected state in a single write once Gemini updates the button label
     allModels.forEach((m) => {
       m.selected = m.el === menuItem;
     });
-    saveCatalogToStorage(allModels, cachedCatalog?.thinkingLevels || [], btnLabel);
 
-    // Once Gemini finishes updating the button label, refresh local cached label
     if (userSwitchVerifyTimer) clearTimeout(userSwitchVerifyTimer);
     userSwitchVerifyTimer = setTimeout(() => {
+      userSwitchVerifyTimer = null;
+      if (tornDown) return;
       const latestBtn = findModeSwitcherButton();
-      const latestLabel = getCurrentButtonLabel(latestBtn);
+      const latestLabel = getCurrentButtonLabel(latestBtn) || btnLabel;
       if (latestLabel) {
         activeModelState.buttonLabel = latestLabel;
-        if (cachedCatalog) {
-          cachedCatalog.currentButtonLabel = latestLabel;
-          try {
-            chrome.storage.local.set({ [CATALOG_STORAGE_KEY]: cachedCatalog });
-          } catch (_) {}
-        }
       }
+      saveCatalogToStorage(allModels, cachedCatalog?.thinkingLevels || [], latestLabel);
     }, 360);
   }
 
@@ -1369,7 +1424,7 @@
       return;
     }
 
-    // No URL param: apply user's configured default model on initial load or new chat
+    // No URL param: apply user's configured default model ONLY on New Chat pages (never overwrite existing chats/forks)
     const hasDefault = Boolean(
       switcherSettings.defaultModel || switcherSettings.defaultThinkingLevel
     );
@@ -1377,7 +1432,7 @@
       isNewChatPathname(window.location.pathname) &&
       (isInitialBoot || prevPathname !== window.location.pathname);
 
-    if (hasDefault && (isInitialBoot || enteredNewChat)) {
+    if (hasDefault && enteredNewChat) {
       const sig = `default|${window.location.pathname}|${switcherSettings.defaultModel}|${switcherSettings.defaultThinkingLevel}`;
       if (lastAppliedRouteSignature !== sig) {
         lastAppliedRouteSignature = sig;
@@ -1402,7 +1457,9 @@
     const sidebarItem = target.closest(
       'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button'
     );
-    if (!sidebarItem) return false;
+    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section')) {
+      return false;
+    }
     const href = (
       sidebarItem.getAttribute('href') ||
       sidebarItem.querySelector?.('a[href]')?.getAttribute('href') ||
@@ -1420,10 +1477,14 @@
       .trim()
       .toLowerCase();
     if (iconName === 'edit_square') return true;
-    const label = normalizeText(
-      `${sidebarItem.getAttribute('aria-label') || ''} ${sidebarItem.textContent || ''}`
+    const ariaNorm = normalizeText(sidebarItem.getAttribute('aria-label') || '');
+    const textNorm = normalizeText(sidebarItem.textContent || '');
+    return (
+      ariaNorm === 'nouvelle discussion' ||
+      ariaNorm === 'new chat' ||
+      textNorm === 'nouvelle discussion' ||
+      textNorm === 'new chat'
     );
-    return label === 'nouvelle discussion' || label === 'new chat';
   }
 
   function scheduleNewChatDefaultApply(delayMs = 260) {
@@ -1549,7 +1610,9 @@
   chrome.storage.onChanged.addListener(onStorageChanged);
 
   window.__gemModelSwitcherTeardown = () => {
+    tornDown = true;
     if (unsubscribeSpaNav) unsubscribeSpaNav();
+    if (bootTimeoutId) clearTimeout(bootTimeoutId);
     if (userSwitchVerifyTimer) clearTimeout(userSwitchVerifyTimer);
     if (newChatApplyTimer) clearTimeout(newChatApplyTimer);
     document.removeEventListener('click', onUserModeMenuClick, true);
@@ -1560,24 +1623,28 @@
   };
 
   // --- Init ---
-  log('model-switcher.js v10 initialized on', window.location.href);
+  log('model-switcher.js v11 initialized on', window.location.href);
 
   chrome.storage.local.get([STORAGE_KEY, CATALOG_STORAGE_KEY], (res) => {
-    if (!chrome.runtime.lastError) {
+    if (tornDown) return;
+    if (!chrome.runtime.lastError && res) {
       if (res[CATALOG_STORAGE_KEY]) {
         cachedCatalog = res[CATALOG_STORAGE_KEY];
       }
       applySettings(res[STORAGE_KEY]);
     }
-    // Slight initial delay lets Angular finish hydrating the input bar before applying URL/default model
-    setTimeout(async () => {
+    bootTimeoutId = setTimeout(async () => {
+      bootTimeoutId = null;
+      if (tornDown) return;
       try {
         await evaluateAndApplyForCurrentRoute(true, null);
       } finally {
-        initialBootComplete = true;
-        lastObservedHref = window.location.href;
-        lastObservedPathname = window.location.pathname;
-        startRouteWatcher();
+        if (!tornDown) {
+          initialBootComplete = true;
+          lastObservedHref = window.location.href;
+          lastObservedPathname = window.location.pathname;
+          startRouteWatcher();
+        }
       }
     }, 300);
   });

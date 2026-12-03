@@ -32,11 +32,21 @@
     );
     if (nativeProgressElement) {
       const attributeValue =
-        nativeProgressElement.getAttribute('aria-valuenow') ||
+        nativeProgressElement.getAttribute('aria-valuenow') ??
         nativeProgressElement.getAttribute('value');
-      if (attributeValue !== null && !isNaN(parseFloat(attributeValue))) {
+      if (attributeValue !== null && attributeValue !== '' && !isNaN(parseFloat(attributeValue))) {
         const parsedNumeric = parseFloat(attributeValue);
-        pct = parsedNumeric <= 1 ? Math.round(parsedNumeric * 100) : Math.round(parsedNumeric);
+        const rawMax =
+          nativeProgressElement.getAttribute('aria-valuemax') ??
+          nativeProgressElement.getAttribute('max');
+        const parsedMax = rawMax !== null && rawMax !== '' ? parseFloat(rawMax) : NaN;
+        if (!isNaN(parsedMax) && parsedMax > 0) {
+          pct = Math.round((parsedNumeric / parsedMax) * 100);
+        } else if (parsedNumeric > 0 && parsedNumeric < 1) {
+          pct = Math.round(parsedNumeric * 100);
+        } else {
+          pct = Math.round(parsedNumeric);
+        }
       }
     }
 
@@ -77,11 +87,13 @@
         calculatedResetsAtEpochMs = calculateResetEpochMsFromTimeString(parsedResetTimeString);
       }
 
-      extractionResult.current = {
-        percentage: calculatedCurrentPercentage !== null ? calculatedCurrentPercentage : 0,
-        resetTime: parsedResetTimeString || '',
-        resetsAtEpochMs: calculatedResetsAtEpochMs
-      };
+      if (calculatedCurrentPercentage !== null || parsedResetTimeString) {
+        extractionResult.current = {
+          percentage: calculatedCurrentPercentage !== null ? calculatedCurrentPercentage : 0,
+          resetTime: parsedResetTimeString || '',
+          resetsAtEpochMs: calculatedResetsAtEpochMs
+        };
+      }
     }
 
     if (weeklyUsageElement) {
@@ -99,10 +111,12 @@
         parsedWeeklyResetString = formatToEnglishDateString(weeklyResetMatch[1].trim());
       }
 
-      extractionResult.weekly = {
-        percentage: calculatedWeeklyPercentage !== null ? calculatedWeeklyPercentage : 0,
-        resetTime: parsedWeeklyResetString || ''
-      };
+      if (calculatedWeeklyPercentage !== null || parsedWeeklyResetString) {
+        extractionResult.weekly = {
+          percentage: calculatedWeeklyPercentage !== null ? calculatedWeeklyPercentage : 0,
+          resetTime: parsedWeeklyResetString || ''
+        };
+      }
     }
 
     return extractionResult;

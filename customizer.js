@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CUSTOMIZER_VERSION = 11;
+  const CUSTOMIZER_VERSION = 12;
   if (window.__gemCustomizerVersion >= CUSTOMIZER_VERSION) return;
   if (typeof window.__gemCustomizerTeardown === 'function') {
     try {
@@ -24,6 +24,8 @@
   let observedSidebarRoot = null;
   let sidebarScanTimer = null;
   let sidebarAttachTimer = null;
+  let lastAppliedSig = '';
+  let tornDown = false;
 
   function normalizeLabel(raw) {
     return String(raw || '')
@@ -66,41 +68,13 @@
     };
   }
 
-  function cleanupLegacyInlineStyles() {
-    if (!document.body) return;
-    const oldMoreBtn = document.getElementById('gem-sidebar-more-btn');
-    if (oldMoreBtn) oldMoreBtn.remove();
-    if (document.documentElement) {
-      document.documentElement.removeAttribute('data-gem-sb-more-expanded');
-    }
-
-    document.querySelectorAll('[data-gem-styled]').forEach((el) => {
-      for (const prop of [
-        '--gem-sys-color--surface',
-        '--gm3-sys-color-surface',
-        '--bard-color-surface',
-        '--mat-sidenav-content-background-color',
-        'background',
-        'background-color',
-        'background-image',
-        'border',
-        'border-radius',
-        'padding',
-        'box-sizing'
-      ]) {
-        el.style.removeProperty(prop);
-      }
-      delete el.dataset.gemStyled;
-    });
-    document.querySelectorAll('[data-gem-text-styled]').forEach((el) => {
-      el.style.removeProperty('color');
-      delete el.dataset.gemTextStyled;
-    });
-  }
-
   // --- Lightweight, Sidebar-Scoped Element Classifier (runs ONLY when Sidebar Cleanup is enabled) ---
+  // Specific Google account / avatar selectors only (avoid bare `img` false positives on Gems/Notebooks)
   const ACCOUNT_SELECTOR =
-    'img, a[href*="accounts.google.com"], [href*="SignOutOptions"], [data-test-id*="account" i], [data-test-id*="profile" i], [data-test-id*="avatar" i], [aria-label*="compte google" i], [aria-label*="google account" i], [aria-label*="changer de compte" i], [aria-label*="switch account" i]';
+    'img[src*="googleusercontent.com"], img[alt*="account" i], img[alt*="compte" i], img[class*="avatar" i], img[class*="gb_"], a[href*="accounts.google.com"], [href*="SignOutOptions"], [data-test-id*="account" i], [data-test-id*="profile" i], [data-test-id*="avatar" i], [aria-label*="compte google" i], [aria-label*="google account" i], [aria-label*="changer de compte" i], [aria-label*="switch account" i]';
+
+  const PROTECTED_LABEL_RE =
+    /^(?:nouvelle discussion|new chat|rechercher|search|parametres(?: et aide)?|settings(?: & help)?|discussion temporaire|temporary chat|menu principal|main menu|fermer la barre laterale|ouvrir la barre laterale)$/i;
 
   function isAccountElement(el) {
     if (!el) return false;
@@ -197,13 +171,11 @@
       return true;
     }
 
-    const label = normalizeLabel(
-      `${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`
-    );
+    const ariaNorm = normalizeLabel(el.getAttribute('aria-label') || '');
+    const textNorm = normalizeLabel(el.textContent || '');
     if (
-      /^(?:nouvelle discussion|new chat|rechercher|search|parametres(?: et aide)?|settings(?: & help)?|discussion temporaire|temporary chat|menu principal|main menu|fermer la barre laterale|ouvrir la barre laterale)$/i.test(
-        label
-      )
+      (ariaNorm && PROTECTED_LABEL_RE.test(ariaNorm)) ||
+      (textNorm && PROTECTED_LABEL_RE.test(textNorm))
     ) {
       return true;
     }
@@ -252,7 +224,7 @@
       tagSidebarElement(host, 'notebooks');
     }
 
-    // 2. Location footer (IP address) — strictly never touch Account/Settings/Activity
+    // 2. Location footer (IP address) — check fast text match BEFORE expensive protection checks
     const locationNodes = sidebarRoot.querySelectorAll(
       'location-footer, .location-footer, [data-test-id="location-footer"]'
     );
@@ -260,45 +232,49 @@
       tagSidebarElement(el, 'location');
     }
 
-    const footerCandidates = sidebarRoot.querySelectorAll('div, footer, section, p, span');
+    const footerCandidates = sidebarRoot.querySelectorAll(
+      'footer, [class*="location" i], [class*="footer" i] div, [class*="footer" i] span, [class*="footer" i] p'
+    );
     const locationTextRe =
       /(?:d['’]apres votre adresse ip|from your ip address|mettre a jour la position|update location|based on your places|d['’]apres vos lieux)/i;
     for (const node of footerCandidates) {
-      if (node.closest('conversations-list, #gem-usage-sidebar-widget')) continue;
+      if (node.hasAttribute('data-gem-sb-role') || node.children.length > 5) continue;
+      if (node.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) continue;
+      const rawTxt = node.textContent || '';
+      if (!rawTxt || rawTxt.length > 180) continue;
+      const text = normalizeLabel(rawTxt);
+      if (!text || !locationTextRe.test(text)) continue;
       if (isProtectedSidebarElement(node)) continue;
-      if (node.children.length > 5) continue;
-      const text = normalizeLabel(node.textContent);
-      if (!text || text.length > 160) continue;
-      if (locationTextRe.test(text)) {
-        let target = node;
-        while (
-          target.parentElement &&
-          target.parentElement !== sidebarRoot &&
-          !isProtectedSidebarElement(target.parentElement) &&
-          normalizeLabel(target.parentElement.textContent).length <= 160 &&
-          target.parentElement.querySelectorAll('a, button').length <= 1 &&
-          !target.parentElement.querySelector(
-            'side-nav-action-button, side-nav-entry-button, [data-test-id="activity-button"]'
-          )
-        ) {
-          target = target.parentElement;
-        }
-        tagSidebarElement(target, 'location');
+      let target = node;
+      while (
+        target.parentElement &&
+        target.parentElement !== sidebarRoot &&
+        (target.parentElement.textContent || '').length <= 180 &&
+        !isProtectedSidebarElement(target.parentElement) &&
+        target.parentElement.querySelectorAll('a, button').length <= 1 &&
+        !target.parentElement.querySelector(
+          'side-nav-action-button, side-nav-entry-button, [data-test-id="activity-button"]'
+        )
+      ) {
+        target = target.parentElement;
       }
+      tagSidebarElement(target, 'location');
     }
 
     // 3. Section headings (e.g. "Notebooks" collapsible block)
     const headingCandidates = sidebarRoot.querySelectorAll(
-      'h1, h2, h3, h4, .title, .section-title, .header, [role="heading"], button, span'
+      'h1, h2, h3, h4, .title, .section-title, .header, [role="heading"]'
     );
     for (const heading of headingCandidates) {
-      if (heading.closest('conversations-list, #gem-usage-sidebar-widget')) continue;
       if (heading.children.length > 3) continue;
-      const txt = normalizeLabel(heading.textContent);
+      if (heading.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) continue;
+      const rawTxt = heading.textContent || '';
+      if (!rawTxt || rawTxt.length > 32) continue;
+      const txt = normalizeLabel(rawTxt);
       if (txt === 'notebooks' || txt === 'notebook' || txt === 'carnets') {
         let section =
           heading.closest(
-            'notebooks-list, mat-expansion-panel, .notebooks-section, .sidenav-section, section'
+            'notebooks-list, mat-expansion-panel, .notebooks-section, .sidenav-section, section, expandable-section'
           ) || heading.parentElement;
         if (section && section !== sidebarRoot && !isProtectedSidebarElement(section)) {
           if (
@@ -364,7 +340,7 @@
       /^(?:activite|activity|aktivitat|actividad|attivita|mon activite|my activity)$/i;
 
     for (const item of navItems) {
-      if (item.closest('conversations-list, #gem-usage-sidebar-widget')) continue;
+      if (item.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) continue;
       if (isProtectedSidebarElement(item)) continue;
 
       const testId = (item.getAttribute('data-test-id') || '').toLowerCase();
@@ -466,13 +442,30 @@
     } catch (_) {}
   }
 
-  function scheduleSidebarScan() {
-    if (!sidebarCleanupActive) return;
+  function isIrrelevantSidebarMutation(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    for (const m of mutations) {
+      const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
+      if (
+        !targetEl ||
+        !targetEl.closest(
+          'conversations-list, #gem-folders-section, #gem-usage-sidebar-widget'
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function scheduleSidebarScan(mutations) {
+    if (!sidebarCleanupActive || tornDown) return;
+    if (mutations && isIrrelevantSidebarMutation(mutations)) return;
     if (sidebarScanTimer) return;
     sidebarScanTimer = setTimeout(() => {
       sidebarScanTimer = null;
-      scanAndTagSidebarItems();
-    }, 120);
+      if (!tornDown) scanAndTagSidebarItems();
+    }, 140);
   }
 
   function stopSidebarObserver() {
@@ -492,7 +485,7 @@
   }
 
   function ensureSidebarObserverAttached(retries = 0) {
-    if (!sidebarCleanupActive) {
+    if (!sidebarCleanupActive || tornDown) {
       stopSidebarObserver();
       return;
     }
@@ -502,6 +495,10 @@
       document.querySelector('.sidenav-with-history-container');
 
     if (!sidebarRoot) {
+      if (sidebarAttachTimer) {
+        clearTimeout(sidebarAttachTimer);
+        sidebarAttachTimer = null;
+      }
       if (retries < 15) {
         sidebarAttachTimer = setTimeout(() => {
           sidebarAttachTimer = null;
@@ -624,6 +621,10 @@
     if (!root) return;
 
     const settings = settingsLib.mergeSettings(rawSettings);
+    const sig = JSON.stringify(settings);
+    if (sig === lastAppliedSig) return;
+    lastAppliedSig = sig;
+
     const bubblesMaster = Boolean(settings.modules.bubbleStylingEnabled);
 
     const computed = {
@@ -645,7 +646,7 @@
 
   function loadAndApplySettings() {
     chrome.storage.local.get([settingsLib.STORAGE_KEY], (result) => {
-      if (chrome.runtime.lastError) return;
+      if (tornDown || chrome.runtime.lastError) return;
       applyCustomizerSettings(result[settingsLib.STORAGE_KEY]);
     });
   }
@@ -669,7 +670,10 @@
       return;
     }
 
-    if (message.action === 'APPLY_CUSTOMIZER_SETTINGS') {
+    if (
+      message.action === 'APPLY_CUSTOMIZER_SETTINGS' ||
+      message.action === 'PREVIEW_CUSTOMIZER_SETTINGS'
+    ) {
       applyCustomizerSettings(message.settings);
       sendResponse({
         ok: true,
@@ -690,7 +694,7 @@
     const sidebarItem = target.closest(
       'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button'
     );
-    if (!sidebarItem) return null;
+    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section')) return null;
 
     const href = (
       sidebarItem.getAttribute('href') ||
@@ -713,10 +717,12 @@
       return sidebarItem;
     }
 
-    const label = normalizeLabel(
-      `${sidebarItem.getAttribute('aria-label') || ''} ${sidebarItem.textContent || ''}`
-    );
-    if (/^(?:nouvelle discussion|new chat)$/i.test(label)) {
+    const ariaNorm = normalizeLabel(sidebarItem.getAttribute('aria-label') || '');
+    const textNorm = normalizeLabel(sidebarItem.textContent || '');
+    if (
+      /^(?:nouvelle discussion|new chat)$/i.test(ariaNorm) ||
+      /^(?:nouvelle discussion|new chat)$/i.test(textNorm)
+    ) {
       return sidebarItem;
     }
 
@@ -746,16 +752,11 @@
     return anchor;
   }
 
-  function patchAllNewChatLinks() {
-    const candidates = document.querySelectorAll(
-      '[data-test-id="new-chat-button"], [data-test-id="new-chat-button"] a[href], bard-sidenav a[href="/app"], bard-sidenav a[href="/app/"], bard-sidenav a[href^="https://gemini.google.com/app"]'
-    );
-    for (const el of candidates) {
-      syncNewChatLinkHref(el);
-    }
-  }
-
   function onNewChatPointerOrContext(e) {
+    // On pointerdown, only rewrite href for middle-click or Ctrl/Cmd+click (never interfere with normal left-click Angular navigation)
+    if (e.type === 'pointerdown' && e.button !== 1 && !e.ctrlKey && !e.metaKey) {
+      return;
+    }
     const control = findNewChatControlFromTarget(e.target);
     if (!control) return;
     syncNewChatLinkHref(control);
@@ -799,6 +800,7 @@
   document.addEventListener('click', onNewChatOpenInNewTab, true);
 
   window.__gemCustomizerTeardown = () => {
+    tornDown = true;
     stopSidebarObserver();
     chrome.storage.onChanged.removeListener(onStorageChanged);
     chrome.runtime.onMessage.removeListener(onRuntimeMessage);
@@ -808,12 +810,6 @@
     document.removeEventListener('click', onNewChatOpenInNewTab, true);
   };
 
-  log('customizer.js v11 initialized on', window.location.href);
-  cleanupLegacyInlineStyles();
+  log('customizer.js v12 initialized on', window.location.href);
   loadAndApplySettings();
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', patchAllNewChatLinks, { once: true });
-  } else {
-    patchAllNewChatLinks();
-  }
 })();

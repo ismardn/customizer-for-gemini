@@ -58,10 +58,7 @@ html[data-root-style="dark"] {
   width: auto;
   margin: 2px 16px 10px 16px;
   padding: 0;
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
+  background: transparent;
   cursor: pointer;
   user-select: none;
   font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
@@ -334,54 +331,74 @@ html[data-gem-sidebar-open="false"] #gem-usage-sidebar-widget,
 bard-sidenav.collapsed #gem-usage-sidebar-widget,
 .sidenav-with-history-container.collapsed #gem-usage-sidebar-widget {
   display: none !important;
-  visibility: hidden !important;
-  height: 0 !important;
-  overflow: hidden !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
 }
 
 html[data-gem-sidebar-open="false"] #gem-usage-circle-widget {
   display: inline-flex !important;
 }
 
-#gem-usage-modal-backdrop {
+/* Shared Modal Backdrops & Dialogs (inactive backdrops disable backdrop-filter to avoid GPU compositor overhead) */
+#gem-usage-modal-backdrop,
+#gem-fork-rename-backdrop,
+#gem-folder-modal-backdrop,
+#gem-folder-delete-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   z-index: 999999;
   display: flex;
   align-items: center;
   justify-content: center;
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.2s ease;
-  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, Roboto, sans-serif;
+  transition: opacity 0.18s ease, visibility 0.18s ease;
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
 }
 
-#gem-usage-modal-backdrop.active {
+#gem-usage-modal-backdrop.active,
+#gem-fork-rename-backdrop.active,
+#gem-folder-modal-backdrop.active,
+#gem-folder-delete-backdrop.active {
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
-#gem-usage-modal {
-  width: 90%;
+#gem-usage-modal,
+#gem-fork-rename-modal,
+#gem-folder-modal,
+#gem-folder-delete-modal {
+  width: 92%;
   max-width: 420px;
   background: var(--gem-tracker-modal-bg);
   border: 1px solid var(--gem-tracker-modal-border);
   border-radius: 16px;
   padding: 20px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
-  transform: scale(0.96) translateY(6px);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.44);
+  transform: scale(0.96) translateY(8px);
   transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
   color: var(--gem-tracker-text-main);
+  box-sizing: border-box;
 }
 
-#gem-usage-modal-backdrop.active #gem-usage-modal {
+#gem-fork-rename-modal {
+  max-width: 430px;
+}
+
+#gem-folder-modal,
+#gem-folder-delete-modal {
+  max-width: 380px;
+}
+
+#gem-usage-modal-backdrop.active #gem-usage-modal,
+#gem-fork-rename-backdrop.active #gem-fork-rename-modal,
+#gem-folder-modal-backdrop.active #gem-folder-modal,
+#gem-folder-delete-backdrop.active #gem-folder-delete-modal {
   transform: scale(1) translateY(0);
 }
 
@@ -669,8 +686,12 @@ html[data-gem-custom-chat-width="true"] model-response .response-container-conte
   box-sizing: border-box !important;
 }
 
-/* Lift any remaining max-width caps on intermediate Gemini layout wrappers and text blocks */
-html[data-gem-custom-chat-width="true"] model-response .response-container div:not([class*="button"]):not([class*="icon"]):not([class*="avatar"]):not([class*="tooltip"]):not([class*="menu"]):not([class*="chip"]),
+/* Targeted response content width expansion (avoids scanning every div during streaming & preserves embedded cards) */
+html[data-gem-custom-chat-width="true"] model-response .response-content,
+html[data-gem-custom-chat-width="true"] model-response message-content,
+html[data-gem-custom-chat-width="true"] model-response .model-response-text,
+html[data-gem-custom-chat-width="true"] model-response .markdown-main-panel,
+html[data-gem-custom-chat-width="true"] model-response .markdown,
 html[data-gem-custom-chat-width="true"] model-response .markdown p,
 html[data-gem-custom-chat-width="true"] model-response .markdown ul,
 html[data-gem-custom-chat-width="true"] model-response .markdown ol,
@@ -805,24 +826,30 @@ html[data-gem-custom-model-text="true"] model-response .markdown h4,
 html[data-gem-custom-model-text="true"] model-response .markdown h5,
 html[data-gem-custom-model-text="true"] model-response .markdown h6,
 html[data-gem-custom-model-text="true"] model-response .markdown blockquote,
+html[data-gem-custom-model-text="true"] model-response .markdown table,
+html[data-gem-custom-model-text="true"] model-response .markdown th,
+html[data-gem-custom-model-text="true"] model-response .markdown td,
+html[data-gem-custom-model-text="true"] model-response .markdown a,
+html[data-gem-custom-model-text="true"] model-response .markdown :not(pre) > code,
 html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a strong):not(code strong) {
   color: var(--gem-model-text) !important;
 }
 
-/* --- Quick Fork & Rename Modal / Shared Toast --- */
+/* --- Shared Popover / Context Menus (opaque background, no wasted backdrop-filter) --- */
 
-#gem-fork-context-menu {
+#gem-fork-context-menu,
+#gem-conv-context-menu,
+#gem-folder-context-menu,
+#gem-folder-picker {
   position: fixed;
   z-index: 999999;
   display: none;
   padding: 5px;
-  min-width: 196px;
+  min-width: 184px;
   border-radius: 11px;
   background: var(--gem-tracker-modal-bg);
   border: 1px solid var(--gem-tracker-modal-border);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   opacity: 0;
   transform: scale(0.95);
@@ -831,7 +858,19 @@ html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a st
   user-select: none;
 }
 
-#gem-fork-context-menu.visible {
+#gem-fork-context-menu {
+  min-width: 196px;
+}
+
+#gem-folder-picker {
+  min-width: 190px;
+  max-width: 260px;
+}
+
+#gem-fork-context-menu.visible,
+#gem-conv-context-menu.visible,
+#gem-folder-context-menu.visible,
+#gem-folder-picker.visible {
   opacity: 1;
   transform: scale(1);
 }
@@ -886,33 +925,6 @@ html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a st
   color: #ef4444;
 }
 
-#gem-conv-context-menu,
-#gem-folder-context-menu {
-  position: fixed;
-  z-index: 999999;
-  display: none;
-  padding: 5px;
-  min-width: 184px;
-  border-radius: 11px;
-  background: var(--gem-tracker-modal-bg);
-  border: 1px solid var(--gem-tracker-modal-border);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
-  opacity: 0;
-  transform: scale(0.95);
-  transform-origin: top left;
-  transition: opacity 0.12s ease, transform 0.14s cubic-bezier(0.2, 0, 0, 1);
-  user-select: none;
-}
-
-#gem-conv-context-menu.visible,
-#gem-folder-context-menu.visible {
-  opacity: 1;
-  transform: scale(1);
-}
-
 .gem-fork-ctx-divider {
   height: 1px;
   margin: 4px 6px;
@@ -943,14 +955,6 @@ html[data-gem-hide-response-actions="true"] model-response .response-container-f
   margin-bottom: 0 !important;
   padding-top: 0 !important;
   padding-bottom: 0 !important;
-}
-
-html[data-gem-hide-response-actions="true"] model-response .response-footer:not(:has(> :not(message-actions))),
-html[data-gem-hide-response-actions="true"] model-response .response-container-footer:not(:has(> :not(message-actions))) {
-  height: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
 }
 
 html.gem-fork-hide-overlays .cdk-overlay-container,
@@ -1014,45 +1018,6 @@ html.gem-model-hide-overlays bard-mode-switcher .submenu-container {
   border-top-color: #3b82f6;
   animation: gem-spin 0.75s linear infinite;
   flex-shrink: 0;
-}
-
-#gem-fork-rename-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.58);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  z-index: 999999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.18s ease;
-  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
-}
-
-#gem-fork-rename-backdrop.active {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-#gem-fork-rename-modal {
-  width: 92%;
-  max-width: 430px;
-  background: var(--gem-tracker-modal-bg);
-  border: 1px solid var(--gem-tracker-modal-border);
-  border-radius: 16px;
-  padding: 20px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
-  transform: scale(0.96) translateY(8px);
-  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-  color: var(--gem-tracker-text-main);
-  box-sizing: border-box;
-}
-
-#gem-fork-rename-backdrop.active #gem-fork-rename-modal {
-  transform: scale(1) translateY(0);
 }
 
 .gem-fork-modal-title-group {
@@ -1146,11 +1111,9 @@ html[data-gem-hide-sb-notebooks="true"] bard-sidenav [data-gem-sb-role="notebook
   display: none !important;
 }
 
-/* Hide the empty native "All / Toutes" + Filter header row above Conversations */
+/* Hide the native "All / Toutes" + Filter header row ONLY when Sidebar Cleanup extra nav hiding is enabled */
 html[data-gem-hide-sb-extra="true"] bard-sidenav expandable-section[storagekey="chats"] > .expandable-section-header-row,
-html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="chats-expandable-section"] > .expandable-section-header-row,
-html[data-gem-folders-enabled="true"] bard-sidenav expandable-section[storagekey="chats"] > .expandable-section-header-row,
-html[data-gem-folders-enabled="true"] bard-sidenav [data-test-id="chats-expandable-section"] > .expandable-section-header-row {
+html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="chats-expandable-section"] > .expandable-section-header-row {
   display: none !important;
 }
 
@@ -1254,9 +1217,15 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   background: var(--gem-tracker-hover-bg);
 }
 
-.gem-folder-row.is-drop-target {
+.gem-folder-row.is-drop-target,
+.gem-folder-block.is-drop-target > .gem-folder-row {
   background: rgba(59, 130, 246, 0.18);
   border-color: rgba(59, 130, 246, 0.55);
+}
+
+.gem-folder-block.is-drop-target .gem-folder-empty {
+  color: #3b82f6;
+  opacity: 1;
 }
 
 .gem-folder-block.is-dragging-folder {
@@ -1413,9 +1382,9 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   color: #ef4444;
 }
 
-/* Hover "Add to folder" button injected onto Gemini Recents rows */
-conversations-list gem-nav-list-item,
-conversations-list [data-test-id="conversation"] {
+/* Hover "Add to folder" button injected onto Gemini Recents rows (scoped to Folders enabled) */
+html[data-gem-folders-enabled="true"] conversations-list gem-nav-list-item,
+html[data-gem-folders-enabled="true"] conversations-list [data-test-id="conversation"] {
   position: relative;
 }
 
@@ -1452,33 +1421,7 @@ conversations-list [data-test-id="conversation"]:hover .gem-recents-folder-btn,
   color: #3b82f6;
 }
 
-/* Folder Picker Popover */
-#gem-folder-picker {
-  position: fixed;
-  z-index: 999999;
-  display: none;
-  min-width: 190px;
-  max-width: 260px;
-  padding: 5px;
-  border-radius: 11px;
-  background: var(--gem-tracker-modal-bg);
-  border: 1px solid var(--gem-tracker-modal-border);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
-  opacity: 0;
-  transform: scale(0.95);
-  transform-origin: top left;
-  transition: opacity 0.12s ease, transform 0.14s cubic-bezier(0.2, 0, 0, 1);
-  user-select: none;
-}
-
-#gem-folder-picker.visible {
-  opacity: 1;
-  transform: scale(1);
-}
-
+/* Folder Picker Popover contents */
 .gem-folder-picker-header {
   padding: 5px 9px 6px;
   font-size: 10.5px;
@@ -1531,50 +1474,7 @@ conversations-list [data-test-id="conversation"]:hover .gem-recents-folder-btn,
   color: #3b82f6;
 }
 
-/* Create / Edit / Delete Folder Modals */
-#gem-folder-modal-backdrop,
-#gem-folder-delete-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.58);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  z-index: 999999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.18s ease;
-  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
-}
-
-#gem-folder-modal-backdrop.active,
-#gem-folder-delete-backdrop.active {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-#gem-folder-modal,
-#gem-folder-delete-modal {
-  width: 92%;
-  max-width: 380px;
-  background: var(--gem-tracker-modal-bg);
-  border: 1px solid var(--gem-tracker-modal-border);
-  border-radius: 16px;
-  padding: 20px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
-  transform: scale(0.96) translateY(8px);
-  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-  color: var(--gem-tracker-text-main);
-  box-sizing: border-box;
-}
-
-#gem-folder-modal-backdrop.active #gem-folder-modal,
-#gem-folder-delete-backdrop.active #gem-folder-delete-modal {
-  transform: scale(1) translateY(0);
-}
-
+/* Create / Edit / Delete Folder Modal internals */
 .gem-delete-modal-title-group {
   display: inline-flex;
   align-items: center;
