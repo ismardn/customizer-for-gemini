@@ -4,6 +4,7 @@ import { createExtensionSandbox, toHost } from './helpers/sandbox.mjs';
 
 const NEW_CONFIG_PREFIX = 'about:blank#customizer-for-gemini-configuration=';
 const LEGACY_CONFIG_PREFIX = 'about:blank#gem-cfg=';
+const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 
 function encodeBase64Url(str) {
   return Buffer.from(str, 'utf8')
@@ -13,20 +14,67 @@ function encodeBase64Url(str) {
     .replace(/=+$/, '');
 }
 
+function encodeBase32(str) {
+  const bytes = Buffer.from(str, 'utf8');
+  let out = '';
+  let bits = 0;
+  let value = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+      value &= (1 << bits) - 1;
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return out;
+}
+
+function decodeBase32(b32) {
+  const cleaned = String(b32 || '').toLowerCase().replace(/=+$/, '');
+  const bytes = [];
+  let bits = 0;
+  let value = 0;
+  for (let i = 0; i < cleaned.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
+    if (idx === -1) throw new Error('Invalid Base32 character');
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+      value &= (1 << bits) - 1;
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
 function decodeConfigPayloadFromUrl(url) {
-  const prefix = url.startsWith(NEW_CONFIG_PREFIX)
+  const lower = url.toLowerCase();
+  const prefix = lower.startsWith(NEW_CONFIG_PREFIX)
     ? NEW_CONFIG_PREFIX
-    : url.startsWith(LEGACY_CONFIG_PREFIX)
+    : lower.startsWith(LEGACY_CONFIG_PREFIX)
       ? LEGACY_CONFIG_PREFIX
       : null;
   assert.ok(prefix, `Unexpected config bookmark URL prefix: ${url}`);
-  let b64 = url.slice(prefix.length).replace(/-/g, '+').replace(/_/g, '/');
+  const encoded = url.slice(prefix.length);
+  if (encoded.toLowerCase().startsWith('b32.')) {
+    return JSON.parse(decodeBase32(encoded.slice(4)));
+  }
+  let b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
   while (b64.length % 4) b64 += '=';
   return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
 }
 
-function buildConfigUrl(payload, prefix = NEW_CONFIG_PREFIX) {
-  return `${prefix}${encodeBase64Url(JSON.stringify(payload))}`;
+function buildConfigUrl(payload, prefix = NEW_CONFIG_PREFIX, { legacyBase64 = false } = {}) {
+  const body = legacyBase64
+    ? encodeBase64Url(JSON.stringify(payload))
+    : `b32.${encodeBase32(JSON.stringify(payload))}`;
+  return `${prefix}${body}`;
 }
 
 function createSyncEnv(t, { localStorage = {}, syncStorage = {}, bookmarksPermissionGranted = true, fixedNow = 1700000000000 } = {}) {
@@ -124,9 +172,11 @@ describe('bookmarks-sync.js', () => {
     const configBookmark = root.children.find((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
     assert.ok(configBookmark, 'Settings bookmark should exist');
     assert.ok(
-      configBookmark.url.startsWith(NEW_CONFIG_PREFIX),
-      `Expected URL to start with ${NEW_CONFIG_PREFIX}`
+      configBookmark.url.startsWith(`${NEW_CONFIG_PREFIX}b32.`),
+      `Expected URL to start with ${NEW_CONFIG_PREFIX}b32.`
     );
+    // Must be strictly lowercase so Chromium/Brave about:blank case-folding never corrupts it
+    assert.equal(configBookmark.url, configBookmark.url.toLowerCase());
 
     const payload = decodeConfigPayloadFromUrl(configBookmark.url);
     assert.equal(payload.t, 1700000005000);
@@ -198,7 +248,8 @@ describe('bookmarks-sync.js', () => {
           c: {},
           q: { ri: 30, pt: 10 }
         },
-        LEGACY_CONFIG_PREFIX
+        LEGACY_CONFIG_PREFIX,
+        { legacyBase64: true }
       )
     });
 
@@ -216,12 +267,68 @@ describe('bookmarks-sync.js', () => {
     assert.equal(localAfter.refreshInterval, 30);
     assert.equal(localAfter.promptRefreshThreshold, 10);
 
-    // Bookmark URL was automatically migrated away from legacy #gem-cfg= prefix
+    // Bookmark URL was automatically migrated away from legacy #gem-cfg= Base64URL to b32.
     const rootAfter = await getSyncRootSubtree(chrome);
     const migratedBookmark = rootAfter.children.find(
       (c) => c.title === sync.SETTINGS_BOOKMARK_TITLE
     );
-    assert.ok(migratedBookmark.url.startsWith(NEW_CONFIG_PREFIX));
+    assert.ok(migratedBookmark.url.startsWith(`${NEW_CONFIG_PREFIX}b32.`));
+  });
+
+  it('survives Chromium/Brave URL case-folding (full lowercase or uppercase) and heals corrupted Base64URL', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700000950000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      }
+    });
+
+    const remoteSettings = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 35, widenInput: true },
+      modelSwitcher: { defaultModel: 'Pro (Élevé)', defaultThinkingLevel: 'high', showToast: true }
+    });
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    const foldedUrl = buildConfigUrl({
+      v: 1,
+      t: 1700000900000,
+      s: remoteSettings,
+      c: {},
+      q: { ri: 15, pt: 4 }
+    }).toLowerCase();
+
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: foldedUrl
+    });
+
+    const res = toHost(await sync.runSync('merge'));
+    assert.equal(res.ok, true);
+    assert.equal(res.settingsUpdated, true);
+    const localDump = chrome.storage.local.dump();
+    assert.equal(localDump.customizerSettings.chatWidth.percent, 35);
+    assert.equal(localDump.customizerSettings.modelSwitcher.defaultModel, 'Pro (Élevé)');
+    assert.equal(localDump.refreshInterval, 15);
+    assert.equal(localDump.promptRefreshThreshold, 4);
+
+    // Also verify a corrupted lowercased legacy Base64URL bookmark gets healed on push/merge
+    const cfgNode = (await getSyncRootSubtree(chrome)).children.find(
+      (c) => c.title === sync.SETTINGS_BOOKMARK_TITLE
+    );
+    await chrome.bookmarks.update(cfgNode.id, {
+      url: `${NEW_CONFIG_PREFIX}eyj2ijoxlcjzijoieyjiif99` // corrupted lowercase base64
+    });
+
+    const healRes = toHost(await sync.runSync('merge'));
+    assert.equal(healRes.ok, true);
+    const healedNode = (await getSyncRootSubtree(chrome)).children.find(
+      (c) => c.title === sync.SETTINGS_BOOKMARK_TITLE
+    );
+    assert.ok(healedNode.url.startsWith(`${NEW_CONFIG_PREFIX}b32.`));
+    assert.equal(decodeConfigPayloadFromUrl(healedNode.url).s.chatWidth.percent, 35);
   });
 
   it('prevents stale remote configs from overwriting newer local edits during merge and pull', async (t) => {

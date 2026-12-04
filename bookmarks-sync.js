@@ -33,9 +33,12 @@
   const ROOT_FOLDER_TITLE = '•';
   const LEGACY_ROOT_TITLES = ['Customizer for Gemini'];
   const SETTINGS_BOOKMARK_TITLE = 'Customizer for Gemini — Settings';
-  // Clean zero-network about:blank URL: syncs cleanly across Chrome/Brave Sync without any domain
-  // or network request, opens a harmless blank page if clicked, and preserves Base64URL case in hash.
+  // Clean zero-network about:blank URL using lowercase RFC 4648 Base32 (a-z2-7) so Chromium/Brave
+  // Sync URL case-folding can never corrupt the serialized payload, while opening a harmless blank
+  // page if clicked.
   const SETTINGS_URL_PREFIX = 'about:blank#customizer-for-gemini-configuration=';
+  const BASE32_MARKER = 'b32.';
+  const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
   const LEGACY_SETTINGS_URL_PREFIXES = [
     'about:blank#gem-cfg=',
     'https://gem-customizer.invalid/#gem-cfg=',
@@ -73,7 +76,8 @@
 
   function isSettingsBookmarkUrl(url) {
     if (typeof url !== 'string') return false;
-    return ALL_SETTINGS_PREFIXES.some((prefix) => url.startsWith(prefix));
+    const lower = url.toLowerCase();
+    return ALL_SETTINGS_PREFIXES.some((prefix) => lower.startsWith(prefix));
   }
 
   function parseGeminiConversationUrl(rawUrl) {
@@ -221,14 +225,43 @@
     return colors;
   }
 
-  function encodeBase64Url(str) {
+  function encodeBase32(str) {
     const bytes = new TextEncoder().encode(str);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    let out = '';
+    let bits = 0;
+    let value = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      value = (value << 8) | bytes[i];
+      bits += 8;
+      while (bits >= 5) {
+        out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+        bits -= 5;
+        value &= (1 << bits) - 1;
+      }
     }
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    if (bits > 0) {
+      out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+    }
+    return out;
+  }
+
+  function decodeBase32(b32) {
+    const cleaned = String(b32 || '').toLowerCase().replace(/=+$/, '');
+    const bytes = [];
+    let bits = 0;
+    let value = 0;
+    for (let i = 0; i < cleaned.length; i++) {
+      const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
+      if (idx === -1) throw new Error('Invalid Base32 character');
+      value = (value << 5) | idx;
+      bits += 5;
+      if (bits >= 8) {
+        bytes.push((value >>> (bits - 8)) & 255);
+        bits -= 8;
+        value &= (1 << bits) - 1;
+      }
+    }
+    return new TextDecoder().decode(new Uint8Array(bytes));
   }
 
   function decodeBase64Url(b64url) {
@@ -260,7 +293,7 @@
         pt: normQuota.promptRefreshThreshold
       };
     }
-    const encoded = encodeBase64Url(JSON.stringify(payload));
+    const encoded = `${BASE32_MARKER}${encodeBase32(JSON.stringify(payload))}`;
     const url = `${SETTINGS_URL_PREFIX}${encoded}`;
     if (url.length > MAX_SETTINGS_URL_LENGTH) {
       return null;
@@ -276,13 +309,17 @@
     ) {
       return null;
     }
-    const matchedPrefix = ALL_SETTINGS_PREFIXES.find((p) => rawUrl.startsWith(p));
+    const lowerUrl = rawUrl.toLowerCase();
+    const matchedPrefix = ALL_SETTINGS_PREFIXES.find((p) => lowerUrl.startsWith(p));
     if (!matchedPrefix) return null;
 
     try {
       const encoded = rawUrl.slice(matchedPrefix.length);
       if (!encoded) return null;
-      const json = decodeBase64Url(encoded);
+      const isBase32 = encoded.toLowerCase().startsWith(BASE32_MARKER);
+      const json = isBase32
+        ? decodeBase32(encoded.slice(BASE32_MARKER.length))
+        : decodeBase64Url(encoded);
       const parsed = JSON.parse(json);
       if (!parsed || typeof parsed !== 'object') return null;
       if (parsed.v !== undefined && parsed.v !== 1) return null;
@@ -316,7 +353,8 @@
         settings,
         quotaPrefs,
         folderColors,
-        isLegacyPrefix: matchedPrefix !== SETTINGS_URL_PREFIX
+        isLegacyPrefix: matchedPrefix !== SETTINGS_URL_PREFIX,
+        isLegacyEncoding: !isBase32
       };
     } catch (_) {
       return null;
@@ -1071,8 +1109,10 @@
 
         const contentChanged =
           !primaryConfigNode ||
-          Boolean(existingDecoded?.isLegacyPrefix) ||
-          (existingDecoded && existingDecoded.updatedAt === 0 && normalizedUpdatedAt > 0) ||
+          !existingDecoded ||
+          Boolean(existingDecoded.isLegacyPrefix) ||
+          Boolean(existingDecoded.isLegacyEncoding) ||
+          (existingDecoded.updatedAt === 0 && normalizedUpdatedAt > 0) ||
           desiredSettingsSig !== existingSettingsSig ||
           desiredQuotaSig !== existingQuotaSig ||
           desiredColorsSig !== existingColorsSig;
