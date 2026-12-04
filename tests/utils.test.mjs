@@ -145,4 +145,30 @@ describe('utils.js', () => {
     await new Promise((r) => setTimeout(r, 45));
     assert.deepStrictEqual(calls, [3]);
   });
+
+  it('detects active account email from OneBar DOM only and never scrapes inline Wiz scripts (oPEP7c)', (t) => {
+    const { utils: scriptOnly } = loadUtils(t, {
+      document: {
+        querySelectorAll: () => [],
+        scripts: [{ src: '', textContent: '{"oPEP7c":"secret@gmail.com"}' }]
+      }
+    });
+    assert.equal(scriptOnly.getActiveAccountEmail(), null);
+
+    const oneBarEl = {
+      closest: () => null,
+      getAttribute(name) {
+        if (name === 'aria-label') return 'Google Account: Alice (Alice@Gmail.com)';
+        return null;
+      }
+    };
+    const { utils: withOneBar } = loadUtils(t, {
+      document: {
+        querySelectorAll(sel) {
+          return sel.includes('SignOutOptions') ? [oneBarEl] : [];
+        }
+      }
+    });
+    assert.equal(withOneBar.getActiveAccountEmail(), 'alice@gmail.com');
+  });
 });

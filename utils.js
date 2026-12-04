@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 5;
+  const UTILS_VERSION = 6;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -126,22 +126,6 @@
         if (fromTitle) return fromTitle;
       }
     }
-
-    // 2. Google Wiz bootstrap inline <script> ("oPEP7c" holds the active authenticated user's email)
-    try {
-      const scripts = document.scripts || [];
-      for (let i = 0; i < scripts.length; i++) {
-        const script = scripts[i];
-        if (!script || script.src) continue;
-        const txt = script.textContent;
-        if (!txt || !txt.includes('oPEP7c')) continue;
-        const match = txt.match(/"oPEP7c"\s*:\s*"([^"\\]{3,120}@[^"\\]{2,120})"/);
-        if (match && match[1]) {
-          const valid = normalizeDetectedEmail(match[1]);
-          if (valid) return valid;
-        }
-      }
-    } catch (_) {}
 
     return null;
   }

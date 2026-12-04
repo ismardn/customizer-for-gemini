@@ -829,7 +829,6 @@ html[data-gem-custom-model-text="true"] model-response .markdown blockquote,
 html[data-gem-custom-model-text="true"] model-response .markdown table,
 html[data-gem-custom-model-text="true"] model-response .markdown th,
 html[data-gem-custom-model-text="true"] model-response .markdown td,
-html[data-gem-custom-model-text="true"] model-response .markdown a,
 html[data-gem-custom-model-text="true"] model-response .markdown :not(pre) > code,
 html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a strong):not(code strong) {
   color: var(--gem-model-text) !important;

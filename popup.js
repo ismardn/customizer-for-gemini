@@ -213,7 +213,7 @@ document.addEventListener('DOMContentLoaded', () => {
         func: () =>
           Boolean(
             getComputedStyle(document.documentElement)
-              .getPropertyValue('--gem-tracker-bg')
+              .getPropertyValue('--gem-tracker-modal-bg')
               .trim()
           )
       },
@@ -934,9 +934,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 : l.label
           }))
         : [
-            { value: 'low', text: 'Low (Bas)' },
-            { value: 'medium', text: 'Medium (Moyen)' },
-            { value: 'high', text: 'High (Élevé)' }
+            { value: 'low', text: 'Low' },
+            { value: 'medium', text: 'Medium' },
+            { value: 'high', text: 'High' }
           ];
 
     let matchedLevelValue = null;
@@ -1501,9 +1501,21 @@ document.addEventListener('DOMContentLoaded', () => {
         for (const [k, v] of Object.entries(all)) {
           const isMeta = foldersCommon
             ? foldersCommon.isMetaKey(k)
-            : k.startsWith('gem_f_meta_u') || k.startsWith('gem_f_meta_e_');
-          if (isMeta || k.startsWith('gem_f_item_')) {
-            backup.data[k] = v;
+            : k.startsWith('gem_f_meta_u') || k.startsWith('gem_f_meta_a_') || k.startsWith('gem_f_meta_e_');
+          if (isMeta && v && Array.isArray(v.order)) {
+            const safeAcc = foldersCommon ? foldersCommon.parseAccountKeyFromMetaKey(k) : null;
+            const exportKey = safeAcc && foldersCommon ? foldersCommon.getMetaKeyForAccount(safeAcc) : k;
+            const prevOrder = Array.isArray(backup.data[exportKey]?.order)
+              ? backup.data[exportKey].order
+              : [];
+            backup.data[exportKey] = {
+              v: 1,
+              order: [...new Set([...prevOrder, ...v.order])]
+            };
+          } else if (k.startsWith('gem_f_item_') && v && typeof v === 'object') {
+            backup.data[k] = foldersCommon
+              ? { ...v, acc: foldersCommon.sanitizeAccountKey(v.acc) }
+              : v;
           }
         }
         const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -1536,75 +1548,57 @@ document.addEventListener('DOMContentLoaded', () => {
       reader.onload = () => {
         try {
           const parsed = JSON.parse(String(reader.result || '{}'));
-          const payload = parsed && typeof parsed.data === 'object' ? parsed.data : parsed;
-          const sanitized = {};
-          let importedFolders = 0;
-
-          for (const [k, v] of Object.entries(payload || {})) {
-            const isMeta = foldersCommon
-              ? foldersCommon.isMetaKey(k)
-              : k.startsWith('gem_f_meta_u') || k.startsWith('gem_f_meta_e_');
-            if (isMeta && v && Array.isArray(v.order)) {
-              sanitized[k] = {
-                v: 1,
-                order: v.order.filter((id) => typeof id === 'string').slice(0, 100)
-              };
-            } else if (k.startsWith('gem_f_item_') && v && typeof v.name === 'string') {
-              const cleanItems = [];
-              if (Array.isArray(v.items)) {
-                for (const it of v.items.slice(0, 500)) {
-                  if (!it || typeof it.id !== 'string') continue;
-                  const safeId = foldersCommon
-                    ? foldersCommon.sanitizeConvId(it.id)
-                    : /^[a-zA-Z0-9_-]{3,128}$/.test(it.id.trim())
-                      ? it.id.trim()
-                      : null;
-                  if (!safeId) continue;
-                  const safePath = foldersCommon
-                    ? foldersCommon.normalizeGeminiPath(it.path, safeId)
-                    : typeof it.path === 'string' &&
-                        /^\/(?!\/)(?:app|gem)\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(
-                          it.path.trim()
-                        )
-                      ? it.path.trim()
-                      : `/app/${safeId}`;
-                  if (!safePath) continue;
-                  cleanItems.push({
-                    id: safeId,
-                    title: String(it.title || 'Untitled chat').trim().slice(0, 90),
-                    path: safePath
-                  });
-                }
-              }
-              sanitized[k] = {
-                id: typeof v.id === 'string' ? v.id.slice(0, 64) : k.slice('gem_f_item_'.length),
-                acc: foldersCommon
-                  ? foldersCommon.sanitizeAccountKey(v.acc)
-                  : typeof v.acc === 'string' && /^\d+$/.test(v.acc)
-                    ? v.acc
-                    : '0',
-                name: v.name.trim().slice(0, 60) || 'Folder',
-                color: typeof v.color === 'string' && /^#[0-9a-f]{6}$/i.test(v.color) ? v.color.toLowerCase() : '#3b82f6',
-                items: cleanItems
-              };
-              importedFolders++;
-            }
-          }
-
-          if (Object.keys(sanitized).length === 0) {
-            if (foldersBackupMeta) foldersBackupMeta.textContent = 'Invalid or empty folders JSON file.';
+          if (!foldersCommon || typeof foldersCommon.mergeImportedFoldersPayload !== 'function') {
+            if (foldersBackupMeta) foldersBackupMeta.textContent = 'Import helper unavailable.';
             return;
           }
 
-          getFolderSyncStorage().set(sanitized, () => {
+          const syncArea = getFolderSyncStorage();
+          syncArea.get(null, (existingAll) => {
             if (chrome.runtime.lastError) {
-              if (foldersBackupMeta) foldersBackupMeta.textContent = 'Import failed (storage quota exceeded).';
+              if (foldersBackupMeta) foldersBackupMeta.textContent = 'Could not read existing folders.';
               return;
             }
-            if (foldersBackupMeta) {
-              foldersBackupMeta.textContent = `Imported ${importedFolders} folder${importedFolders > 1 ? 's' : ''}!`;
-              setTimeout(refreshFoldersBackupSummary, 2200);
+
+            const {
+              payload,
+              importedFolders,
+              importedChats,
+              skippedOversizedChats
+            } = foldersCommon.mergeImportedFoldersPayload(existingAll || {}, parsed);
+
+            if (importedFolders === 0) {
+              if (foldersBackupMeta) foldersBackupMeta.textContent = 'Invalid or empty folders JSON file.';
+              return;
             }
+
+            if (Object.keys(payload).length === 0) {
+              if (foldersBackupMeta) {
+                foldersBackupMeta.textContent =
+                  skippedOversizedChats > 0
+                    ? `No new chats imported (${skippedOversizedChats} skipped: 8 KB folder limit).`
+                    : 'All imported folders and chats are already present.';
+                setTimeout(refreshFoldersBackupSummary, 2400);
+              }
+              return;
+            }
+
+            syncArea.set(payload, () => {
+              if (chrome.runtime.lastError) {
+                if (foldersBackupMeta) foldersBackupMeta.textContent = 'Import failed (storage quota exceeded).';
+                return;
+              }
+              if (foldersBackupMeta) {
+                const folderPart = `${importedFolders} folder${importedFolders === 1 ? '' : 's'}`;
+                const chatPart = `${importedChats} chat${importedChats === 1 ? '' : 's'}`;
+                const skipPart =
+                  skippedOversizedChats > 0
+                    ? ` (${skippedOversizedChats} skipped: 8 KB limit)`
+                    : '';
+                foldersBackupMeta.textContent = `Merged ${folderPart}, ${chatPart}${skipPart}!`;
+                setTimeout(refreshFoldersBackupSummary, 2600);
+              }
+            });
           });
         } catch (_) {
           if (foldersBackupMeta) foldersBackupMeta.textContent = 'Could not parse JSON file.';

@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 12;
+  const FOLDERS_VERSION = 13;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -17,7 +17,9 @@
   if (!common) return;
 
   const {
+    EMAIL_META_PREFIX,
     ITEM_PREFIX,
+    LOCAL_EMAIL_COLLAPSED_PREFIX,
     LOCAL_ACCOUNT_MAP_KEY,
     MAX_SYNC_ITEM_BYTES,
     FOLDER_COLORS,
@@ -30,7 +32,9 @@
     sanitizeTitle: commonSanitizeTitle,
     isValidHexColor,
     normalizeAccountEmail,
-    isEmailAccountKey,
+    normalizeHashedAccountKey,
+    hashAccountEmail,
+    isHashedAccountKey,
     sanitizeAccountIndex,
     sanitizeAccountKey,
     getMetaKeyForAccount,
@@ -145,61 +149,90 @@
     return getLocalCollapsedKeyForAccount(acc);
   }
 
-  async function readCachedAccountEmail(accIdx) {
+  async function readCachedAccountKey(accIdx) {
     const safeIdx = sanitizeAccountIndex(accIdx);
     const res = await commonStorageGet(chrome.storage.local, [LOCAL_ACCOUNT_MAP_KEY]);
     const map = res[LOCAL_ACCOUNT_MAP_KEY];
     if (!map || typeof map !== 'object') return null;
-    return normalizeAccountEmail(map[safeIdx]);
+    const rawVal = map[safeIdx];
+    const hashed = normalizeHashedAccountKey(rawVal);
+    if (hashed) return hashed;
+    // Seamlessly upgrade any legacy cached plaintext email to its opaque hash
+    const legacyHash = hashAccountEmail(rawVal);
+    if (legacyHash) {
+      saveCachedAccountKey(safeIdx, legacyHash);
+      return legacyHash;
+    }
+    return null;
   }
 
-  async function saveCachedAccountEmail(accIdx, email) {
+  async function saveCachedAccountKey(accIdx, hashedKey) {
     const safeIdx = sanitizeAccountIndex(accIdx);
-    const cleanEmail = normalizeAccountEmail(email);
-    if (!cleanEmail) return;
+    const cleanHash = normalizeHashedAccountKey(hashedKey);
+    if (!cleanHash) return;
     const res = await commonStorageGet(chrome.storage.local, [LOCAL_ACCOUNT_MAP_KEY]);
     const existing =
       res[LOCAL_ACCOUNT_MAP_KEY] && typeof res[LOCAL_ACCOUNT_MAP_KEY] === 'object'
         ? { ...res[LOCAL_ACCOUNT_MAP_KEY] }
         : {};
-    if (existing[safeIdx] === cleanEmail) return;
-    existing[safeIdx] = cleanEmail;
+    if (existing[safeIdx] === cleanHash) return;
+    existing[safeIdx] = cleanHash;
     await commonStorageSet(chrome.storage.local, { [LOCAL_ACCOUNT_MAP_KEY]: existing });
   }
 
-  function migrateLegacyAccountIfNeeded(numericIdx, emailKey) {
+  function migrateLegacyAccountIfNeeded(numericIdx, hashedAccountKey, rawEmailForCleanup = null) {
     const safeIdx = sanitizeAccountIndex(numericIdx);
-    const cleanEmail = normalizeAccountEmail(emailKey);
-    if (!cleanEmail) return Promise.resolve(false);
+    const cleanHash = normalizeHashedAccountKey(hashedAccountKey);
+    const cleanLegacyEmail = normalizeAccountEmail(rawEmailForCleanup);
+    if (!cleanHash) return Promise.resolve(false);
 
     const job = async () => {
-      const legacyMetaKey = getMetaKeyForAccount(safeIdx);
-      const emailMetaKey = getMetaKeyForAccount(cleanEmail);
-      const metaRes = await storageGet([legacyMetaKey, emailMetaKey]);
-      const legacyMeta = metaRes[legacyMetaKey];
-      if (!legacyMeta || typeof legacyMeta !== 'object') return false;
+      const legacyNumericMetaKey = getMetaKeyForAccount(safeIdx);
+      const legacyEmailMetaKey = cleanLegacyEmail ? `${EMAIL_META_PREFIX}${cleanLegacyEmail}` : null;
+      const targetMetaKey = getMetaKeyForAccount(cleanHash);
+      const keysToFetch = [legacyNumericMetaKey, targetMetaKey];
+      if (legacyEmailMetaKey) keysToFetch.push(legacyEmailMetaKey);
 
-      const legacyOrder = Array.isArray(legacyMeta.order)
-        ? legacyMeta.order.filter((id) => typeof id === 'string')
-        : [];
+      const metaRes = await storageGet(keysToFetch);
+      const legacySources = [];
+      for (const mk of [legacyEmailMetaKey, legacyNumericMetaKey]) {
+        if (!mk) continue;
+        const meta = metaRes[mk];
+        if (meta && typeof meta === 'object') {
+          legacySources.push({
+            metaKey: mk,
+            order: Array.isArray(meta.order) ? meta.order.filter((id) => typeof id === 'string') : []
+          });
+        }
+      }
+      if (legacySources.length === 0) return false;
+
+      const legacyOrder = [];
+      const legacyKeysToRemove = [];
+      for (const src of legacySources) {
+        legacyKeysToRemove.push(src.metaKey);
+        for (const id of src.order) {
+          if (!legacyOrder.includes(id)) legacyOrder.push(id);
+        }
+      }
       if (legacyOrder.length === 0) {
-        await storageRemove([legacyMetaKey]);
+        await storageRemove(legacyKeysToRemove);
         return false;
       }
 
-      const emailMeta = metaRes[emailMetaKey];
-      const existingEmailOrder = Array.isArray(emailMeta?.order)
-        ? emailMeta.order.filter((id) => typeof id === 'string')
+      const targetMeta = metaRes[targetMetaKey];
+      const existingTargetOrder = Array.isArray(targetMeta?.order)
+        ? targetMeta.order.filter((id) => typeof id === 'string')
         : [];
 
-      const allIds = [...new Set([...existingEmailOrder, ...legacyOrder])];
+      const allIds = [...new Set([...existingTargetOrder, ...legacyOrder])];
       const itemsRes = await storageGet(allIds.map(getItemKey));
 
       const nextOrder = [];
       const folderById = new Map();
       const folderByNormName = new Map();
       const dirtyFolderIds = new Set();
-      const keysToRemove = [legacyMetaKey];
+      const keysToRemove = [...legacyKeysToRemove];
 
       const sanitizeFolderRecord = (folderId, raw) => {
         if (!raw || typeof raw !== 'object' || !raw.name) return null;
@@ -219,14 +252,14 @@
         }
         return {
           id: folderId,
-          acc: cleanEmail,
+          acc: cleanHash,
           name: sanitizeTitle(raw.name).slice(0, 60) || 'Folder',
           color: sanitizeColor(raw.color),
           items: cleanItems
         };
       };
 
-      for (const fid of existingEmailOrder) {
+      for (const fid of existingTargetOrder) {
         const rec = sanitizeFolderRecord(fid, itemsRes[getItemKey(fid)]);
         if (!rec) continue;
         nextOrder.push(fid);
@@ -268,7 +301,7 @@
       }
 
       const payload = {
-        [emailMetaKey]: {
+        [targetMetaKey]: {
           v: 1,
           order: nextOrder
         }
@@ -286,26 +319,34 @@
       const writeRes = await storageSet(payload);
       if (!writeRes.ok) return false;
 
-      // Only remove legacy keys after the email-keyed data is safely persisted
+      // Only remove legacy keys after the hashed-account data is safely persisted
       await storageRemove(keysToRemove);
 
-      // Migrate device-local collapsed state too
-      const legacyCollapsedKey = getLocalCollapsedKeyForAccount(safeIdx);
-      const emailCollapsedKey = getLocalCollapsedKeyForAccount(cleanEmail);
-      const collapsedRes = await commonStorageGet(chrome.storage.local, [
-        legacyCollapsedKey,
-        emailCollapsedKey
-      ]);
-      const legacyCollapsed = collapsedRes[legacyCollapsedKey];
-      if (legacyCollapsed && typeof legacyCollapsed === 'object') {
-        const mergedCollapsed = {
-          ...legacyCollapsed,
-          ...(collapsedRes[emailCollapsedKey] && typeof collapsedRes[emailCollapsedKey] === 'object'
-            ? collapsedRes[emailCollapsedKey]
-            : {})
-        };
-        await commonStorageSet(chrome.storage.local, { [emailCollapsedKey]: mergedCollapsed });
-        await commonStorageRemove(chrome.storage.local, [legacyCollapsedKey]);
+      // Migrate device-local collapsed state too (numeric & legacy plaintext email)
+      const legacyNumericCollapsedKey = getLocalCollapsedKeyForAccount(safeIdx);
+      const legacyEmailCollapsedKey = cleanLegacyEmail
+        ? `${LOCAL_EMAIL_COLLAPSED_PREFIX}${cleanLegacyEmail}`
+        : null;
+      const targetCollapsedKey = getLocalCollapsedKeyForAccount(cleanHash);
+      const collapsedKeys = [legacyNumericCollapsedKey, targetCollapsedKey];
+      if (legacyEmailCollapsedKey) collapsedKeys.push(legacyEmailCollapsedKey);
+
+      const collapsedRes = await commonStorageGet(chrome.storage.local, collapsedKeys);
+      const mergedCollapsed = {};
+      const collapsedKeysToRemove = [];
+      for (const ck of [legacyNumericCollapsedKey, legacyEmailCollapsedKey]) {
+        if (!ck) continue;
+        if (collapsedRes[ck] && typeof collapsedRes[ck] === 'object') {
+          Object.assign(mergedCollapsed, collapsedRes[ck]);
+          collapsedKeysToRemove.push(ck);
+        }
+      }
+      if (collapsedKeysToRemove.length > 0) {
+        if (collapsedRes[targetCollapsedKey] && typeof collapsedRes[targetCollapsedKey] === 'object') {
+          Object.assign(mergedCollapsed, collapsedRes[targetCollapsedKey]);
+        }
+        await commonStorageSet(chrome.storage.local, { [targetCollapsedKey]: mergedCollapsed });
+        await commonStorageRemove(chrome.storage.local, collapsedKeysToRemove);
       }
 
       return true;
@@ -320,20 +361,21 @@
     const myResolveGen = ++accountResolveGen;
     activeAccountIndex = sanitizeAccountIndex(getActiveAccountIndex());
 
-    const detectedNow = normalizeAccountEmail(getActiveAccountEmail());
-    if (detectedNow) {
-      activeAccountKey = detectedNow;
-      saveCachedAccountEmail(activeAccountIndex, detectedNow);
-      await migrateLegacyAccountIfNeeded(activeAccountIndex, detectedNow);
+    const detectedEmailNow = normalizeAccountEmail(getActiveAccountEmail());
+    const detectedHashNow = hashAccountEmail(detectedEmailNow);
+    if (detectedHashNow) {
+      activeAccountKey = detectedHashNow;
+      saveCachedAccountKey(activeAccountIndex, detectedHashNow);
+      await migrateLegacyAccountIfNeeded(activeAccountIndex, detectedHashNow, detectedEmailNow);
       if (tornDown || myResolveGen !== accountResolveGen) return;
       await loadFoldersForAccount(activeAccountKey);
       return;
     }
 
-    const cachedEmail = await readCachedAccountEmail(activeAccountIndex);
+    const cachedKey = await readCachedAccountKey(activeAccountIndex);
     if (tornDown || myResolveGen !== accountResolveGen) return;
 
-    activeAccountKey = cachedEmail || activeAccountIndex;
+    activeAccountKey = cachedKey || activeAccountIndex;
     await loadFoldersForAccount(activeAccountKey);
     if (tornDown || myResolveGen !== accountResolveGen || !waitForCondition) return;
 
@@ -345,15 +387,20 @@
     ).then(async (lateResult) => {
       if (tornDown || myResolveGen !== accountResolveGen || lateResult === '__abort__') return;
 
-      const normalizedLate = normalizeAccountEmail(lateResult);
-      if (!normalizedLate) return;
+      const normalizedLateEmail = normalizeAccountEmail(lateResult);
+      const lateHash = hashAccountEmail(normalizedLateEmail);
+      if (!lateHash) return;
 
-      saveCachedAccountEmail(activeAccountIndex, normalizedLate);
-      const migrated = await migrateLegacyAccountIfNeeded(activeAccountIndex, normalizedLate);
+      saveCachedAccountKey(activeAccountIndex, lateHash);
+      const migrated = await migrateLegacyAccountIfNeeded(
+        activeAccountIndex,
+        lateHash,
+        normalizedLateEmail
+      );
       if (tornDown || myResolveGen !== accountResolveGen) return;
 
-      if (normalizedLate !== activeAccountKey || migrated) {
-        activeAccountKey = normalizedLate;
+      if (lateHash !== activeAccountKey || migrated) {
+        activeAccountKey = lateHash;
         await loadFoldersForAccount(activeAccountKey);
       }
     });
@@ -1290,7 +1337,7 @@
                   fromFolderId: folder.id
                 })
               );
-              const fullUrl = buildGeminiBookmarkUrl(activeAccountKey, item.path, item.id);
+              const fullUrl = buildGeminiBookmarkUrl(activeAccountIndex, item.path, item.id);
               if (fullUrl) {
                 e.dataTransfer.setData('text/uri-list', fullUrl);
                 e.dataTransfer.setData('text/plain', fullUrl);
@@ -1929,7 +1976,7 @@
           if (!liveInfo) return;
           e.dataTransfer.effectAllowed = 'copyMove';
           e.dataTransfer.setData(DRAG_MIME, JSON.stringify(liveInfo));
-          const fullUrl = buildGeminiBookmarkUrl(activeAccountKey, liveInfo.path, liveInfo.id);
+          const fullUrl = buildGeminiBookmarkUrl(activeAccountIndex, liveInfo.path, liveInfo.id);
           if (fullUrl) {
             e.dataTransfer.setData('text/uri-list', fullUrl);
             e.dataTransfer.setData('text/plain', fullUrl);
@@ -2192,7 +2239,7 @@
 
   function handleSpaNavigation() {
     const nextIdx = sanitizeAccountIndex(getActiveAccountIndex());
-    if (nextIdx !== activeAccountIndex || (!isEmailAccountKey(activeAccountKey) && getActiveAccountEmail())) {
+    if (nextIdx !== activeAccountIndex || (!isHashedAccountKey(activeAccountKey) && getActiveAccountEmail())) {
       resolveActiveAccountAndLoad();
     } else if (foldersEnabled) {
       // Lightweight in-place active highlight update instead of double full DOM rebuild
@@ -2302,7 +2349,7 @@
   };
 
   // --- Init ---
-  log('folders.js v10 initialized on', window.location.href);
+  log('folders.js v13 initialized on', window.location.href);
   chrome.storage.local.get([STORAGE_KEY], (res) => {
     if (tornDown) return;
     if (!chrome.runtime.lastError && res) {

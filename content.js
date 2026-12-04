@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 5;
+  const CONTENT_VERSION = 6;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -237,8 +237,9 @@
       collapsedCircleWidget.addEventListener('mouseenter', () => {
         if (latestUsageData) {
           renderUsageInterface();
+        } else {
+          loadPersistedUsageData();
         }
-        loadPersistedUsageData();
       });
     }
 
@@ -507,6 +508,23 @@
     document.body.appendChild(modalBackdropElement);
   }
 
+  function syncModalQuotaSelects(refreshInterval, promptRefreshThreshold) {
+    const intervalEl = document.getElementById('gem-modal-interval-select');
+    if (intervalEl && refreshInterval !== undefined) {
+      const targetVal = String(refreshInterval);
+      if (intervalEl.value !== targetVal) {
+        intervalEl.value = targetVal;
+      }
+    }
+    const promptEl = document.getElementById('gem-modal-prompt-select');
+    if (promptEl && promptRefreshThreshold !== undefined) {
+      const targetVal = String(promptRefreshThreshold);
+      if (promptEl.value !== targetVal) {
+        promptEl.value = targetVal;
+      }
+    }
+  }
+
   function updateModalPromptProgress(counter, threshold) {
     const progressEl = document.getElementById('gem-modal-prompt-progress');
     if (!progressEl) return;
@@ -629,12 +647,20 @@
       accountIndicatorElement.textContent = `/u/${activeAccountIndex}`;
     }
 
-    chrome.storage.local.get(['promptCounter', 'promptRefreshThreshold'], (res) => {
-      if (chrome.runtime.lastError) return;
-      const threshold =
-        res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
-      updateModalPromptProgress(res.promptCounter || 0, threshold);
-    });
+    chrome.storage.local.get(
+      ['refreshInterval', 'promptCounter', 'promptRefreshThreshold'],
+      (res) => {
+        if (chrome.runtime.lastError) return;
+        const intervalVal = res.refreshInterval !== undefined ? parseInt(res.refreshInterval, 10) : 0;
+        const threshold =
+          res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
+        syncModalQuotaSelects(
+          isNaN(intervalVal) ? 0 : intervalVal,
+          isNaN(threshold) ? 3 : threshold
+        );
+        updateModalPromptProgress(res.promptCounter || 0, isNaN(threshold) ? 3 : threshold);
+      }
+    );
   }
 
   // --- Scoped Prompt Completion Observer (Zero streaming CPU overhead) ---
@@ -965,13 +991,24 @@
       loadPersistedUsageData();
     }
 
-    if (changes.promptCounter || changes.promptRefreshThreshold) {
-      chrome.storage.local.get(['promptCounter', 'promptRefreshThreshold'], (res) => {
-        if (tornDown || chrome.runtime.lastError) return;
-        const threshold =
-          res.promptRefreshThreshold !== undefined ? parseInt(res.promptRefreshThreshold, 10) : 3;
-        updateModalPromptProgress(res.promptCounter || 0, threshold);
-      });
+    if (changes.refreshInterval || changes.promptCounter || changes.promptRefreshThreshold) {
+      chrome.storage.local.get(
+        ['refreshInterval', 'promptCounter', 'promptRefreshThreshold'],
+        (res) => {
+          if (tornDown || chrome.runtime.lastError) return;
+          const intervalVal =
+            res.refreshInterval !== undefined ? parseInt(res.refreshInterval, 10) : 0;
+          const threshold =
+            res.promptRefreshThreshold !== undefined
+              ? parseInt(res.promptRefreshThreshold, 10)
+              : 3;
+          syncModalQuotaSelects(
+            isNaN(intervalVal) ? 0 : intervalVal,
+            isNaN(threshold) ? 3 : threshold
+          );
+          updateModalPromptProgress(res.promptCounter || 0, isNaN(threshold) ? 3 : threshold);
+        }
+      );
     }
   }
 

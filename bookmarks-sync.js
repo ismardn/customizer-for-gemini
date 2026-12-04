@@ -416,9 +416,14 @@
     for (const mk of Object.keys(all)) {
       const acc = parseAccountKeyFromMetaKey(mk);
       if (!acc) continue;
+      if (!accounts[acc]) {
+        accounts[acc] = { folders: [] };
+      }
+      const existingFolders = accounts[acc].folders;
+      const seenFolderIds = new Set(existingFolders.map((f) => f.id));
       const order = Array.isArray(all[mk]?.order) ? all[mk].order : [];
-      const folders = [];
       for (const fid of order) {
+        if (seenFolderIds.has(fid)) continue;
         const raw = all[`${ITEM_PREFIX}${fid}`];
         if (!raw || typeof raw !== 'object' || !raw.name) continue;
         const cleanItems = [];
@@ -435,17 +440,29 @@
             });
           }
         }
-        folders.push({
+        const folderName = sanitizeTitle(raw.name, 60) || 'Folder';
+        const sameName = existingFolders.find((f) => normalizeName(f.name) === normalizeName(folderName));
+        if (sameName) {
+          const seenItemIds = new Set(sameName.items.map((it) => it.id));
+          for (const it of cleanItems) {
+            if (!seenItemIds.has(it.id)) {
+              seenItemIds.add(it.id);
+              sameName.items.push(it);
+            }
+          }
+          continue;
+        }
+        seenFolderIds.add(fid);
+        existingFolders.push({
           id: fid,
           acc,
-          name: sanitizeTitle(raw.name, 60) || 'Folder',
+          name: folderName,
           color: isValidHexColor(raw.color)
             ? raw.color.toLowerCase()
-            : pickDeterministicColor(raw.name, folders.length),
+            : pickDeterministicColor(raw.name, existingFolders.length),
           items: cleanItems
         });
       }
-      accounts[acc] = { folders };
     }
 
     return { accounts, rawAll: all };
@@ -901,12 +918,32 @@
       const existingAccNodes = rootChildren.filter((n) => !n.url);
       const existingConfigNodes = rootChildren.filter((n) => isSettingsBookmarkUrl(n.url));
 
-      // Index existing account folders (email or legacy u\d+); NEVER delete unknown personal subfolders inside "•"
+      // Index existing account folders (hashed a_<hex>, legacy email, or u\d+); NEVER delete unknown personal subfolders inside "•"
       const accNodeByKey = new Map();
+      const duplicateAccNodes = [];
       for (const node of existingAccNodes) {
         const key = parseAccountKeyFromBookmarkFolderTitle(node.title);
-        if (key && !accNodeByKey.has(key)) {
+        if (!key) continue;
+        const desiredTitle = getBookmarkAccountFolderTitle(key);
+        const existing = accNodeByKey.get(key);
+        if (!existing) {
           accNodeByKey.set(key, node);
+        } else if (node.title === desiredTitle && existing.title !== desiredTitle) {
+          duplicateAccNodes.push(existing);
+          accNodeByKey.set(key, node);
+        } else {
+          duplicateAccNodes.push(node);
+        }
+      }
+
+      for (const dupAcc of duplicateAccNodes) {
+        const hasPersonal = (dupAcc.children || []).some((ch) =>
+          ch.url ? !parseGeminiConversationUrl(ch.url) : folderContainsPersonalBookmarks(ch)
+        );
+        if (!hasPersonal) {
+          try {
+            await chrome.bookmarks.removeTree(dupAcc.id);
+          } catch (_) {}
         }
       }
 

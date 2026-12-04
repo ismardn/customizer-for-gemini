@@ -23,6 +23,21 @@ const memorySessionState = {
 
 let promptCounterQueue = Promise.resolve();
 
+function ensureSessionStorageAccessLevel() {
+  if (chrome.storage?.session?.setAccessLevel) {
+    try {
+      const maybePromise = chrome.storage.session.setAccessLevel({
+        accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS'
+      });
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+    } catch (_) {}
+  }
+}
+
+ensureSessionStorageAccessLevel();
+
 function getSessionState() {
   return new Promise((resolve) => {
     if (chrome.storage && chrome.storage.session) {
@@ -269,7 +284,7 @@ async function injectCustomizerIntoOpenTabs() {
         func: () =>
           Boolean(
             getComputedStyle(document.documentElement)
-              .getPropertyValue('--gem-tracker-bg')
+              .getPropertyValue('--gem-tracker-modal-bg')
               .trim()
           )
       });
@@ -351,19 +366,62 @@ chrome.tabs.onRemoved.addListener((closedTabId) => {
   });
 });
 
-function ensureBookmarksSyncAlarm() {
-  if (!chrome.alarms) return;
+async function isBookmarksSyncActive() {
+  const local = await getLocalStorage(['customizerSettings']);
+  const enabled = Boolean(local.customizerSettings?.folders?.bookmarksSyncEnabled);
+  if (!enabled) return false;
+  if (!chrome.permissions?.contains) return Boolean(chrome.bookmarks);
+  return new Promise((resolve) => {
+    chrome.permissions.contains({ permissions: ['bookmarks'] }, (granted) => {
+      resolve(Boolean(!chrome.runtime.lastError && granted));
+    });
+  });
+}
+
+async function syncBookmarksPeriodicAlarm(explicitEnabled = null) {
+  if (!chrome.alarms) return false;
+  let shouldRun = false;
+  if (explicitEnabled === false) {
+    shouldRun = false;
+  } else {
+    shouldRun = await isBookmarksSyncActive();
+  }
+
+  if (!shouldRun) {
+    chrome.alarms.clear(BOOKMARKS_SYNC_ALARM_NAME, () => {
+      void chrome.runtime.lastError;
+    });
+    return false;
+  }
+
   chrome.alarms.get(BOOKMARKS_SYNC_ALARM_NAME, (existing) => {
     if (chrome.runtime.lastError || existing) return;
     chrome.alarms.create(BOOKMARKS_SYNC_ALARM_NAME, {
       periodInMinutes: BOOKMARKS_SYNC_PERIOD_MINUTES
     });
   });
+  return true;
+}
+
+if (chrome.permissions?.onAdded) {
+  chrome.permissions.onAdded.addListener((permissions) => {
+    if (permissions?.permissions?.includes('bookmarks')) {
+      syncBookmarksPeriodicAlarm();
+    }
+  });
+}
+
+if (chrome.permissions?.onRemoved) {
+  chrome.permissions.onRemoved.addListener((permissions) => {
+    if (permissions?.permissions?.includes('bookmarks')) {
+      syncBookmarksPeriodicAlarm(false);
+    }
+  });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
+  ensureSessionStorageAccessLevel();
   injectCustomizerIntoOpenTabs();
-  ensureBookmarksSyncAlarm();
 
   getLocalStorage([
     'refreshInterval',
@@ -392,7 +450,8 @@ chrome.runtime.onInstalled.addListener(() => {
     if (Object.keys(updates).length > 0) {
       await setLocalStorage(updates);
     }
-    if (bookmarksSync) {
+    const syncActive = await syncBookmarksPeriodicAlarm();
+    if (syncActive && bookmarksSync) {
       bookmarksSync.attachBookmarkListeners();
       bookmarksSync.runSync('merge');
     }
@@ -408,11 +467,13 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  ensureBookmarksSyncAlarm();
-  if (bookmarksSync) {
-    bookmarksSync.attachBookmarkListeners();
-    bookmarksSync.runSync('merge');
-  }
+  ensureSessionStorageAccessLevel();
+  syncBookmarksPeriodicAlarm().then((syncActive) => {
+    if (syncActive && bookmarksSync) {
+      bookmarksSync.attachBookmarkListeners();
+      bookmarksSync.runSync('merge');
+    }
+  });
   getLocalStorage([
     'refreshInterval',
     'last_updated',
@@ -448,10 +509,12 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === BOOKMARKS_SYNC_ALARM_NAME) {
-    if (bookmarksSync) {
-      bookmarksSync.attachBookmarkListeners();
-      bookmarksSync.runSync('merge');
-    }
+    syncBookmarksPeriodicAlarm().then((syncActive) => {
+      if (syncActive && bookmarksSync) {
+        bookmarksSync.attachBookmarkListeners();
+        bookmarksSync.runSync('merge');
+      }
+    });
     return;
   }
 
@@ -499,6 +562,13 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     const nextVal = changes.refreshInterval.newValue;
     if (nextVal !== prevVal) {
       scheduleNextAlarm(nextVal);
+    }
+  }
+  if (areaName === 'local' && changes.customizerSettings) {
+    const prevSync = Boolean(changes.customizerSettings.oldValue?.folders?.bookmarksSyncEnabled);
+    const nextSync = Boolean(changes.customizerSettings.newValue?.folders?.bookmarksSyncEnabled);
+    if (nextSync !== prevSync) {
+      syncBookmarksPeriodicAlarm(nextSync);
     }
   }
 });
@@ -628,6 +698,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false, error: 'sync_module_unavailable' });
       return true;
     }
+    syncBookmarksPeriodicAlarm();
     bookmarksSync.attachBookmarkListeners();
     bookmarksSync
       .runSync(message.mode || 'merge')

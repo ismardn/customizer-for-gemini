@@ -140,8 +140,8 @@ describe('bookmarks-sync.js', () => {
     });
   });
 
-  it('pushes folders and customized settings using the explicit configuration URL prefix', async (t) => {
-    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+  it('pushes folders and customized settings using the explicit configuration URL prefix (hashing email keys)', async (t) => {
+    const { env, chrome, settingsLib, sync } = createSyncEnv(t, {
       localStorage: {
         customizerSettings: {
           schemaVersion: 12,
@@ -162,6 +162,7 @@ describe('bookmarks-sync.js', () => {
         }
       }
     });
+    const aliceHash = env.context.GeminiFoldersCommon.hashAccountEmail('alice@gmail.com');
 
     const res = toHost(await sync.runSync('push'));
     assert.deepStrictEqual(res, { ok: true, mode: 'push', settingsUpdated: false });
@@ -185,15 +186,16 @@ describe('bookmarks-sync.js', () => {
     assert.equal(payload.s.folders.bookmarksSyncEnabled, undefined); // device-local field stripped
     assert.equal(payload.s.ui.activePopupTab, undefined); // device-local field stripped
     assert.deepStrictEqual(payload.q, { ri: 15, pt: 5 });
-    assert.equal(payload.c['alice@gmail.com'].work, '#10b981');
+    assert.equal(payload.c[aliceHash].work, '#10b981');
+    assert.equal(payload.c['alice@gmail.com'], undefined);
 
-    const accNode = root.children.find((c) => c.title === 'alice@gmail.com');
-    assert.ok(accNode, 'Account folder should use email title');
+    const accNode = root.children.find((c) => c.title === aliceHash);
+    assert.ok(accNode, 'Account folder should use opaque hashed title without plaintext email');
     assert.equal(accNode.children.length, 1);
     assert.equal(accNode.children[0].title, 'Work');
     assert.equal(
       accNode.children[0].children[0].url,
-      'https://gemini.google.com/app/conv_123?authuser=alice@gmail.com'
+      'https://gemini.google.com/app/conv_123'
     );
     assert.ok(settingsLib);
   });
@@ -377,8 +379,8 @@ describe('bookmarks-sync.js', () => {
     assert.equal(payload.s.chatWidth.percent, 60);
   });
 
-  it('merges local and remote folders/chats bidirectionally without losing items', async (t) => {
-    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+  it('merges local and remote folders/chats bidirectionally without losing items and migrates legacy email bookmarks', async (t) => {
+    const { env, chrome, settingsLib, sync } = createSyncEnv(t, {
       syncStorage: {
         'gem_f_meta_e_alice@gmail.com': { v: 1, order: ['f_local'] },
         gem_f_item_f_local: {
@@ -388,6 +390,7 @@ describe('bookmarks-sync.js', () => {
         }
       }
     });
+    const aliceHash = env.context.GeminiFoldersCommon.hashAccountEmail('alice@gmail.com');
 
     await chrome.storage.local.set({
       customizerSettings: makeDefaultSettings(settingsLib, {
@@ -395,7 +398,7 @@ describe('bookmarks-sync.js', () => {
       })
     });
 
-    // Remote bookmarks have another chat in "Work" plus a brand-new "Personal" folder
+    // Legacy remote bookmarks have plaintext email folder + ?authuser= URLs
     const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
     const accNode = await chrome.bookmarks.create({
       parentId: rootNode.id,
@@ -420,7 +423,9 @@ describe('bookmarks-sync.js', () => {
     assert.equal(res.chatCount, 3);
 
     const syncDump = chrome.storage.sync.dump();
-    const meta = syncDump['gem_f_meta_e_alice@gmail.com'];
+    assert.equal(syncDump['gem_f_meta_e_alice@gmail.com'], undefined, 'Legacy plaintext email meta key should be migrated away');
+    const meta = syncDump[`gem_f_meta_${aliceHash}`];
+    assert.ok(meta);
     assert.equal(meta.order.length, 2);
 
     const folders = meta.order.map((fid) => syncDump[`gem_f_item_${fid}`]);
@@ -436,6 +441,14 @@ describe('bookmarks-sync.js', () => {
       personalFolder.items.map((it) => it.id),
       ['chat_remote_3']
     );
+
+    // Bookmark folder title & chat URLs were migrated to opaque hashed key without plaintext email
+    const rootAfter = await getSyncRootSubtree(chrome);
+    assert.equal(rootAfter.children.find((c) => c.title === 'alice@gmail.com'), undefined);
+    const migratedAcc = rootAfter.children.find((c) => c.title === aliceHash);
+    assert.ok(migratedAcc);
+    const allUrls = migratedAcc.children.flatMap((f) => (f.children || []).map((ch) => ch.url));
+    assert.ok(allUrls.every((u) => !u.includes('alice@gmail.com') && !u.includes('authuser=')));
   });
 
   it('never wipes local folders on pull if the "•" root bookmark folder is missing', async (t) => {
