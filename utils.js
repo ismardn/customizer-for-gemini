@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 4;
+  const UTILS_VERSION = 5;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -455,14 +455,20 @@
       }
     }
 
-    // Pattern 3: Fallback Date.parse with current year
-    const parsedEpoch = Date.parse(`${cleaned} ${now.getFullYear()}`);
-    if (!isNaN(parsedEpoch)) {
-      const target = new Date(parsedEpoch);
-      if (target.getTime() < now.getTime() - 24 * 3600 * 1000) {
-        target.setFullYear(now.getFullYear() + 1);
+    // Pattern 3: Fallback Date.parse with current year (only when input actually contains date tokens,
+    // because V8's Date.parse("garbage 2026") parses the bare appended year as Jan 1!)
+    const hasDateToken =
+      /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i.test(cleaned) ||
+      /\d{1,4}[-/]\d{1,2}/.test(cleaned);
+    if (hasDateToken) {
+      const parsedEpoch = Date.parse(`${cleaned} ${now.getFullYear()}`);
+      if (!isNaN(parsedEpoch)) {
+        const target = new Date(parsedEpoch);
+        if (target.getTime() < now.getTime() - 24 * 3600 * 1000) {
+          target.setFullYear(now.getFullYear() + 1);
+        }
+        return target.getTime();
       }
-      return target.getTime();
     }
 
     return null;

@@ -83,4 +83,5 @@ Test suites live under `tests/` and cover:
 - `tests/settings.test.mjs` — schema merging, `chatWidth` clamping (25%–100%), presets (including `Royal Dark`), hex/opacity & auto-contrast helpers.
 - `tests/folders-common.test.mjs` — account key & email normalization, Gemini URL parsing/building, UTF-8 sync sizing, and storage wrappers.
 - `tests/utils.test.mjs` — multilingual quota reset date parsing, 5h/weekly elapsed percentages, account detection, and `debounce`.
-- `tests/bookmarks-sync.test.mjs` — two-way bookmark sync (`push`/`pull`/`merge`), `about:blank#gem-cfg=` → `about:blank#customizer-for-gemini-configuration=` migration, untouched-default protection, deletion safeguards, and `storage.onChanged` tracking.
+- `tests/customizer.test.mjs` — `documentElement` attributes & CSS variables (`chatWidth`, `hideResponseActions` tied to `quickForkEnabled`, `hideFiledInRecents`, `bubbleStylingEnabled`).
+- `tests/bookmarks-sync.test.mjs` — two-way bookmark sync (`push`/`pull`/`merge`), Base32 case-folding resilience, `about:blank#gem-cfg=` → `about:blank#customizer-for-gemini-configuration=` migration, real-time `bookmarks.onChanged` auto-pull, duplicate root consolidation, untouched-default protection, deletion safeguards, and `storage.onChanged` tracking.

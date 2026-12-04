@@ -1,0 +1,189 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createExtensionSandbox } from './helpers/sandbox.mjs';
+
+function createMockRootElement() {
+  const attrs = new Map();
+  const cssVars = new Map();
+
+  return {
+    attrs,
+    cssVars,
+    setAttribute(name, value) {
+      attrs.set(name, String(value));
+    },
+    getAttribute(name) {
+      return attrs.has(name) ? attrs.get(name) : null;
+    },
+    removeAttribute(name) {
+      attrs.delete(name);
+    },
+    style: {
+      setProperty(prop, value) {
+        cssVars.set(prop, String(value));
+      },
+      removeProperty(prop) {
+        cssVars.delete(prop);
+      },
+      getPropertyValue(prop) {
+        return cssVars.get(prop) || '';
+      }
+    }
+  };
+}
+
+function loadCustomizer(t, initialSettings = {}) {
+  const rootEl = createMockRootElement();
+  const mockDocument = {
+    documentElement: rootEl,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+
+  const env = createExtensionSandbox({
+    scripts: ['utils.js', 'settings.js'],
+    chromeOptions: {
+      localStorage: {
+        customizerSettings: initialSettings
+      }
+    },
+    document: mockDocument,
+    location: {
+      href: 'https://gemini.google.com/app',
+      pathname: '/app',
+      search: ''
+    }
+  });
+  t.after(() => env.cleanup());
+
+  // customizer.js expects window.self === window.top and chrome.runtime.onMessage
+  env.context.window = env.context;
+  env.context.top = env.context;
+  env.context.addEventListener = () => {};
+  env.context.removeEventListener = () => {};
+  env.context.dispatchEvent = () => {};
+  env.chrome.runtime.onMessage = {
+    addListener() {},
+    removeListener() {}
+  };
+
+  env.loadScript('customizer.js');
+  return { rootEl, chrome: env.chrome, env };
+}
+
+describe('customizer.js', () => {
+  it('forces data-gem-hide-response-actions to false when Response Context Menu is disabled', (t) => {
+    const { rootEl, chrome } = loadCustomizer(t, {
+      schemaVersion: 12,
+      modules: { quickForkEnabled: true },
+      fork: { autoRenameModal: true, hideResponseActions: true }
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-hide-response-actions'), 'true');
+
+    // Disabling Response Context Menu must immediately restore native response action icons
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        modules: { quickForkEnabled: false },
+        fork: { autoRenameModal: true, hideResponseActions: true }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-hide-response-actions'), 'false');
+
+    // Re-enabling Response Context Menu restores the saved hideResponseActions preference
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        modules: { quickForkEnabled: true },
+        fork: { autoRenameModal: true, hideResponseActions: true }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-hide-response-actions'), 'true');
+  });
+
+  it('applies clamped chatWidth (25%-100%) and input width attributes', (t) => {
+    const { rootEl, chrome } = loadCustomizer(t, {
+      schemaVersion: 12,
+      chatWidth: { enabled: true, percent: 15, widenInput: true }
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-custom-chat-width'), 'true');
+    assert.equal(rootEl.getAttribute('data-gem-custom-chat-width-input'), 'true');
+    assert.equal(rootEl.style.getPropertyValue('--gem-chat-width'), '25%');
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        chatWidth: { enabled: true, percent: 40, widenInput: false }
+      }
+    });
+    assert.equal(rootEl.style.getPropertyValue('--gem-chat-width'), '40%');
+    assert.equal(rootEl.getAttribute('data-gem-custom-chat-width-input'), 'false');
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        chatWidth: { enabled: false, percent: 40, widenInput: true }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-custom-chat-width'), 'false');
+    assert.equal(rootEl.style.getPropertyValue('--gem-chat-width'), '');
+  });
+
+  it('ties data-gem-hide-filed-recents to foldersEnabled and keeps usageTrackerEnabled independent', (t) => {
+    const { rootEl, chrome } = loadCustomizer(t, {
+      schemaVersion: 12,
+      modules: { usageTrackerEnabled: false, foldersEnabled: true },
+      folders: { hideFiledInRecents: true }
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-usage-enabled'), 'false');
+    assert.equal(rootEl.getAttribute('data-gem-folders-enabled'), 'true');
+    assert.equal(rootEl.getAttribute('data-gem-hide-filed-recents'), 'true');
+    assert.equal(rootEl.getAttribute('data-gem-sidebar-open'), null);
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        modules: { usageTrackerEnabled: false, foldersEnabled: false },
+        folders: { hideFiledInRecents: true }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-folders-enabled'), 'false');
+    assert.equal(rootEl.getAttribute('data-gem-hide-filed-recents'), 'false');
+  });
+
+  it('clears bubble and chatBg CSS variables when bubbleStylingEnabled is turned off', (t) => {
+    const { rootEl, chrome } = loadCustomizer(t, {
+      schemaVersion: 12,
+      modules: { bubbleStylingEnabled: true },
+      chatBg: { enabled: true, color: '#0f0f0f' },
+      bubbles: {
+        user: { enabled: true, bgColor: '#4169e1', opacity: 100, textMode: 'custom', textColor: '#ffffff' }
+      }
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-custom-chat-bg'), 'true');
+    assert.equal(rootEl.style.getPropertyValue('--gem-chat-bg'), '#0f0f0f');
+    assert.equal(rootEl.getAttribute('data-gem-custom-user-bg'), 'true');
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        modules: { bubbleStylingEnabled: false },
+        chatBg: { enabled: true, color: '#0f0f0f' },
+        bubbles: {
+          user: { enabled: true, bgColor: '#4169e1', opacity: 100, textMode: 'custom', textColor: '#ffffff' }
+        }
+      }
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-custom-chat-bg'), 'false');
+    assert.equal(rootEl.style.getPropertyValue('--gem-chat-bg'), '');
+    assert.equal(rootEl.getAttribute('data-gem-custom-user-bg'), 'false');
+    assert.equal(rootEl.style.getPropertyValue('--gem-user-bg'), '');
+  });
+});

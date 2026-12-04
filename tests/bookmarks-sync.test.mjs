@@ -708,4 +708,105 @@ describe('bookmarks-sync.js', () => {
     const payload = decodeConfigPayloadFromUrl(cfgNodes[0].url);
     assert.equal(payload.s.modelSwitcher.defaultModel, 'pro');
   });
+
+  it('auto-pulls updated settings when chrome.bookmarks.onChanged fires from browser sync', async (t) => {
+    const { env, chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700001000000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      }
+    });
+
+    // Initial push creates the "•" root and config bookmark
+    await sync.runSync('push');
+    const root = await getSyncRootSubtree(chrome);
+    const cfgNode = root.children.find((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
+    assert.ok(cfgNode);
+
+    // Advance mock clock past ignoreBookmarkEventsUntil (450ms) so simulated browser sync is processed
+    env.setNow(1700001001000);
+
+    // Simulate Brave/Chrome Sync updating the config bookmark URL from another device
+    const syncedRemote = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 42, widenInput: true },
+      modelSwitcher: { defaultModel: 'pro', defaultThinkingLevel: 'high', showToast: true }
+    });
+    await chrome.bookmarks.update(cfgNode.id, {
+      url: buildConfigUrl({
+        v: 1,
+        t: 1700001005000,
+        s: syncedRemote,
+        c: {},
+        q: { ri: 20, pt: 6 }
+      }).toLowerCase()
+    });
+
+    // triggerDebouncedPull() runs after 700ms
+    await new Promise((r) => setTimeout(r, 850));
+
+    const localDump = chrome.storage.local.dump();
+    assert.equal(localDump.customizerSettings.chatWidth.percent, 42);
+    assert.equal(localDump.customizerSettings.modelSwitcher.defaultModel, 'pro');
+    assert.equal(localDump.customizerSettings.modelSwitcher.defaultThinkingLevel, 'high');
+    assert.equal(localDump.refreshInterval, 20);
+    assert.equal(localDump.promptRefreshThreshold, 6);
+  });
+
+  it('consolidates duplicate "•" root folders during push without losing conversations', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      },
+      syncStorage: {
+        gem_f_meta_u0: { v: 1, order: ['f_main'] },
+        gem_f_item_f_main: {
+          name: 'Dev',
+          color: '#3b82f6',
+          items: [{ id: 'chat_main_1', title: 'Main Chat', path: '/app/chat_main_1' }]
+        }
+      }
+    });
+
+    // Primary root + duplicate root created by Sync race
+    const root1 = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    const acc1 = await chrome.bookmarks.create({ parentId: root1.id, title: 'u0' });
+    const f1 = await chrome.bookmarks.create({ parentId: acc1.id, title: 'Dev' });
+    await chrome.bookmarks.create({
+      parentId: f1.id,
+      title: 'Main Chat',
+      url: 'https://gemini.google.com/u/0/app/chat_main_1'
+    });
+
+    const root2 = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    const acc2 = await chrome.bookmarks.create({ parentId: root2.id, title: 'u0' });
+    const f2 = await chrome.bookmarks.create({ parentId: acc2.id, title: 'Dev' });
+    await chrome.bookmarks.create({
+      parentId: f2.id,
+      title: 'Dup Root Chat',
+      url: 'https://gemini.google.com/u/0/app/chat_dup_2'
+    });
+
+    const res = toHost(await sync.runSync('push'));
+    assert.equal(res.ok, true);
+    assert.ok(settingsLib);
+
+    // Only one "•" root should remain on Bookmarks Bar, containing BOTH chats
+    const tree = await chrome.bookmarks.getTree();
+    const bar = tree[0].children.find((c) => c.id === '1');
+    const roots = bar.children.filter((c) => c.title === '•');
+    assert.equal(roots.length, 1);
+
+    const syncDump = chrome.storage.sync.dump();
+    const devFolder = syncDump.gem_f_item_f_main;
+    assert.deepStrictEqual(
+      devFolder.items.map((it) => it.id).sort(),
+      ['chat_dup_2', 'chat_main_1']
+    );
+  });
 });
