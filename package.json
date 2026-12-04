@@ -1,0 +1,9 @@
+{
+  "name": "customizer-for-gemini",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Unofficial modular WebExtension for customizing the Google Gemini web interface.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

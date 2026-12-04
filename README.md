@@ -66,3 +66,21 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 - `styles.css` — Extension widget styles (Light/Dark theme-aware, zero `:has()` on `chat-app`) and CSS overrides for Gemini user bubbles and model response containers.
 - `popup.html` / `popup.css` / `popup.js` — Multi-menu popup UI (`Bubbles`, `Quota`, `Models`, `Modules`).
 - `content.js` / `extractor.js` / `background.js` — Usage quota extraction, MV3 `chrome.storage.session` coordination, alarms, atomic prompt counter, and sidebar/header widgets.
+
+---
+
+## Testing
+
+Zero-dependency unit tests built with Node.js's native test runner (`node:test`, Node 18+):
+
+```bash
+node --test tests/*.test.mjs
+# or
+npm test
+```
+
+Test suites live under `tests/` and cover:
+- `tests/settings.test.mjs` — schema merging, `chatWidth` clamping (25%–100%), presets (including `Royal Dark`), hex/opacity & auto-contrast helpers.
+- `tests/folders-common.test.mjs` — account key & email normalization, Gemini URL parsing/building, UTF-8 sync sizing, and storage wrappers.
+- `tests/utils.test.mjs` — multilingual quota reset date parsing, 5h/weekly elapsed percentages, account detection, and `debounce`.
+- `tests/bookmarks-sync.test.mjs` — two-way bookmark sync (`push`/`pull`/`merge`), `about:blank#gem-cfg=` → `about:blank#customizer-for-gemini-configuration=` migration, untouched-default protection, deletion safeguards, and `storage.onChanged` tracking.

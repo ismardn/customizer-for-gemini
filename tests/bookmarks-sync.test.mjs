@@ -1,0 +1,604 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createExtensionSandbox, toHost } from './helpers/sandbox.mjs';
+
+const NEW_CONFIG_PREFIX = 'about:blank#customizer-for-gemini-configuration=';
+const LEGACY_CONFIG_PREFIX = 'about:blank#gem-cfg=';
+
+function encodeBase64Url(str) {
+  return Buffer.from(str, 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function decodeConfigPayloadFromUrl(url) {
+  const prefix = url.startsWith(NEW_CONFIG_PREFIX)
+    ? NEW_CONFIG_PREFIX
+    : url.startsWith(LEGACY_CONFIG_PREFIX)
+      ? LEGACY_CONFIG_PREFIX
+      : null;
+  assert.ok(prefix, `Unexpected config bookmark URL prefix: ${url}`);
+  let b64 = url.slice(prefix.length).replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+}
+
+function buildConfigUrl(payload, prefix = NEW_CONFIG_PREFIX) {
+  return `${prefix}${encodeBase64Url(JSON.stringify(payload))}`;
+}
+
+function createSyncEnv(t, { localStorage = {}, syncStorage = {}, bookmarksPermissionGranted = true, fixedNow = 1700000000000 } = {}) {
+  const env = createExtensionSandbox({
+    scripts: ['settings.js', 'folders-common.js', 'bookmarks-sync.js'],
+    chromeOptions: {
+      localStorage,
+      syncStorage,
+      bookmarksPermissionGranted
+    },
+    fixedNow
+  });
+  t.after(() => env.cleanup());
+  return {
+    env,
+    chrome: env.chrome,
+    settingsLib: env.context.GeminiCustomizerSettings,
+    sync: env.context.GeminiBookmarksSync
+  };
+}
+
+function makeDefaultSettings(envSettingsLib, overrides = {}) {
+  const base = toHost(envSettingsLib.cloneDefaults());
+  return {
+    ...base,
+    ...overrides,
+    folders: { ...base.folders, ...(overrides.folders || {}) },
+    chatWidth: { ...base.chatWidth, ...(overrides.chatWidth || {}) },
+    chatBg: { ...base.chatBg, ...(overrides.chatBg || {}) },
+    modelSwitcher: { ...base.modelSwitcher, ...(overrides.modelSwitcher || {}) },
+    ui: { ...base.ui, ...(overrides.ui || {}) }
+  };
+}
+
+async function getSyncRootSubtree(chrome) {
+  const tree = await chrome.bookmarks.getTree();
+  const bar = tree[0].children.find((c) => c.id === '1');
+  return bar.children.find((c) => c.title === '•') || null;
+}
+
+describe('bookmarks-sync.js', () => {
+  it('refuses to sync when disabled or when bookmarks permission is missing', async (t) => {
+    const { sync: disabledSync } = createSyncEnv(t, {
+      localStorage: {
+        customizerSettings: { folders: { bookmarksSyncEnabled: false } }
+      },
+      bookmarksPermissionGranted: true
+    });
+    assert.deepStrictEqual(toHost(await disabledSync.runSync('merge')), {
+      ok: false,
+      reason: 'disabled_or_no_permission'
+    });
+
+    const { sync: noPermSync } = createSyncEnv(t, {
+      localStorage: {
+        customizerSettings: { folders: { bookmarksSyncEnabled: true } }
+      },
+      bookmarksPermissionGranted: false
+    });
+    assert.deepStrictEqual(toHost(await noPermSync.runSync('merge')), {
+      ok: false,
+      reason: 'disabled_or_no_permission'
+    });
+  });
+
+  it('pushes folders and customized settings using the explicit configuration URL prefix', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true },
+          chatWidth: { enabled: true, percent: 45, widenInput: true }
+        },
+        gem_settings_updated_at: 1700000005000,
+        gem_settings_user_edited: true,
+        refreshInterval: 15,
+        promptRefreshThreshold: 5
+      },
+      syncStorage: {
+        'gem_f_meta_e_alice@gmail.com': { v: 1, order: ['f_work'] },
+        gem_f_item_f_work: {
+          name: 'Work',
+          color: '#10b981',
+          items: [{ id: 'conv_123', title: 'Sprint Plan', path: '/app/conv_123' }]
+        }
+      }
+    });
+
+    const res = toHost(await sync.runSync('push'));
+    assert.deepStrictEqual(res, { ok: true, mode: 'push', settingsUpdated: false });
+
+    const root = await getSyncRootSubtree(chrome);
+    assert.ok(root, 'Root "•" folder should exist on Bookmarks Bar');
+
+    const configBookmark = root.children.find((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
+    assert.ok(configBookmark, 'Settings bookmark should exist');
+    assert.ok(
+      configBookmark.url.startsWith(NEW_CONFIG_PREFIX),
+      `Expected URL to start with ${NEW_CONFIG_PREFIX}`
+    );
+
+    const payload = decodeConfigPayloadFromUrl(configBookmark.url);
+    assert.equal(payload.t, 1700000005000);
+    assert.equal(payload.s.chatWidth.enabled, true);
+    assert.equal(payload.s.chatWidth.percent, 45);
+    assert.equal(payload.s.folders.bookmarksSyncEnabled, undefined); // device-local field stripped
+    assert.equal(payload.s.ui.activePopupTab, undefined); // device-local field stripped
+    assert.deepStrictEqual(payload.q, { ri: 15, pt: 5 });
+    assert.equal(payload.c['alice@gmail.com'].work, '#10b981');
+
+    const accNode = root.children.find((c) => c.title === 'alice@gmail.com');
+    assert.ok(accNode, 'Account folder should use email title');
+    assert.equal(accNode.children.length, 1);
+    assert.equal(accNode.children[0].title, 'Work');
+    assert.equal(
+      accNode.children[0].children[0].url,
+      'https://gemini.google.com/app/conv_123?authuser=alice@gmail.com'
+    );
+    assert.ok(settingsLib);
+  });
+
+  it('pushes updatedAt=0 for an untouched default install so it never clobbers remote configs', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t);
+    const untouchedDefaults = makeDefaultSettings(settingsLib, {
+      folders: { bookmarksSyncEnabled: true }
+    });
+    await chrome.storage.local.set({
+      customizerSettings: untouchedDefaults
+    });
+
+    const res = toHost(await sync.runSync('push'));
+    assert.equal(res.ok, true);
+
+    const root = await getSyncRootSubtree(chrome);
+    const configBookmark = root.children.find((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
+    assert.ok(configBookmark);
+    const payload = decodeConfigPayloadFromUrl(configBookmark.url);
+    assert.equal(payload.t, 0);
+  });
+
+  it('migrates legacy about:blank#gem-cfg= bookmarks and lets untouched defaults adopt remote settings', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700000100000
+    });
+
+    // Seed local with untouched default settings (sync just turned on)
+    const untouchedDefaults = makeDefaultSettings(settingsLib, {
+      folders: { bookmarksSyncEnabled: true },
+      ui: { activePopupTab: 'modules', previewTheme: 'dark' }
+    });
+    await chrome.storage.local.set({
+      customizerSettings: untouchedDefaults
+    });
+
+    // Seed remote bookmark with legacy #gem-cfg= prefix and customized settings
+    const remoteSettings = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 40, widenInput: true },
+      chatBg: { enabled: true, color: '#131314' }
+    });
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: buildConfigUrl(
+        {
+          v: 1,
+          t: 1690000000000, // older timestamp than fixedNow
+          s: remoteSettings,
+          c: {},
+          q: { ri: 30, pt: 10 }
+        },
+        LEGACY_CONFIG_PREFIX
+      )
+    });
+
+    const res = toHost(await sync.runSync('merge'));
+    assert.equal(res.ok, true);
+    assert.equal(res.settingsUpdated, true);
+
+    // Local storage adopted remote settings + quota prefs while preserving activePopupTab & bookmarksSyncEnabled
+    const localAfter = chrome.storage.local.dump();
+    assert.equal(localAfter.customizerSettings.chatWidth.enabled, true);
+    assert.equal(localAfter.customizerSettings.chatWidth.percent, 40);
+    assert.equal(localAfter.customizerSettings.chatBg.enabled, true);
+    assert.equal(localAfter.customizerSettings.folders.bookmarksSyncEnabled, true);
+    assert.equal(localAfter.customizerSettings.ui.activePopupTab, 'modules');
+    assert.equal(localAfter.refreshInterval, 30);
+    assert.equal(localAfter.promptRefreshThreshold, 10);
+
+    // Bookmark URL was automatically migrated away from legacy #gem-cfg= prefix
+    const rootAfter = await getSyncRootSubtree(chrome);
+    const migratedBookmark = rootAfter.children.find(
+      (c) => c.title === sync.SETTINGS_BOOKMARK_TITLE
+    );
+    assert.ok(migratedBookmark.url.startsWith(NEW_CONFIG_PREFIX));
+  });
+
+  it('prevents stale remote configs from overwriting newer local edits during merge and pull', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700000200000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true },
+          chatWidth: { enabled: true, percent: 60, widenInput: true }
+        },
+        gem_settings_updated_at: 1700000150000,
+        gem_settings_user_edited: true
+      }
+    });
+
+    const staleRemote = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 95, widenInput: true }
+    });
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: buildConfigUrl({
+        v: 1,
+        t: 1700000050000, // older than localUpdatedAt
+        s: staleRemote,
+        c: {},
+        q: { ri: 5, pt: 1 }
+      })
+    });
+
+    const pullRes = toHost(await sync.runSync('pull'));
+    assert.equal(pullRes.ok, true);
+    assert.equal(pullRes.settingsUpdated, false);
+    assert.equal(chrome.storage.local.dump().customizerSettings.chatWidth.percent, 60);
+
+    const mergeRes = toHost(await sync.runSync('merge'));
+    assert.equal(mergeRes.ok, true);
+    assert.equal(mergeRes.settingsUpdated, false);
+
+    // Remote bookmark should now reflect the winning newer local width (60%)
+    const rootAfter = await getSyncRootSubtree(chrome);
+    const configBookmark = rootAfter.children.find((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
+    const payload = decodeConfigPayloadFromUrl(configBookmark.url);
+    assert.equal(payload.s.chatWidth.percent, 60);
+  });
+
+  it('merges local and remote folders/chats bidirectionally without losing items', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      syncStorage: {
+        'gem_f_meta_e_alice@gmail.com': { v: 1, order: ['f_local'] },
+        gem_f_item_f_local: {
+          name: 'Work',
+          color: '#3b82f6',
+          items: [{ id: 'chat_local_1', title: 'Local Chat', path: '/app/chat_local_1' }]
+        }
+      }
+    });
+
+    await chrome.storage.local.set({
+      customizerSettings: makeDefaultSettings(settingsLib, {
+        folders: { bookmarksSyncEnabled: true }
+      })
+    });
+
+    // Remote bookmarks have another chat in "Work" plus a brand-new "Personal" folder
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    const accNode = await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: 'alice@gmail.com'
+    });
+    const workNode = await chrome.bookmarks.create({ parentId: accNode.id, title: 'Work' });
+    await chrome.bookmarks.create({
+      parentId: workNode.id,
+      title: 'Remote Chat',
+      url: 'https://gemini.google.com/app/chat_remote_2?authuser=alice@gmail.com'
+    });
+    const personalNode = await chrome.bookmarks.create({ parentId: accNode.id, title: 'Personal' });
+    await chrome.bookmarks.create({
+      parentId: personalNode.id,
+      title: 'Recipe Ideas',
+      url: 'https://gemini.google.com/app/chat_remote_3?authuser=alice@gmail.com'
+    });
+
+    const res = toHost(await sync.runSync('merge'));
+    assert.equal(res.ok, true);
+    assert.equal(res.folderCount, 2);
+    assert.equal(res.chatCount, 3);
+
+    const syncDump = chrome.storage.sync.dump();
+    const meta = syncDump['gem_f_meta_e_alice@gmail.com'];
+    assert.equal(meta.order.length, 2);
+
+    const folders = meta.order.map((fid) => syncDump[`gem_f_item_${fid}`]);
+    const workFolder = folders.find((f) => f.name === 'Work');
+    const personalFolder = folders.find((f) => f.name === 'Personal');
+    assert.ok(workFolder);
+    assert.ok(personalFolder);
+    assert.deepStrictEqual(
+      workFolder.items.map((it) => it.id).sort(),
+      ['chat_local_1', 'chat_remote_2']
+    );
+    assert.deepStrictEqual(
+      personalFolder.items.map((it) => it.id),
+      ['chat_remote_3']
+    );
+  });
+
+  it('never wipes local folders on pull if the "•" root bookmark folder is missing', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      syncStorage: {
+        gem_f_meta_u0: { v: 1, order: ['f_safe'] },
+        gem_f_item_f_safe: {
+          name: 'Important',
+          color: '#ef4444',
+          items: [{ id: 'chat_keep', title: 'Keep Me', path: '/app/chat_keep' }]
+        }
+      }
+    });
+
+    await chrome.storage.local.set({
+      customizerSettings: makeDefaultSettings(settingsLib, {
+        folders: { bookmarksSyncEnabled: true }
+      })
+    });
+
+    const res = toHost(await sync.runSync('pull'));
+    assert.deepStrictEqual(res, {
+      ok: true,
+      mode: 'pull',
+      changed: false,
+      settingsUpdated: false,
+      rootMissing: true
+    });
+
+    const syncDump = chrome.storage.sync.dump();
+    assert.ok(syncDump.gem_f_item_f_safe, 'Local folder must remain intact');
+    assert.equal(syncDump.gem_f_item_f_safe.items[0].id, 'chat_keep');
+  });
+
+  it('preserves user-created personal bookmarks placed inside the "•" subtree', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t);
+    await chrome.storage.local.set({
+      customizerSettings: makeDefaultSettings(settingsLib, {
+        folders: { bookmarksSyncEnabled: true }
+      })
+    });
+
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    const accNode = await chrome.bookmarks.create({ parentId: rootNode.id, title: 'u0' });
+    const folderNode = await chrome.bookmarks.create({ parentId: accNode.id, title: 'Mixed' });
+    await chrome.bookmarks.create({
+      parentId: folderNode.id,
+      title: 'Gemini Chat',
+      url: 'https://gemini.google.com/u/0/app/chat_abc'
+    });
+    await chrome.bookmarks.create({
+      parentId: folderNode.id,
+      title: 'Personal Non-Gemini Link',
+      url: 'https://example.com/my-personal-bookmark'
+    });
+
+    // Even when pushing empty local folders, the personal non-Gemini bookmark must never be deleted
+    const res = toHost(await sync.runSync('push'));
+    assert.equal(res.ok, true);
+
+    const searchRes = await chrome.bookmarks.search({
+      url: 'https://example.com/my-personal-bookmark'
+    });
+    assert.equal(searchRes.length, 1, 'Personal bookmark must be preserved');
+  });
+
+  it('marks gem_settings_user_edited on real local changes and handles simultaneous quota updates', async (t) => {
+    const { env, chrome, settingsLib } = createSyncEnv(t, {
+      fixedNow: 1700000500000
+    });
+
+    const defaults = makeDefaultSettings(settingsLib);
+    await chrome.storage.local.set({ customizerSettings: defaults });
+
+    // Writing normalized default quota values (0, 3) from undefined should NOT flag user_edited
+    await chrome.storage.local.set({ refreshInterval: 0, promptRefreshThreshold: 3 });
+    assert.equal(chrome.storage.local.dump().gem_settings_user_edited, undefined);
+
+    // Changing a device-local field (same settings signature) AND a quota pref in the same
+    // storage.local.set call must still process the quota pref change and flag user_edited.
+    env.setNow(1700000600000);
+    const sameSigSettings = makeDefaultSettings(settingsLib, {
+      folders: { bookmarksSyncEnabled: true }
+    });
+    await chrome.storage.local.set({
+      customizerSettings: sameSigSettings,
+      refreshInterval: 10
+    });
+
+    const dump = chrome.storage.local.dump();
+    assert.equal(dump.gem_settings_user_edited, true);
+    assert.equal(dump.gem_settings_updated_at, 1700000600000);
+  });
+
+  it('does not overwrite newer remote defaultModel when a folder push runs on another device', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700000900000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true },
+          modelSwitcher: { defaultModel: '', defaultThinkingLevel: '', showToast: true }
+        },
+        gem_settings_updated_at: 1700000100000,
+        gem_settings_user_edited: true
+      },
+      syncStorage: {
+        gem_f_meta_u0: { v: 1, order: ['f_new'] },
+        gem_f_item_f_new: {
+          name: 'New Folder',
+          color: '#3b82f6',
+          items: [{ id: 'chat_999', title: 'Fresh Chat', path: '/app/chat_999' }]
+        }
+      }
+    });
+
+    // Remote bookmark has newer settings (e.g. defaultModel = 'pro' from main machine)
+    const newerRemote = makeDefaultSettings(settingsLib, {
+      modelSwitcher: { defaultModel: 'pro', defaultThinkingLevel: 'high', showToast: true }
+    });
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: buildConfigUrl({
+        v: 1,
+        t: 1700000500000, // newer than localUpdatedAt (1700000100000)
+        s: newerRemote,
+        c: {},
+        q: { ri: 0, pt: 3 }
+      })
+    });
+
+    const res = toHost(await sync.runSync('push'));
+    assert.deepStrictEqual(res, { ok: true, mode: 'push', settingsUpdated: true });
+
+    // Local storage adopted the newer remote defaultModel instead of clobbering it
+    const localDump = chrome.storage.local.dump();
+    assert.equal(localDump.customizerSettings.modelSwitcher.defaultModel, 'pro');
+    assert.equal(localDump.customizerSettings.modelSwitcher.defaultThinkingLevel, 'high');
+
+    // Remote bookmark STILL preserves defaultModel = 'pro' alongside the newly pushed folder
+    const rootAfter = await getSyncRootSubtree(chrome);
+    const configBookmark = rootAfter.children.find((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
+    const payload = decodeConfigPayloadFromUrl(configBookmark.url);
+    assert.equal(payload.s.modelSwitcher.defaultModel, 'pro');
+    assert.equal(payload.s.modelSwitcher.defaultThinkingLevel, 'high');
+    assert.equal(payload.t, 1700000500000);
+  });
+
+  it('does not revert local edits on pull when remote timestamp equals local timestamp', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700000500000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', defaultThinkingLevel: 'high', showToast: true }
+        },
+        gem_settings_updated_at: 1700000400000,
+        gem_settings_user_edited: true
+      }
+    });
+
+    const sameTsRemote = makeDefaultSettings(settingsLib, {
+      modelSwitcher: { defaultModel: '', defaultThinkingLevel: '', showToast: true }
+    });
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: buildConfigUrl({
+        v: 1,
+        t: 1700000400000, // equal to localUpdatedAt
+        s: sameTsRemote,
+        c: {},
+        q: { ri: 0, pt: 3 }
+      })
+    });
+
+    const res = toHost(await sync.runSync('pull'));
+    assert.equal(res.ok, true);
+    assert.equal(res.settingsUpdated, false);
+    assert.equal(chrome.storage.local.dump().customizerSettings.modelSwitcher.defaultModel, 'pro');
+  });
+
+  it('does not ignore a genuine user edit made right after a pull', async (t) => {
+    const { env, chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700000500000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      }
+    });
+
+    const remoteSettings = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 70, widenInput: true }
+    });
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: buildConfigUrl({
+        v: 1,
+        t: 1700000450000,
+        s: remoteSettings,
+        c: {},
+        q: { ri: 0, pt: 3 }
+      })
+    });
+
+    const pullRes = toHost(await sync.runSync('pull'));
+    assert.equal(pullRes.settingsUpdated, true);
+
+    // 100ms later (well inside the 800ms echo window), user sets defaultModel = 'flash'
+    env.setNow(1700000500100);
+    const userEdited = makeDefaultSettings(settingsLib, {
+      folders: { bookmarksSyncEnabled: true },
+      chatWidth: { enabled: true, percent: 70, widenInput: true },
+      modelSwitcher: { defaultModel: 'flash', defaultThinkingLevel: '', showToast: true }
+    });
+    await chrome.storage.local.set({ customizerSettings: userEdited });
+
+    const dump = chrome.storage.local.dump();
+    assert.equal(dump.gem_settings_user_edited, true);
+    assert.equal(dump.gem_settings_updated_at, 1700000500100);
+  });
+
+  it('keeps the newest config bookmark when duplicate settings bookmarks exist in "•"', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700000800000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      }
+    });
+
+    const oldRemote = makeDefaultSettings(settingsLib, {
+      modelSwitcher: { defaultModel: 'flash', defaultThinkingLevel: '', showToast: true }
+    });
+    const newRemote = makeDefaultSettings(settingsLib, {
+      modelSwitcher: { defaultModel: 'pro', defaultThinkingLevel: 'high', showToast: true }
+    });
+
+    const rootNode = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    // Put the OLDER bookmark at index 0 and the NEWER one at index 1
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: buildConfigUrl({ v: 1, t: 1700000100000, s: oldRemote, c: {}, q: { ri: 0, pt: 3 } })
+    });
+    await chrome.bookmarks.create({
+      parentId: rootNode.id,
+      title: sync.SETTINGS_BOOKMARK_TITLE,
+      url: buildConfigUrl({ v: 1, t: 1700000700000, s: newRemote, c: {}, q: { ri: 0, pt: 3 } })
+    });
+
+    const res = toHost(await sync.runSync('merge'));
+    assert.equal(res.ok, true);
+    assert.equal(res.settingsUpdated, true);
+    assert.equal(chrome.storage.local.dump().customizerSettings.modelSwitcher.defaultModel, 'pro');
+
+    const rootAfter = await getSyncRootSubtree(chrome);
+    const cfgNodes = rootAfter.children.filter((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
+    assert.equal(cfgNodes.length, 1);
+    const payload = decodeConfigPayloadFromUrl(cfgNodes[0].url);
+    assert.equal(payload.s.modelSwitcher.defaultModel, 'pro');
+  });
+});

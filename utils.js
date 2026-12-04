@@ -180,18 +180,18 @@
   }
 
   const MONTH_PATTERNS = [
-    [/\b(?:janv\.?|janvier|ene\.?|enero|januar|gen\.?|gennaio|janeiro)\b/gi, 'Jan'],
-    [/\b(?:f[ée]vr\.?|f[ée]vrier|feb\.?|febrero|februar|febbraio|fevereiro)\b/gi, 'Feb'],
-    [/\b(?:mars|mar\.?|marzo|m[äa]rz|mar[çc]o)\b/gi, 'Mar'],
-    [/\b(?:avr\.?|avril|abr\.?|abril|april|aprile)\b/gi, 'Apr'],
-    [/\b(?:mai|mayo|maggio|maio)\b/gi, 'May'],
-    [/\b(?:juin|jun\.?|junio|juni|giu\.?|giugno|junho)\b/gi, 'Jun'],
-    [/\b(?:juil\.?|juillet|jul\.?|julio|juli|lug\.?|luglio|julho)\b/gi, 'Jul'],
-    [/\b(?:ao[uû]t|ago\.?|agosto|august)\b/gi, 'Aug'],
-    [/\b(?:sept\.?|septembre|sep\.?|septiembre|september|set\.?|settembre|setembro)\b/gi, 'Sep'],
-    [/\b(?:oct\.?|octobre|octubre|okt\.?|oktober|ott\.?|ottobre|out\.?|outubro)\b/gi, 'Oct'],
-    [/\b(?:nov\.?|novembre|noviembre|november|novembro)\b/gi, 'Nov'],
-    [/\b(?:d[ée]c\.?|d[ée]cembre|dic\.?|diciembre|dez\.?|dezember|dicembre|dezembro)\b/gi, 'Dec']
+    [/\b(?:janv|janvier|ene|enero|januar|gen|gennaio|janeiro)\b\.?/gi, 'Jan'],
+    [/\b(?:f[ée]vr|f[ée]vrier|feb|febrero|februar|febbraio|fevereiro)\b\.?/gi, 'Feb'],
+    [/\b(?:mars|mar|marzo|m[äa]rz|mar[çc]o)\b\.?/gi, 'Mar'],
+    [/\b(?:avr|avril|abr|abril|april|aprile)\b\.?/gi, 'Apr'],
+    [/\b(?:mai|mayo|maggio|maio)\b\.?/gi, 'May'],
+    [/\b(?:juin|jun|junio|juni|giu|giugno|junho)\b\.?/gi, 'Jun'],
+    [/\b(?:juil|juillet|jul|julio|juli|lug|luglio|julho)\b\.?/gi, 'Jul'],
+    [/\b(?:ao[uû]t|ago|agosto|august)\b\.?/gi, 'Aug'],
+    [/\b(?:sept|septembre|sep|septiembre|september|set|settembre|setembro)\b\.?/gi, 'Sep'],
+    [/\b(?:oct|octobre|octubre|okt|oktober|ott|ottobre|out|outubro)\b\.?/gi, 'Oct'],
+    [/\b(?:nov|novembre|noviembre|november|novembro)\b\.?/gi, 'Nov'],
+    [/\b(?:d[ée]c|d[ée]cembre|dic|diciembre|dez|dezember|dicembre|dezembro)\b\.?/gi, 'Dec']
   ];
 
   const DAY_PATTERNS = [
@@ -229,8 +229,8 @@
     for (const [pattern, enDay] of DAY_PATTERNS) {
       str = str.replace(pattern, enDay);
     }
-    str = str.replace(/\s+(?:[àa]|um|alle|[àa]s|a las?)\s+/gi, ' at ');
-    str = str.replace(/^(?:[àa]|um|alle|[àa]s|a las?)\s+/gi, '');
+    str = str.replace(/\s+(?:a las?|[àa]s|alle|um|[àa])\s+/gi, ' at ');
+    str = str.replace(/^(?:a las?|[àa]s|alle|um|[àa])\s+/gi, '');
     str = str.replace(/(\d{1,2})h(\d{2})/gi, '$1:$2');
     str = str.replace(/\s*Uhr\b/gi, '');
     str = str.replace(/\s+de\s+/gi, ' ');

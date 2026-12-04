@@ -56,6 +56,8 @@
   let ignoreBookmarkEventsUntil = 0;
   let ignoreStorageEventsUntil = 0;
   let ignoreLocalSettingsEventsUntil = 0;
+  let lastPulledSettingsSig = '';
+  let lastPulledQuotaSig = '';
   let pushDebounceTimer = null;
   let pullDebounceTimer = null;
   let bookmarkListenersAttached = false;
@@ -357,6 +359,10 @@
       toStore[QUOTA_PROMPT_THRESHOLD_KEY] = normQuota.promptRefreshThreshold;
     }
 
+    lastPulledSettingsSig = buildSettingsSignature(merged);
+    if (remoteQuotaPrefs && typeof remoteQuotaPrefs === 'object') {
+      lastPulledQuotaSig = buildQuotaPrefsSignature(remoteQuotaPrefs);
+    }
     ignoreLocalSettingsEventsUntil = Date.now() + 2500;
     await storageSet(chrome.storage.local, toStore);
     ignoreLocalSettingsEventsUntil = Date.now() + 800;
@@ -1024,17 +1030,32 @@
       // Reconcile the single Settings bookmark (migrating away from legacy prefixes to about:blank#customizer-for-gemini-configuration=)
       if (settingsToSave) {
         const folderColors = extractFolderColors(accounts);
-        const primaryConfigNode = existingConfigNodes[0] || null;
+        // Pick the newest/preferred config node when duplicates exist rather than blindly index 0
+        let primaryConfigNode = null;
+        let existingDecoded = null;
+        for (const cfgNode of existingConfigNodes) {
+          const decoded = decodeConfigBookmarkUrl(cfgNode.url);
+          if (
+            !primaryConfigNode ||
+            (decoded &&
+              (!existingDecoded ||
+                decoded.updatedAt > existingDecoded.updatedAt ||
+                (decoded.updatedAt === existingDecoded.updatedAt &&
+                  !decoded.isLegacyPrefix &&
+                  existingDecoded.isLegacyPrefix)))
+          ) {
+            primaryConfigNode = cfgNode;
+            existingDecoded = decoded;
+          }
+        }
 
-        for (const dupCfg of existingConfigNodes.slice(1)) {
+        for (const dupCfg of existingConfigNodes) {
+          if (primaryConfigNode && dupCfg.id === primaryConfigNode.id) continue;
           try {
             await chrome.bookmarks.remove(dupCfg.id);
           } catch (_) {}
         }
 
-        const existingDecoded = primaryConfigNode
-          ? decodeConfigBookmarkUrl(primaryConfigNode.url)
-          : null;
         const desiredSettingsSig = buildSettingsSignature(settingsToSave);
         const existingSettingsSig = existingDecoded?.settings
           ? buildSettingsSignature(existingDecoded.settings)
@@ -1045,10 +1066,13 @@
           : '';
         const desiredColorsSig = stableStringify(folderColors);
         const existingColorsSig = stableStringify(existingDecoded?.folderColors || {});
+        const normalizedUpdatedAt =
+          Number.isFinite(updatedAt) && updatedAt >= 0 ? Math.floor(updatedAt) : Date.now();
 
         const contentChanged =
           !primaryConfigNode ||
           Boolean(existingDecoded?.isLegacyPrefix) ||
+          (existingDecoded && existingDecoded.updatedAt === 0 && normalizedUpdatedAt > 0) ||
           desiredSettingsSig !== existingSettingsSig ||
           desiredQuotaSig !== existingQuotaSig ||
           desiredColorsSig !== existingColorsSig;
@@ -1059,7 +1083,7 @@
             settings: settingsToSave,
             quotaPrefs: quotaPrefsToSave,
             folderColors,
-            updatedAt: Number.isFinite(updatedAt) && updatedAt >= 0 ? updatedAt : Date.now()
+            updatedAt: normalizedUpdatedAt
           });
           if (desiredUrl) {
             if (!activeConfigNode) {
@@ -1115,6 +1139,10 @@
   }
 
   function runSync(mode = 'merge') {
+    if ((mode === 'push' || mode === 'merge') && pushDebounceTimer) {
+      clearTimeout(pushDebounceTimer);
+      pushDebounceTimer = null;
+    }
     return enqueueSync(async () => {
       const active = await isBookmarksSyncEnabledAndGranted();
       if (!active) {
@@ -1147,11 +1175,38 @@
           (!localSig || localSig === defaultSettingsSig) &&
           localQuotaSig === defaultQuotaSig;
 
+        const evaluateRemoteConfig = (remoteConfig) => {
+          if (!remoteConfig?.settings) return { shouldAdopt: false };
+          const remoteSig = buildSettingsSignature(remoteConfig.settings);
+          if (!remoteSig) return { shouldAdopt: false };
+          const remoteQuotaSig = remoteConfig.quotaPrefs
+            ? buildQuotaPrefsSignature(remoteConfig.quotaPrefs)
+            : localQuotaSig;
+          const remoteIsDefault =
+            remoteSig === defaultSettingsSig && remoteQuotaSig === defaultQuotaSig;
+          const shouldAdopt =
+            (localIsUntouchedDefault && !remoteIsDefault) ||
+            (remoteConfig.updatedAt > 0 &&
+              (!localUpdatedAt || remoteConfig.updatedAt > localUpdatedAt));
+          return {
+            shouldAdopt,
+            remoteSig,
+            remoteQuotaSig,
+            remoteIsDefault,
+            differsFromLocal: remoteSig !== localSig || remoteQuotaSig !== localQuotaSig
+          };
+        };
+
         if (mode === 'push') {
           const { accounts: storageAccounts, rawAll } = await readFoldersFromStorage();
-          // Safety: if Chrome/Brave Sync created duplicate roots, merge their contents before consolidating
+          // Safety: inspect existing roots so we merge duplicate roots AND never overwrite newer remote settings!
           const existingRoots = await findSyncRootSubtrees();
           let targetAccounts = storageAccounts;
+          let existingRemoteConfig = null;
+          if (existingRoots.length > 0) {
+            const extracted = extractAccountsFromSubtrees(existingRoots, storageAccounts);
+            existingRemoteConfig = extracted.remoteConfig;
+          }
           if (existingRoots.length > 1) {
             const { accounts: dupAccounts } = extractAccountsFromSubtrees(
               existingRoots.slice(1),
@@ -1165,20 +1220,40 @@
               await writeAccountsToStorage(targetAccounts, rawAll);
             }
           }
-          let pushUpdatedAt = localUpdatedAt;
-          if (localIsUntouchedDefault) {
-            pushUpdatedAt = 0;
-          } else if (!pushUpdatedAt) {
+
+          let pushSettings = localSettings;
+          let pushQuotaPrefs = localQuotaPrefs;
+          let pushUpdatedAt = localIsUntouchedDefault ? 0 : localUpdatedAt;
+          let settingsUpdated = false;
+
+          const remoteCheck = evaluateRemoteConfig(existingRemoteConfig);
+          if (remoteCheck.shouldAdopt) {
+            pushSettings = existingRemoteConfig.settings;
+            if (existingRemoteConfig.quotaPrefs) {
+              pushQuotaPrefs = existingRemoteConfig.quotaPrefs;
+            }
+            pushUpdatedAt =
+              existingRemoteConfig.updatedAt || (remoteCheck.remoteIsDefault ? 0 : Date.now());
+            if (remoteCheck.differsFromLocal) {
+              await savePulledSettingsToLocal(
+                existingRemoteConfig.settings,
+                pushUpdatedAt,
+                existingRemoteConfig.quotaPrefs
+              );
+              settingsUpdated = true;
+            }
+          } else if (!localIsUntouchedDefault && !pushUpdatedAt) {
             pushUpdatedAt = Date.now();
             await storageSet(chrome.storage.local, { [SETTINGS_UPDATED_AT_KEY]: pushUpdatedAt });
           }
+
           await reconcileBookmarks(
             targetAccounts,
-            localSettings,
+            pushSettings,
             pushUpdatedAt,
-            localQuotaPrefs
+            pushQuotaPrefs
           );
-          return { ok: true, mode: 'push' };
+          return { ok: true, mode: 'push', settingsUpdated };
         }
 
         if (mode === 'pull') {
@@ -1208,31 +1283,14 @@
           }
 
           let settingsUpdated = false;
-          if (remoteConfig?.settings) {
-            const remoteSig = buildSettingsSignature(remoteConfig.settings);
-            const remoteQuotaSig = remoteConfig.quotaPrefs
-              ? buildQuotaPrefsSignature(remoteConfig.quotaPrefs)
-              : localQuotaSig;
-            const remoteIsDefault =
-              remoteSig === defaultSettingsSig && remoteQuotaSig === defaultQuotaSig;
-            // Respect updatedAt timestamps so stale remote configs don't clobber newer local edits,
-            // while still allowing an untouched default install to adopt customized remote settings.
-            const isRemoteNewerOrEqual =
-              (localIsUntouchedDefault && !remoteIsDefault) ||
-              (remoteConfig.updatedAt > 0 &&
-                (!localUpdatedAt || remoteConfig.updatedAt >= localUpdatedAt));
-            if (
-              isRemoteNewerOrEqual &&
-              remoteSig &&
-              (remoteSig !== localSig || remoteQuotaSig !== localQuotaSig)
-            ) {
-              await savePulledSettingsToLocal(
-                remoteConfig.settings,
-                remoteConfig.updatedAt,
-                remoteConfig.quotaPrefs
-              );
-              settingsUpdated = true;
-            }
+          const remoteCheck = evaluateRemoteConfig(remoteConfig);
+          if (remoteCheck.shouldAdopt && remoteCheck.differsFromLocal) {
+            await savePulledSettingsToLocal(
+              remoteConfig.settings,
+              remoteConfig.updatedAt,
+              remoteConfig.quotaPrefs
+            );
+            settingsUpdated = true;
           }
 
           return {
@@ -1267,33 +1325,22 @@
         let adoptedRemote = false;
         let settingsUpdated = false;
 
-        if (remoteConfig?.settings) {
-          const remoteSig = buildSettingsSignature(remoteConfig.settings);
-          const remoteQuotaSig = remoteConfig.quotaPrefs
-            ? buildQuotaPrefsSignature(remoteConfig.quotaPrefs)
-            : localQuotaSig;
-          const remoteIsDefault =
-            remoteSig === defaultSettingsSig && remoteQuotaSig === defaultQuotaSig;
-          const shouldAdoptRemote =
-            (localIsUntouchedDefault && !remoteIsDefault) ||
-            (remoteConfig.updatedAt > 0 &&
-              (!localUpdatedAt || remoteConfig.updatedAt > localUpdatedAt));
-
-          if (shouldAdoptRemote && remoteSig) {
-            adoptedRemote = true;
-            winningSettings = remoteConfig.settings;
-            if (remoteConfig.quotaPrefs) {
-              winningQuotaPrefs = remoteConfig.quotaPrefs;
-            }
-            winningUpdatedAt = remoteConfig.updatedAt || (remoteIsDefault ? 0 : Date.now());
-            if (remoteSig !== localSig || remoteQuotaSig !== localQuotaSig) {
-              await savePulledSettingsToLocal(
-                remoteConfig.settings,
-                winningUpdatedAt,
-                remoteConfig.quotaPrefs
-              );
-              settingsUpdated = true;
-            }
+        const remoteCheck = evaluateRemoteConfig(remoteConfig);
+        if (remoteCheck.shouldAdopt) {
+          adoptedRemote = true;
+          winningSettings = remoteConfig.settings;
+          if (remoteConfig.quotaPrefs) {
+            winningQuotaPrefs = remoteConfig.quotaPrefs;
+          }
+          winningUpdatedAt =
+            remoteConfig.updatedAt || (remoteCheck.remoteIsDefault ? 0 : Date.now());
+          if (remoteCheck.differsFromLocal) {
+            await savePulledSettingsToLocal(
+              remoteConfig.settings,
+              winningUpdatedAt,
+              remoteConfig.quotaPrefs
+            );
+            settingsUpdated = true;
           }
         }
 
@@ -1505,17 +1552,23 @@
         refreshSyncEnabledCache();
       }
 
-      if (Date.now() >= ignoreLocalSettingsEventsUntil) {
-        const prevSig = buildSettingsSignature(changes[STORAGE_KEY].oldValue);
-        const nextSig = buildSettingsSignature(changes[STORAGE_KEY].newValue);
-        if (nextSig && nextSig !== prevSig) {
+      const prevSig = buildSettingsSignature(changes[STORAGE_KEY].oldValue);
+      const nextSig = buildSettingsSignature(changes[STORAGE_KEY].newValue);
+      const isPullEcho =
+        Date.now() < ignoreLocalSettingsEventsUntil &&
+        Boolean(lastPulledSettingsSig) &&
+        nextSig === lastPulledSettingsSig;
+
+      if (!isPullEcho && nextSig && nextSig !== prevSig) {
+        // Only write timestamp if caller (e.g. popup.js) didn't already stamp it atomically
+        if (!changes[SETTINGS_UPDATED_AT_KEY]?.newValue || !changes[SETTINGS_USER_EDITED_KEY]?.newValue) {
           storageSet(chrome.storage.local, {
             [SETTINGS_UPDATED_AT_KEY]: Date.now(),
             [SETTINGS_USER_EDITED_KEY]: true
           });
-          if (nextEnabled) {
-            schedulePush(900, { forceCheck: true });
-          }
+        }
+        if (nextEnabled) {
+          schedulePush(450, { forceCheck: true });
         }
       }
     }
@@ -1524,7 +1577,6 @@
       areaName === 'local' &&
       (changes[QUOTA_REFRESH_INTERVAL_KEY] || changes[QUOTA_PROMPT_THRESHOLD_KEY])
     ) {
-      if (Date.now() < ignoreLocalSettingsEventsUntil) return;
       const prevInterval = normalizeQuotaPrefs(
         changes[QUOTA_REFRESH_INTERVAL_KEY]?.oldValue,
         3
@@ -1545,12 +1597,25 @@
         Boolean(changes[QUOTA_REFRESH_INTERVAL_KEY]) && prevInterval !== nextInterval;
       const thresholdChanged =
         Boolean(changes[QUOTA_PROMPT_THRESHOLD_KEY]) && prevThreshold !== nextThreshold;
-      if (intervalChanged || thresholdChanged) {
-        storageSet(chrome.storage.local, {
-          [SETTINGS_UPDATED_AT_KEY]: Date.now(),
-          [SETTINGS_USER_EDITED_KEY]: true
-        });
-        schedulePush(900);
+      const nextQuotaSig = `${nextInterval}|${nextThreshold}`;
+      const isPullQuotaEcho =
+        Date.now() < ignoreLocalSettingsEventsUntil &&
+        Boolean(lastPulledQuotaSig) &&
+        (nextQuotaSig === lastPulledQuotaSig ||
+          (changes[QUOTA_REFRESH_INTERVAL_KEY] &&
+            !changes[QUOTA_PROMPT_THRESHOLD_KEY] &&
+            lastPulledQuotaSig.startsWith(`${nextInterval}|`)) ||
+          (!changes[QUOTA_REFRESH_INTERVAL_KEY] &&
+            changes[QUOTA_PROMPT_THRESHOLD_KEY] &&
+            lastPulledQuotaSig.endsWith(`|${nextThreshold}`)));
+      if (!isPullQuotaEcho && (intervalChanged || thresholdChanged)) {
+        if (!changes[SETTINGS_UPDATED_AT_KEY]?.newValue || !changes[SETTINGS_USER_EDITED_KEY]?.newValue) {
+          storageSet(chrome.storage.local, {
+            [SETTINGS_UPDATED_AT_KEY]: Date.now(),
+            [SETTINGS_USER_EDITED_KEY]: true
+          });
+        }
+        schedulePush(450, { forceCheck: true });
       }
     }
   });

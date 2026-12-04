@@ -126,16 +126,37 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   let ignorePopupSettingsEchoUntil = 0;
+  let hasLoadedInitialSettings = false;
+  let pendingSaveWrite = null;
 
-  function saveSettings(immediate = false) {
+  function flushPendingSettingsSave() {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (pendingSaveWrite) {
+      const fn = pendingSaveWrite;
+      pendingSaveWrite = null;
+      fn();
+    }
+  }
+
+  function saveSettings(immediate = false, { isDeviceLocalOnly = false } = {}) {
+    if (!hasLoadedInitialSettings) return;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
     const write = () => {
+      pendingSaveWrite = null;
       currentSettings.schemaVersion = settingsLib.version;
       ignorePopupSettingsEchoUntil = Date.now() + 500;
-      chrome.storage.local.set({ [settingsLib.STORAGE_KEY]: currentSettings }, () => {
+      const payload = { [settingsLib.STORAGE_KEY]: currentSettings };
+      if (!isDeviceLocalOnly) {
+        payload.gem_settings_updated_at = Date.now();
+        payload.gem_settings_user_edited = true;
+      }
+      chrome.storage.local.set(payload, () => {
         void chrome.runtime.lastError;
       });
     };
@@ -143,10 +164,18 @@ document.addEventListener('DOMContentLoaded', () => {
       write();
     } else {
       // Smooth live preview while dragging without spamming storage writes or double-applying
+      pendingSaveWrite = write;
       scheduleLivePreview();
       saveTimer = setTimeout(write, 220);
     }
   }
+
+  window.addEventListener('pagehide', flushPendingSettingsSave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushPendingSettingsSave();
+    }
+  });
 
   let activeGeminiTabId = null;
   const USAGE_URL_RE = /\/(?:u\/\d+\/)?usage(?:\/|\?|#|$)/i;
@@ -286,7 +315,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     if (persist && currentSettings.ui.activePopupTab !== tabName) {
       currentSettings.ui.activePopupTab = tabName;
-      saveSettings(true);
+      saveSettings(true, { isDeviceLocalOnly: true });
     }
     if (tabName === 'models') {
       maybeAutoScanModels();
@@ -903,25 +932,26 @@ document.addEventListener('DOMContentLoaded', () => {
             { value: 'high', text: 'High (Élevé)' }
           ];
 
-    let matchedLevel = false;
+    let matchedLevelValue = null;
     levelEntries.forEach((entry) => {
       const opt = document.createElement('option');
       opt.value = entry.value;
       opt.textContent = entry.text;
       if (savedLevel && entry.value.toLowerCase() === savedLevel.toLowerCase()) {
-        matchedLevel = true;
+        matchedLevelValue = entry.value;
       }
       defaultLevelSelect.appendChild(opt);
     });
 
-    if (savedLevel && !matchedLevel) {
+    if (savedLevel && matchedLevelValue === null) {
       const customLvlOpt = document.createElement('option');
       customLvlOpt.value = savedLevel;
       customLvlOpt.textContent = savedLevel;
       defaultLevelSelect.appendChild(customLvlOpt);
+      matchedLevelValue = savedLevel;
     }
 
-    defaultLevelSelect.value = savedLevel || '';
+    defaultLevelSelect.value = matchedLevelValue || '';
 
     if (modelsShowToastInput) {
       modelsShowToastInput.checked = cfg.showToast !== false;
@@ -1313,13 +1343,13 @@ document.addEventListener('DOMContentLoaded', () => {
     return currentSettings.folders;
   };
 
-  function triggerBookmarksSync(mode = 'merge') {
-    if (foldersBackupMeta) {
+  function triggerBookmarksSync(mode = 'merge', { silent = false } = {}) {
+    if (!silent && foldersBackupMeta) {
       foldersBackupMeta.textContent = 'Syncing with Bookmarks…';
     }
     chrome.runtime.sendMessage({ action: 'SYNC_FOLDERS_BOOKMARKS', mode }, (resp) => {
       if (chrome.runtime.lastError || !resp || !resp.ok) {
-        if (foldersBackupMeta) {
+        if (!silent && foldersBackupMeta) {
           foldersBackupMeta.textContent = resp?.error
             ? `Sync error: ${resp.error}`
             : 'Could not sync with Bookmarks.';
@@ -1347,6 +1377,10 @@ document.addEventListener('DOMContentLoaded', () => {
             }
           }
         );
+      }
+      if (silent) {
+        refreshFoldersBackupSummary();
+        return;
       }
       if (foldersBackupMeta) {
         const fc = typeof resp.folderCount === 'number' ? resp.folderCount : null;
@@ -1383,7 +1417,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!wantsEnable) {
         ensureFoldersSettings().bookmarksSyncEnabled = false;
         renderModuleStates();
-        saveSettings(true);
+        saveSettings(true, { isDeviceLocalOnly: true });
         refreshFoldersBackupSummary();
         return;
       }
@@ -1399,7 +1433,7 @@ document.addEventListener('DOMContentLoaded', () => {
           foldersBookmarksSyncInput.checked = false;
           ensureFoldersSettings().bookmarksSyncEnabled = false;
           renderModuleStates();
-          saveSettings(true);
+          saveSettings(true, { isDeviceLocalOnly: true });
           if (foldersBackupMeta) {
             foldersBackupMeta.textContent = 'Bookmarks permission not granted.';
           }
@@ -1409,6 +1443,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ensureFoldersSettings().bookmarksSyncEnabled = true;
         renderModuleStates();
         currentSettings.schemaVersion = settingsLib.version;
+        ignorePopupSettingsEchoUntil = Date.now() + 500;
         chrome.storage.local.set({ [settingsLib.STORAGE_KEY]: currentSettings }, () => {
           void chrome.runtime.lastError;
           triggerBookmarksSync('merge');
@@ -1970,6 +2005,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (chrome.runtime.lastError || !res) return;
       discoveredCatalog = res.discoveredGeminiModels || null;
       currentSettings = settingsLib.mergeSettings(res[settingsLib.STORAGE_KEY]);
+      hasLoadedInitialSettings = true;
       switchTab(currentSettings.ui.activePopupTab, false);
       renderCustomizerUI();
 
@@ -1981,9 +2017,14 @@ document.addEventListener('DOMContentLoaded', () => {
           if (!chrome.runtime.lastError && !granted) {
             currentSettings.folders.bookmarksSyncEnabled = false;
             renderModuleStates();
-            saveSettings(true);
+            saveSettings(true, { isDeviceLocalOnly: true });
+            refreshFoldersBackupSummary();
+            return;
           }
           refreshFoldersBackupSummary();
+          if (!chrome.runtime.lastError && granted) {
+            triggerBookmarksSync('merge', { silent: true });
+          }
         });
       } else {
         refreshFoldersBackupSummary();

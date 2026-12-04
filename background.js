@@ -9,6 +9,8 @@ const DEFAULT_PROMPT_REFRESH_THRESHOLD = 3;
 const EXTRACTION_COOLDOWN_MS = 60000;
 const RESET_REFRESH_COOLDOWN_MS = 15000;
 const EXTRACTION_LOCK_TTL_MS = 20000;
+const BOOKMARKS_SYNC_ALARM_NAME = 'sync_bookmarks_periodic';
+const BOOKMARKS_SYNC_PERIOD_MINUTES = 15;
 
 const USAGE_URL_RE = /\/(?:u\/\d+\/)?usage(?:\/|\?|#|$)/i;
 
@@ -349,8 +351,19 @@ chrome.tabs.onRemoved.addListener((closedTabId) => {
   });
 });
 
+function ensureBookmarksSyncAlarm() {
+  if (!chrome.alarms) return;
+  chrome.alarms.get(BOOKMARKS_SYNC_ALARM_NAME, (existing) => {
+    if (chrome.runtime.lastError || existing) return;
+    chrome.alarms.create(BOOKMARKS_SYNC_ALARM_NAME, {
+      periodInMinutes: BOOKMARKS_SYNC_PERIOD_MINUTES
+    });
+  });
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   injectCustomizerIntoOpenTabs();
+  ensureBookmarksSyncAlarm();
 
   getLocalStorage([
     'refreshInterval',
@@ -379,6 +392,10 @@ chrome.runtime.onInstalled.addListener(() => {
     if (Object.keys(updates).length > 0) {
       await setLocalStorage(updates);
     }
+    if (bookmarksSync) {
+      bookmarksSync.attachBookmarkListeners();
+      bookmarksSync.runSync('merge');
+    }
     scheduleNextAlarm(minutes);
 
     const activeAccount = result.last_active_account || '0';
@@ -391,6 +408,7 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
+  ensureBookmarksSyncAlarm();
   if (bookmarksSync) {
     bookmarksSync.attachBookmarkListeners();
     bookmarksSync.runSync('merge');
@@ -429,6 +447,14 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === BOOKMARKS_SYNC_ALARM_NAME) {
+    if (bookmarksSync) {
+      bookmarksSync.attachBookmarkListeners();
+      bookmarksSync.runSync('merge');
+    }
+    return;
+  }
+
   if (alarm.name === 'cleanup_extraction_tab') {
     closeTrackedExtractionTab().then(() => {
       broadcastToChatTabs({ action: 'USAGE_REFRESH_ENDED' });
@@ -540,7 +566,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'SET_REFRESH_INTERVAL') {
     const rawVal = parseInt(message.minutes, 10);
     const parsedMinutes = isNaN(rawVal) ? DEFAULT_REFRESH_INTERVAL_MINUTES : rawVal;
-    setLocalStorage({ refreshInterval: parsedMinutes }).then(() => {
+    setLocalStorage({
+      refreshInterval: parsedMinutes,
+      gem_settings_updated_at: Date.now(),
+      gem_settings_user_edited: true
+    }).then(() => {
       scheduleNextAlarm(parsedMinutes);
       sendResponse({ status: 'success', minutes: parsedMinutes });
     });
@@ -552,7 +582,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const safeThreshold = isNaN(parsedThreshold)
       ? DEFAULT_PROMPT_REFRESH_THRESHOLD
       : parsedThreshold;
-    setLocalStorage({ promptRefreshThreshold: safeThreshold }).then(() => {
+    setLocalStorage({
+      promptRefreshThreshold: safeThreshold,
+      gem_settings_updated_at: Date.now(),
+      gem_settings_user_edited: true
+    }).then(() => {
       sendResponse({ status: 'success', threshold: safeThreshold });
     });
     return true;
