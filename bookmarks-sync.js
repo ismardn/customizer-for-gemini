@@ -373,7 +373,7 @@
         : JSON.parse(JSON.stringify(remoteSettings));
 
     if (!merged.folders || typeof merged.folders !== 'object') {
-      merged.folders = { hideFiledInRecents: false, bookmarksSyncEnabled: true };
+      merged.folders = { hideFiledInRecents: true, bookmarksSyncEnabled: true };
     } else {
       merged.folders.bookmarksSyncEnabled = true;
     }

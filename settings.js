@@ -22,7 +22,7 @@
       foldersEnabled: true
     },
     folders: {
-      hideFiledInRecents: false,
+      hideFiledInRecents: true,
       bookmarksSyncEnabled: false
     },
     sidebarCleanup: {

@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FORKER_VERSION = 9;
+  const FORKER_VERSION = 10;
   if (window.__gemForkerVersion >= FORKER_VERSION) return;
   if (typeof window.__gemForkerTeardown === 'function') {
     try {
@@ -173,7 +173,7 @@
     if (document.documentElement) {
       document.documentElement.setAttribute(
         'data-gem-hide-response-actions',
-        forkSettings.hideResponseActions ? 'true' : 'false'
+        forkSettings.quickForkEnabled && forkSettings.hideResponseActions ? 'true' : 'false'
       );
     }
 

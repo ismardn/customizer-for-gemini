@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 10;
+  const FOLDERS_VERSION = 12;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -82,7 +82,7 @@
   };
 
   let foldersEnabled = true;
-  let hideFiledInRecents = false;
+  let hideFiledInRecents = true;
   let activeAccountIndex = sanitizeAccountIndex(getActiveAccountIndex());
   let activeAccountKey = activeAccountIndex;
   let accountResolveGen = 0;
@@ -859,10 +859,36 @@
   // --- Sidebar Folders UI ---
   function findSidebarMountTarget() {
     const convList = document.querySelector('conversations-list');
-    if (convList && convList.parentElement) {
-      return { parent: convList.parentElement, before: convList, convList };
+    if (!convList || !convList.parentElement) return null;
+
+    const chatsSection = convList.closest(
+      'expandable-section[storagekey="chats"], [data-test-id="chats-expandable-section"]'
+    );
+    const hasNativeExpandableHeader = Boolean(
+      chatsSection &&
+      chatsSection.parentElement &&
+      chatsSection.querySelector(':scope > .expandable-section-header-row')
+    );
+
+    if (hasNativeExpandableHeader) {
+      return {
+        foldersParent: chatsSection.parentElement,
+        foldersBefore: chatsSection,
+        headingParent: convList.parentElement,
+        headingBefore: convList,
+        convList,
+        hasNativeExpandableHeader: true
+      };
     }
-    return null;
+
+    return {
+      foldersParent: convList.parentElement,
+      foldersBefore: convList,
+      headingParent: convList.parentElement,
+      headingBefore: convList,
+      convList,
+      hasNativeExpandableHeader: false
+    };
   }
 
   function scheduleFoldersHorizontalAlignment(convList) {
@@ -871,40 +897,57 @@
       alignRafId = null;
       if (tornDown || !sectionEl || !sectionEl.isConnected || !convList.isConnected) return;
       try {
-        const parentRect = sectionEl.parentElement?.getBoundingClientRect();
-        const sampleRow =
-          convList.querySelector('gem-nav-list-item a[href]') ||
-          convList.querySelector('gem-nav-list-item') ||
-          convList.querySelector('[data-test-id="conversation"]');
-
-        let insetLeftVal = '12px';
-        let insetRightVal = '12px';
-
-        if (parentRect && parentRect.width > 0 && sampleRow) {
-          const rowRect = sampleRow.getBoundingClientRect();
-          if (rowRect.width > 80) {
-            insetLeftVal = `${Math.max(0, Math.round(rowRect.left - parentRect.left))}px`;
-            insetRightVal = `${Math.max(0, Math.round(parentRect.right - rowRect.right))}px`;
-          } else {
-            const cs = window.getComputedStyle(convList);
-            insetLeftVal = cs.paddingLeft || '12px';
-            insetRightVal = cs.paddingRight || '12px';
+        // Pick the first VISIBLE conversation row (skipping hidden filed chats)
+        let rowRect = null;
+        const candidates = convList.querySelectorAll(
+          'gem-nav-list-item a[href], gem-nav-list-item, [data-test-id="conversation"]'
+        );
+        for (const el of candidates) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 80 && r.height > 0) {
+            rowRect = r;
+            break;
           }
-        } else {
-          const cs = window.getComputedStyle(convList);
-          insetLeftVal = cs.paddingLeft || '12px';
-          insetRightVal = cs.paddingRight || '12px';
         }
+        const convRect = convList.getBoundingClientRect();
+        const convCs = window.getComputedStyle(convList);
+        const refLeft =
+          rowRect ? rowRect.left : convRect.width > 80 ? convRect.left + (parseFloat(convCs.paddingLeft) || 0) : null;
+        const refRight =
+          rowRect ? rowRect.right : convRect.width > 80 ? convRect.right - (parseFloat(convCs.paddingRight) || 0) : null;
 
-        const key = `${insetLeftVal}|${insetRightVal}`;
+        const computeInsetsForParent = (parentEl) => {
+          if (!parentEl) return { left: '12px', right: '12px' };
+          const parentRect = parentEl.getBoundingClientRect();
+          const parentCs = window.getComputedStyle(parentEl);
+          const contentLeft = parentRect.left + (parseFloat(parentCs.paddingLeft) || 0);
+          const contentRight = parentRect.right - (parseFloat(parentCs.paddingRight) || 0);
+          if (parentRect.width > 0 && refLeft !== null && refRight !== null) {
+            return {
+              left: `${Math.max(0, Math.round(refLeft - contentLeft))}px`,
+              right: `${Math.max(0, Math.round(contentRight - refRight))}px`
+            };
+          }
+          return {
+            left: convCs.paddingLeft || '12px',
+            right: convCs.paddingRight || '12px'
+          };
+        };
+
+        const sectionInsets = computeInsetsForParent(sectionEl.parentElement);
+        const headingInsets = convHeadingEl?.parentElement
+          ? computeInsetsForParent(convHeadingEl.parentElement)
+          : sectionInsets;
+
+        const key = `${sectionInsets.left}|${sectionInsets.right}|${headingInsets.left}|${headingInsets.right}`;
         if (key === lastAlignKey) return;
         lastAlignKey = key;
 
-        sectionEl.style.setProperty('--gem-folders-inset-left', insetLeftVal);
-        sectionEl.style.setProperty('--gem-folders-inset-right', insetRightVal);
+        sectionEl.style.setProperty('--gem-folders-inset-left', sectionInsets.left);
+        sectionEl.style.setProperty('--gem-folders-inset-right', sectionInsets.right);
         if (convHeadingEl) {
-          convHeadingEl.style.setProperty('--gem-folders-inset-left', insetLeftVal);
-          convHeadingEl.style.setProperty('--gem-folders-inset-right', insetRightVal);
+          convHeadingEl.style.setProperty('--gem-folders-inset-left', headingInsets.left);
+          convHeadingEl.style.setProperty('--gem-folders-inset-right', headingInsets.right);
         }
       } catch (_) {}
     });
@@ -951,12 +994,31 @@
       convHeadingEl.appendChild(label);
     }
 
-    if (target.before && target.before.parentElement === target.parent) {
-      if (target.before.previousElementSibling !== convHeadingEl) {
-        target.parent.insertBefore(convHeadingEl, target.before);
+    if (target.hasNativeExpandableHeader) {
+      convHeadingEl.setAttribute('data-gem-replaces-expandable-header', 'true');
+      if (
+        target.foldersBefore &&
+        target.foldersBefore.parentElement === target.foldersParent &&
+        target.foldersBefore.previousElementSibling !== sectionEl
+      ) {
+        target.foldersParent.insertBefore(sectionEl, target.foldersBefore);
+      }
+      if (
+        target.headingBefore &&
+        target.headingBefore.parentElement === target.headingParent &&
+        target.headingBefore.previousElementSibling !== convHeadingEl
+      ) {
+        target.headingParent.insertBefore(convHeadingEl, target.headingBefore);
+      }
+      hideDuplicateNativeConversationsHeading(target.convList);
+      scheduleFoldersHorizontalAlignment(target.convList);
+    } else if (target.headingBefore && target.headingBefore.parentElement === target.headingParent) {
+      convHeadingEl.removeAttribute('data-gem-replaces-expandable-header');
+      if (target.headingBefore.previousElementSibling !== convHeadingEl) {
+        target.headingParent.insertBefore(convHeadingEl, target.headingBefore);
       }
       if (convHeadingEl.previousElementSibling !== sectionEl) {
-        target.parent.insertBefore(sectionEl, convHeadingEl);
+        target.headingParent.insertBefore(sectionEl, convHeadingEl);
       }
       hideDuplicateNativeConversationsHeading(target.convList);
       scheduleFoldersHorizontalAlignment(target.convList);
@@ -2017,7 +2079,7 @@
       : raw?.modules?.foldersEnabled !== false;
     const nextHideFiled = merged
       ? Boolean(merged.folders?.hideFiledInRecents)
-      : Boolean(raw?.folders?.hideFiledInRecents);
+      : raw?.folders?.hideFiledInRecents !== false;
 
     const enabledChanged = nextEnabled !== foldersEnabled;
     foldersEnabled = nextEnabled;
@@ -2044,6 +2106,9 @@
       stopRecentsObserver();
       if (sectionEl && sectionEl.isConnected) sectionEl.remove();
       if (convHeadingEl && convHeadingEl.isConnected) convHeadingEl.remove();
+      document
+        .querySelectorAll('[data-gem-native-conv-heading="true"]')
+        .forEach((el) => el.removeAttribute('data-gem-native-conv-heading'));
       cleanupNativeRows();
     } else if (enabledChanged || !sectionEl?.isConnected) {
       attachRecentsObserver(0, { forceRender: true });

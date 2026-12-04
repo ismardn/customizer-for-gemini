@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CUSTOMIZER_VERSION = 12;
+  const CUSTOMIZER_VERSION = 13;
   if (window.__gemCustomizerVersion >= CUSTOMIZER_VERSION) return;
   if (typeof window.__gemCustomizerTeardown === 'function') {
     try {
@@ -340,7 +340,13 @@
       /^(?:activite|activity|aktivitat|actividad|attivita|mon activite|my activity)$/i;
 
     for (const item of navItems) {
-      if (item.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) continue;
+      if (
+        item.closest(
+          'conversations-list, #gem-usage-sidebar-widget, #gem-folders-section, expandable-section[storagekey="chats"] > .expandable-section-header-row, [data-test-id="chats-expandable-section"] > .expandable-section-header-row'
+        )
+      ) {
+        continue;
+      }
       if (isProtectedSidebarElement(item)) continue;
 
       const testId = (item.getAttribute('data-test-id') || '').toLowerCase();
@@ -543,7 +549,9 @@
     );
     root.setAttribute(
       'data-gem-hide-response-actions',
-      Boolean(settings.fork?.hideResponseActions) ? 'true' : 'false'
+      settings.modules.quickForkEnabled !== false && Boolean(settings.fork?.hideResponseActions)
+        ? 'true'
+        : 'false'
     );
 
     const isChatBgActive = Boolean(computed.chatBg);

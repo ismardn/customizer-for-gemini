@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 4;
+  const CONTENT_VERSION = 5;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -53,7 +53,7 @@
     const root = document.documentElement;
 
     if (!isUsageTrackerEnabled) {
-      if (root) root.setAttribute('data-gem-sidebar-open', 'false');
+      if (root) root.removeAttribute('data-gem-sidebar-open');
       if (sidebarBarWidget && sidebarBarWidget.style.display !== 'none') {
         sidebarBarWidget.style.setProperty('display', 'none', 'important');
       }

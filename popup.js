@@ -40,6 +40,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const modForkAutoRenameInput = document.getElementById('mod-fork-auto-rename');
   const modHideResponseActionsInput = document.getElementById('mod-hide-response-actions');
   const forkOptionsRow = document.getElementById('fork-options-row');
+  const hideActionsOptionsRow = document.getElementById('hide-actions-options-row');
   const modFoldersEnabledInput = document.getElementById('mod-folders-enabled');
   const foldersOptionsRow = document.getElementById('folders-options-row');
   const foldersHideFiledInput = document.getElementById('folders-hide-filed');
@@ -793,10 +794,16 @@ document.addEventListener('DOMContentLoaded', () => {
       modForkAutoRenameInput.disabled = !forkEnabled;
     }
     if (modHideResponseActionsInput) {
-      modHideResponseActionsInput.checked = hideResponseActions;
+      modHideResponseActionsInput.checked = forkEnabled && hideResponseActions;
+      modHideResponseActionsInput.disabled = !forkEnabled;
     }
     if (forkOptionsRow) {
       forkOptionsRow.style.opacity = forkEnabled ? '1' : '0.48';
+      forkOptionsRow.style.pointerEvents = forkEnabled ? '' : 'none';
+    }
+    if (hideActionsOptionsRow) {
+      hideActionsOptionsRow.style.opacity = forkEnabled ? '1' : '0.48';
+      hideActionsOptionsRow.style.pointerEvents = forkEnabled ? '' : 'none';
     }
 
     if (modFoldersEnabledInput) modFoldersEnabledInput.checked = foldersEnabled;
@@ -1338,7 +1345,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const ensureFoldersSettings = () => {
     if (!currentSettings.folders) {
-      currentSettings.folders = { hideFiledInRecents: false, bookmarksSyncEnabled: false };
+      currentSettings.folders = { hideFiledInRecents: true, bookmarksSyncEnabled: false };
     }
     return currentSettings.folders;
   };

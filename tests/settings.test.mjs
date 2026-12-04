@@ -18,6 +18,7 @@ describe('settings.js', () => {
     assert.equal(a.chatBg.enabled, false);
     assert.equal(a.chatWidth.enabled, false);
     assert.equal(a.chatWidth.percent, 85);
+    assert.equal(a.folders.hideFiledInRecents, true);
     assert.equal(a.bubbles.user.enabled, false);
     assert.equal(a.bubbles.model.enabled, false);
 
