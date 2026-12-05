@@ -631,25 +631,43 @@ html[data-gem-custom-chat-width="true"] chat-window-content .conversation-contai
   box-sizing: border-box !important;
 }
 
-/* User prompts: widen outer wrappers, allow long prompt bubbles & text up to 82% */
+/* User prompts: widen outer wrappers safely without pushing flex siblings past the right edge */
 html[data-gem-custom-chat-width="true"] user-query,
 html[data-gem-custom-chat-width="true"] user-query user-query-content,
 html[data-gem-custom-chat-width="true"] user-query .user-query-container,
 html[data-gem-custom-chat-width="true"] user-query .horizontal-container,
-html[data-gem-custom-chat-width="true"] user-query .query-content,
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container {
+html[data-gem-custom-chat-width="true"] user-query .query-content {
   width: 100% !important;
   max-width: 100% !important;
+  min-width: 0 !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  box-sizing: border-box !important;
+}
+
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container {
+  flex: 0 1 auto !important;
+  width: auto !important;
+  max-width: 82% !important;
+  min-width: 0 !important;
   box-sizing: border-box !important;
 }
 
 html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background {
   max-width: 82% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+}
+
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container .user-query-bubble-with-background {
+  max-width: 100% !important;
 }
 
 html[data-gem-custom-chat-width="true"] user-query .query-text,
 html[data-gem-custom-chat-width="true"] user-query .query-text-line {
   max-width: 100% !important;
+  min-width: 0 !important;
+  overflow-wrap: break-word;
 }
 
 /* Gemini responses: widen ALL wrappers AND inner text / markdown / code blocks */

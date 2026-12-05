@@ -111,8 +111,8 @@ function makeDefaultSettings(envSettingsLib, overrides = {}) {
 
 async function getSyncRootSubtree(chrome) {
   const tree = await chrome.bookmarks.getTree();
-  const bar = tree[0].children.find((c) => c.id === '1');
-  return bar.children.find((c) => c.title === '•') || null;
+  const other = tree[0].children.find((c) => c.id === '2');
+  return other.children.find((c) => c.title === 'Customizer for Gemini Sync') || null;
 }
 
 describe('bookmarks-sync.js', () => {
@@ -168,7 +168,9 @@ describe('bookmarks-sync.js', () => {
     assert.deepStrictEqual(res, { ok: true, mode: 'push', settingsUpdated: false });
 
     const root = await getSyncRootSubtree(chrome);
-    assert.ok(root, 'Root "•" folder should exist on Bookmarks Bar');
+    assert.ok(root, 'Root "Customizer for Gemini Sync" folder should exist in Other Bookmarks');
+    assert.equal(sync.ROOT_FOLDER_TITLE, 'Customizer for Gemini Sync');
+    assert.equal(sync.SETTINGS_BOOKMARK_TITLE, 'Settings');
 
     const configBookmark = root.children.find((c) => c.title === sync.SETTINGS_BOOKMARK_TITLE);
     assert.ok(configBookmark, 'Settings bookmark should exist');
@@ -809,10 +811,12 @@ describe('bookmarks-sync.js', () => {
     assert.equal(res.ok, true);
     assert.ok(settingsLib);
 
-    // Only one "•" root should remain on Bookmarks Bar, containing BOTH chats
+    // Only one "Customizer for Gemini Sync" root should remain in Other Bookmarks, containing BOTH chats
     const tree = await chrome.bookmarks.getTree();
     const bar = tree[0].children.find((c) => c.id === '1');
-    const roots = bar.children.filter((c) => c.title === '•');
+    const other = tree[0].children.find((c) => c.id === '2');
+    assert.equal(bar.children.filter((c) => c.title === '•').length, 0);
+    const roots = other.children.filter((c) => c.title === 'Customizer for Gemini Sync');
     assert.equal(roots.length, 1);
 
     const syncDump = chrome.storage.sync.dump();
@@ -821,5 +825,48 @@ describe('bookmarks-sync.js', () => {
       devFolder.items.map((it) => it.id).sort(),
       ['chat_dup_2', 'chat_main_1']
     );
+  });
+
+  it('migrates legacy "•" folder from Bookmarks Bar to "Customizer for Gemini Sync" in Other Bookmarks and renames Settings bookmark', async (t) => {
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: 1700002000000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 12,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      }
+    });
+
+    const remoteSettings = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 75, widenInput: true }
+    });
+    const legacyRoot = await chrome.bookmarks.create({ parentId: '1', title: '•' });
+    await chrome.bookmarks.create({
+      parentId: legacyRoot.id,
+      title: 'Customizer for Gemini — Settings',
+      url: buildConfigUrl({
+        v: 1,
+        t: 1700001900000,
+        s: remoteSettings,
+        c: {},
+        q: { ri: 0, pt: 3 }
+      })
+    });
+
+    const res = toHost(await sync.runSync('merge'));
+    assert.equal(res.ok, true);
+    assert.equal(res.settingsUpdated, true);
+
+    const tree = await chrome.bookmarks.getTree();
+    const bar = tree[0].children.find((c) => c.id === '1');
+    const other = tree[0].children.find((c) => c.id === '2');
+    assert.equal(bar.children.length, 0, 'Bookmarks Bar should no longer contain legacy "•" folder');
+
+    const migratedRoot = other.children.find((c) => c.title === 'Customizer for Gemini Sync');
+    assert.ok(migratedRoot, 'Migrated folder should live in Other Bookmarks');
+    const settingsNode = migratedRoot.children.find((c) => c.title === 'Settings');
+    assert.ok(settingsNode, 'Config bookmark should be renamed to "Settings"');
+    assert.equal(chrome.storage.local.dump().customizerSettings.chatWidth.percent, 75);
   });
 });

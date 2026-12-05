@@ -30,9 +30,9 @@
     generateFolderId
   } = common;
 
-  const ROOT_FOLDER_TITLE = '•';
-  const LEGACY_ROOT_TITLES = ['Customizer for Gemini'];
-  const SETTINGS_BOOKMARK_TITLE = 'Customizer for Gemini — Settings';
+  const ROOT_FOLDER_TITLE = 'Customizer for Gemini Sync';
+  const LEGACY_ROOT_TITLES = ['•', 'Customizer for Gemini'];
+  const SETTINGS_BOOKMARK_TITLE = 'Settings';
   // Clean zero-network about:blank URL using lowercase RFC 4648 Base32 (a-z2-7) so Chromium/Brave
   // Sync URL case-folding can never corrupt the serialized payload, while opening a harmless blank
   // page if clicked.
@@ -557,15 +557,16 @@
     return writeOk;
   }
 
-  // --- Bookmarks Tree Helpers (Non-Destructive "•" Folder) ---
+  // --- Bookmarks Tree Helpers (Non-Destructive "Customizer for Gemini Sync" Folder in Other Bookmarks) ---
   async function getPreferredRootParentId() {
     const tree = await chrome.bookmarks.getTree();
     const rootChildren = tree?.[0]?.children || [];
-    const bookmarksBar =
-      rootChildren.find((c) => c.id === '1') ||
-      rootChildren.find((c) => c.folderType === 'bookmarks-bar') ||
+    const otherBookmarks =
+      rootChildren.find((c) => c.folderType === 'other') ||
+      rootChildren.find((c) => c.id === '2') ||
+      rootChildren[1] ||
       rootChildren[0];
-    return bookmarksBar ? bookmarksBar.id : '1';
+    return otherBookmarks ? otherBookmarks.id : '2';
   }
 
   function isSubtreeVerifiedExtensionRoot(subtree, savedRootId) {
@@ -702,13 +703,13 @@
       let primary = subtrees[0];
       const duplicates = subtrees.slice(1);
 
-      // Seamlessly migrate legacy "Customizer for Gemini" folder -> "•"
+      // Seamlessly migrate legacy "•" / "Customizer for Gemini" folder -> "Customizer for Gemini Sync" in Other Bookmarks
       if (LEGACY_ROOT_TITLES.includes(primary.title)) {
         reconcileDepth++;
         try {
-          const barId = await getPreferredRootParentId();
-          if (primary.parentId !== barId) {
-            await chrome.bookmarks.move(primary.id, { parentId: barId });
+          const otherId = await getPreferredRootParentId();
+          if (primary.parentId !== otherId) {
+            await chrome.bookmarks.move(primary.id, { parentId: otherId });
           }
           await chrome.bookmarks.update(primary.id, { title: ROOT_FOLDER_TITLE });
           const refreshed = await chrome.bookmarks.getSubTree(primary.id);
