@@ -592,6 +592,24 @@ html[data-gem-hide-sb-location="true"] bard-sidenav [data-test-id="location-foot
   display: none !important;
 }
 
+/* --- Hide AI Disclaimer Footer (Toggleable) --- */
+/* Keep a subtle 16px spacer so the prompt bar stays floating instead of sticking to the bottom edge */
+html[data-gem-hide-disclaimer="true"] hallucination-disclaimer,
+html[data-gem-hide-disclaimer="true"] .hallucination-disclaimer {
+  display: block !important;
+  height: 16px !important;
+  min-height: 16px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+html[data-gem-hide-disclaimer="true"] hallucination-disclaimer .capabilities-disclaimer,
+html[data-gem-hide-disclaimer="true"] .hallucination-disclaimer .capabilities-disclaimer {
+  display: none !important;
+}
+
 html[data-gem-custom-chat-bg="true"] bard-sidenav-content,
 html[data-gem-custom-chat-bg="true"] mat-sidenav-content,
 html[data-gem-custom-chat-bg="true"] main,
@@ -765,6 +783,20 @@ html[data-gem-custom-chat-width-input="true"] input-area-v2 .textarea {
   width: 100% !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
+}
+
+/* Responsive floor for half-screen / narrow windows: prevent low % chatWidth values
+   (comfortable on fullscreen monitors) from cramping conversations on split-screen windows. */
+@media (max-width: 1320px) {
+  html[data-gem-custom-chat-width="true"] #chat-history .conversation-container,
+  html[data-gem-custom-chat-width="true"] infinite-scroller.chat-history .conversation-container,
+  html[data-gem-custom-chat-width="true"] chat-window-content .conversation-container,
+  html[data-gem-custom-chat-width-input="true"] input-container .input-area-container,
+  html[data-gem-custom-chat-width-input="true"] modular-zero-state .input-area-container,
+  html[data-gem-custom-chat-width-input="true"] modular-zero-state .zero-state-container {
+    width: min(max(var(--gem-chat-width, 85%), 760px), calc(100% - 32px)) !important;
+    max-width: min(max(var(--gem-chat-width, 85%), 760px), calc(100% - 32px)) !important;
+  }
 }
 
 html[data-gem-custom-user-bg="true"] user-query .user-query-bubble-with-background.user-query-bubble-with-background.user-query-bubble-with-background {
@@ -1754,4 +1786,28 @@ html[data-root-style="light"] .gem-quick-pill.is-active {
     padding: 0 8px;
     font-size: 11px;
   }
+}
+
+/* Top-bar docked Quick Switcher Pills inside .top-bar-actions .right-section */
+#gem-quick-model-pills.is-topbar-docked {
+  position: static;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  max-width: min(460px, 52vw);
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-right: 6px;
+  padding: 3px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--gem-tracker-modal-bg) 72%, transparent);
+}
+
+#gem-quick-model-pills.is-topbar-docked::-webkit-scrollbar {
+  display: none;
 }

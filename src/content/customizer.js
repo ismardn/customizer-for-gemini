@@ -556,6 +556,10 @@
         ? 'true'
         : 'false'
     );
+    root.setAttribute(
+      'data-gem-hide-disclaimer',
+      settings.modules.hideDisclaimerEnabled ? 'true' : 'false'
+    );
 
     const isChatBgActive = Boolean(computed.chatBg);
     root.setAttribute('data-gem-custom-chat-bg', isChatBgActive ? 'true' : 'false');

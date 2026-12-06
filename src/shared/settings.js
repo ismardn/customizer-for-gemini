@@ -21,7 +21,8 @@
       quickForkEnabled: true,
       modelSwitcherEnabled: true,
       sidebarCleanupEnabled: false,
-      foldersEnabled: true
+      foldersEnabled: true,
+      hideDisclaimerEnabled: false
     },
     folders: {
       hideFiledInRecents: true,
@@ -226,7 +227,8 @@
         'quickForkEnabled',
         'modelSwitcherEnabled',
         'sidebarCleanupEnabled',
-        'foldersEnabled'
+        'foldersEnabled',
+        'hideDisclaimerEnabled'
       ]) {
         if (typeof raw.modules[k] === 'boolean') base.modules[k] = raw.modules[k];
       }

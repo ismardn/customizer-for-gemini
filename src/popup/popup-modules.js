@@ -50,6 +50,7 @@
     const sbHideExtraNavInput = document.getElementById('sb-hide-extra-nav');
     const sbHideActivityInput = document.getElementById('sb-hide-activity');
     const sbHideLocationInput = document.getElementById('sb-hide-location');
+    const modHideDisclaimerInput = document.getElementById('mod-hide-disclaimer-enabled');
     const gotoAppearanceBtn = document.getElementById('goto-appearance-btn');
     const gotoQuotaBtn = document.getElementById('goto-quota-btn');
     const gotoModelsBtn = document.getElementById('goto-models-btn');
@@ -132,6 +133,9 @@
       if (sbHideLocationInput) sbHideLocationInput.checked = sbCfg.hideLocation !== false;
       if (sidebarCleanupOptionsEl) {
         sidebarCleanupOptionsEl.style.opacity = sidebarCleanupEnabled ? '1' : '0.48';
+      }
+      if (modHideDisclaimerInput) {
+        modHideDisclaimerInput.checked = Boolean(s.modules.hideDisclaimerEnabled);
       }
 
       bubblesDisabledBanner.classList.toggle('visible', !bubblesEnabled);
@@ -540,6 +544,12 @@
 
     modSidebarCleanupInput?.addEventListener('change', () => {
       ctx.currentSettings.modules.sidebarCleanupEnabled = modSidebarCleanupInput.checked;
+      renderModuleStates();
+      saveSettings(true);
+    });
+
+    modHideDisclaimerInput?.addEventListener('change', () => {
+      ctx.currentSettings.modules.hideDisclaimerEnabled = modHideDisclaimerInput.checked;
       renderModuleStates();
       saveSettings(true);
     });

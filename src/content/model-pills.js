@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const PILLS_VERSION = 1;
+  const PILLS_VERSION = 3;
   if (globalRoot.GeminiModelPills && globalRoot.GeminiModelPills.version >= PILLS_VERSION) {
     return;
   }
@@ -39,6 +39,30 @@
         settings.quickPills.length > 0 &&
         isChatRoutePathname(window.location.pathname)
       );
+    }
+
+    function findTopBarMountTarget() {
+      return (
+        document.querySelector('.top-bar-actions .right-section') ||
+        document.querySelector('.top-bar-actions .center-section') ||
+        document.querySelector('.top-bar-actions')
+      );
+    }
+
+    function mountBarElement(bar) {
+      if (!bar) return;
+      const topBarTarget = findTopBarMountTarget();
+      if (topBarTarget) {
+        bar.classList.add('is-topbar-docked');
+        if (bar.parentElement !== topBarTarget) {
+          topBarTarget.prepend(bar);
+        }
+        return;
+      }
+      bar.classList.remove('is-topbar-docked');
+      if (document.body && bar.parentElement !== document.body) {
+        document.body.appendChild(bar);
+      }
     }
 
     function teardownObservers() {
@@ -89,6 +113,8 @@
       if (!shouldShow()) return;
       if (observedModeButton?.isConnected && modeButtonObserver) return;
       if (attachModeButtonObserver()) {
+        const bar = document.getElementById('gem-quick-model-pills');
+        if (bar) mountBarElement(bar);
         updateActiveState();
         return;
       }
@@ -104,6 +130,13 @@
         if (isTornDown() || myGen !== modeButtonWaitGen || !found || found === '__abort__') return;
         if (!shouldShow()) return;
         attachModeButtonObserver();
+        const bar = document.getElementById('gem-quick-model-pills');
+        if (bar) {
+          mountBarElement(bar);
+        } else {
+          render();
+          return;
+        }
         updateActiveState();
       });
     }
@@ -114,6 +147,12 @@
       quickPillsSyncTimer = setTimeout(() => {
         quickPillsSyncTimer = null;
         if (!shouldShow()) return;
+        const bar = document.getElementById('gem-quick-model-pills');
+        if (!bar || !bar.isConnected) {
+          render();
+          return;
+        }
+        mountBarElement(bar);
         if (!attachModeButtonObserver()) {
           ensureModeButtonObservedOnce(4000);
         }
@@ -199,8 +238,8 @@
         bar.id = 'gem-quick-model-pills';
         bar.setAttribute('role', 'group');
         bar.setAttribute('aria-label', 'Quick model switcher');
-        document.body.appendChild(bar);
       }
+      mountBarElement(bar);
 
       const catalogOpts = normalizeCatalogOptions(getCachedCatalog()?.models);
       const pills = getSwitcherSettings().quickPills || [];
@@ -246,12 +285,16 @@
 
     function onTabVisible() {
       if (!shouldShow()) return;
-      if (!document.getElementById('gem-quick-model-pills')) {
+      const bar = document.getElementById('gem-quick-model-pills');
+      if (!bar || !bar.isConnected) {
         render();
-      } else if (!observedModeButton?.isConnected) {
-        ensureModeButtonObservedOnce(4000);
       } else {
-        updateActiveState();
+        mountBarElement(bar);
+        if (!observedModeButton?.isConnected) {
+          ensureModeButtonObservedOnce(4000);
+        } else {
+          updateActiveState();
+        }
       }
     }
 

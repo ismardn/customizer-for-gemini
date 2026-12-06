@@ -214,4 +214,28 @@ describe('customizer.js', () => {
     });
     assert.equal(rootEl.getAttribute('data-gem-disable-periodic'), 'false');
   });
+
+  it('toggles data-gem-hide-disclaimer from modules.hideDisclaimerEnabled', (t) => {
+    const { rootEl, chrome } = loadCustomizer(t, {
+      schemaVersion: 13
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-hide-disclaimer'), 'false');
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 13,
+        modules: { hideDisclaimerEnabled: true }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-hide-disclaimer'), 'true');
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 13,
+        modules: { hideDisclaimerEnabled: false }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-hide-disclaimer'), 'false');
+  });
 });
