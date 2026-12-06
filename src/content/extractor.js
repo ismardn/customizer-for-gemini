@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  const utils = window.GeminiCustomizerUtils;
+  const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
+  const utils = globalRoot.GeminiCustomizerUtils;
   const formatToEnglishDateString = utils
     ? utils.formatToEnglishDateString
     : (s) => String(s || '').trim();
@@ -9,11 +10,6 @@
     ? utils.calculateResetEpochMsFromTimeString
     : () => null;
   const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
-
-  let hasExtractedUsageData = false;
-  let extractionAttemptCount = 0;
-  let pollTimeoutId = null;
-  const MAX_EXTRACTION_ATTEMPTS = 36;
 
   function parsePercentageFromContainer(containerEl, textContent) {
     let pct = null;
@@ -27,9 +23,9 @@
       pct = parseFloat(percentageRegexMatch[1].replace(',', '.'));
     }
 
-    const nativeProgressElement = containerEl.querySelector(
-      'progress, [role="progressbar"], [aria-valuenow]'
-    );
+    const nativeProgressElement = containerEl?.querySelector
+      ? containerEl.querySelector('progress, [role="progressbar"], [aria-valuenow]')
+      : null;
     if (nativeProgressElement) {
       const attributeValue =
         nativeProgressElement.getAttribute('aria-valuenow') ??
@@ -54,9 +50,10 @@
     return Math.min(100, Math.max(0, Math.round(pct)));
   }
 
-  function parseUsageMetricsFromDOM() {
-    const currentUsageElement = document.querySelector('[data-testid="current-usage"]');
-    const weeklyUsageElement = document.querySelector('[data-testid="weekly-usage"]');
+  function parseUsageMetricsFromDOM(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc) return null;
+    const currentUsageElement = doc.querySelector('[data-testid="current-usage"]');
+    const weeklyUsageElement = doc.querySelector('[data-testid="weekly-usage"]');
 
     if (!currentUsageElement && !weeklyUsageElement) {
       return null;
@@ -122,10 +119,29 @@
     return extractionResult;
   }
 
+  globalRoot.GeminiUsageExtractor = {
+    parsePercentageFromContainer,
+    parseUsageMetricsFromDOM
+  };
+
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    return;
+  }
+
+  let hasExtractedUsageData = false;
+  let extractionAttemptCount = 0;
+  let pollTimeoutId = null;
+  let rafId = null;
+  const MAX_EXTRACTION_ATTEMPTS = 36;
+
   function cleanupObservers() {
     if (pollTimeoutId) {
       clearTimeout(pollTimeoutId);
       pollTimeoutId = null;
+    }
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
     }
     domMutationObserver.disconnect();
   }
@@ -145,15 +161,21 @@
     } catch (_) {}
   }
 
+  function tryExtractNow() {
+    if (hasExtractedUsageData) return true;
+    const extractedMetrics = parseUsageMetricsFromDOM();
+    if (extractedMetrics && (extractedMetrics.current || extractedMetrics.weekly)) {
+      dispatchUsageData(extractedMetrics);
+      return true;
+    }
+    return false;
+  }
+
   function executeExtractionPoll() {
     if (hasExtractedUsageData) return;
     extractionAttemptCount++;
 
-    const extractedMetrics = parseUsageMetricsFromDOM();
-    if (extractedMetrics && (extractedMetrics.current || extractedMetrics.weekly)) {
-      dispatchUsageData(extractedMetrics);
-      return;
-    }
+    if (tryExtractNow()) return;
 
     if (extractionAttemptCount < MAX_EXTRACTION_ATTEMPTS) {
       pollTimeoutId = setTimeout(executeExtractionPoll, 450);
@@ -162,14 +184,20 @@
     }
   }
 
+  // Coalesce rapid Angular hydration mutations via rAF to avoid forced reflows per DOM write
   const domMutationObserver = new MutationObserver(() => {
     if (hasExtractedUsageData) {
       cleanupObservers();
       return;
     }
-    const extractedMetrics = parseUsageMetricsFromDOM();
-    if (extractedMetrics && (extractedMetrics.current || extractedMetrics.weekly)) {
-      dispatchUsageData(extractedMetrics);
+    if (rafId !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        tryExtractNow();
+      });
+    } else {
+      tryExtractNow();
     }
   });
 

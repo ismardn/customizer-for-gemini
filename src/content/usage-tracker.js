@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 7;
+  const CONTENT_VERSION = 8;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -12,27 +12,21 @@
   window.__gemContentVersion = CONTENT_VERSION;
 
   const utils = window.GeminiCustomizerUtils;
-  const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
-  const isNavigationSidebarOpen = utils ? utils.isNavigationSidebarOpen : () => false;
-  const getQuotaStatusClass = utils ? utils.getQuotaStatusClass : () => 'status-green';
-  const formatToEnglishDateString = utils ? utils.formatToEnglishDateString : (s) => String(s || '');
-  const formatRemainingTime = utils ? utils.formatRemainingTime : () => '--';
-  const calculateElapsedPercentage5h = utils ? utils.calculateElapsedPercentage5h : () => null;
-  const calculateElapsedPercentageWeekly = utils ? utils.calculateElapsedPercentageWeekly : () => null;
-  const debounce = utils ? utils.debounce : (fn) => fn;
-  const onSpaNavigate = utils ? utils.onSpaNavigate : () => () => {};
-  const normalizeModelKey =
-    utils && typeof utils.normalizeModelKey === 'function'
-      ? utils.normalizeModelKey
-      : (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  const resolveModelPromptThreshold =
-    utils && typeof utils.resolveModelPromptThreshold === 'function'
-      ? utils.resolveModelPromptThreshold
-      : (_m, _map, g) => ({ threshold: parseInt(g, 10) || 3, isOverride: false, matchedKey: null });
-  const formatPromptProgressSummary =
-    utils && typeof utils.formatPromptProgressSummary === 'function'
-      ? utils.formatPromptProgressSummary
-      : (p, t) => (t <= 0 ? 'Disabled' : `${Math.round((p || 0) * t)} / ${t}`);
+  if (!utils) return;
+  const {
+    getActiveAccountIndex,
+    isNavigationSidebarOpen,
+    getQuotaStatusClass,
+    formatToEnglishDateString,
+    formatRemainingTime,
+    calculateElapsedPercentage5h,
+    calculateElapsedPercentageWeekly,
+    debounce,
+    onSpaNavigate,
+    normalizeModelKey,
+    resolveModelPromptThreshold,
+    formatPromptProgressSummary
+  } = utils;
 
   let activeAccountIndex = getActiveAccountIndex();
   let latestUsageData = null;
@@ -62,6 +56,17 @@
   let resetRefreshRetryCount = 0;
   let lastResetRetryWindowKey = null;
   const RESET_RETRY_BACKOFF_MS = [15000, 30000, 60000, 120000, 180000];
+
+  function isMessageForActiveAccount(incomingMessage) {
+    const rawAcc =
+      incomingMessage.accountIndex !== undefined && incomingMessage.accountIndex !== null
+        ? String(incomingMessage.accountIndex)
+        : incomingMessage.data?.accountIndex !== undefined &&
+            incomingMessage.data?.accountIndex !== null
+          ? String(incomingMessage.data.accountIndex)
+          : null;
+    return rawAcc === null || rawAcc === String(activeAccountIndex);
+  }
 
   function synchronizeSidebarWidgetVisibility() {
     const sidebarBarWidget = document.getElementById('gem-usage-sidebar-widget');
@@ -487,7 +492,13 @@
     const promptSelectElement = modalBackdropElement.querySelector('#gem-modal-prompt-select');
 
     chrome.storage.local.get(
-      ['refreshInterval', 'promptRefreshThreshold', 'promptCounter', 'promptProgress', 'customizerSettings'],
+      [
+        'refreshInterval',
+        'promptRefreshThreshold',
+        'promptCounter',
+        'promptProgress',
+        'customizerSettings'
+      ],
       (storageResult) => {
         if (chrome.runtime.lastError) return;
         intervalSelectElement.value =
@@ -564,7 +575,9 @@
         'button[data-test-id="bard-mode-menu-button"], ' +
         'bard-mode-switcher button[aria-haspopup="menu"]'
     );
-    const label = String(modeBtn?.textContent || '').replace(/\s+/g, ' ').trim();
+    const label = String(modeBtn?.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!label) return null;
     return {
       modelSlug: normalizeModelKey(label),
@@ -615,7 +628,11 @@
       progress = Math.min(0.999999, storageResult.promptCounter / globalThreshold);
     }
     const modelLabel =
-      activeModel?.sublabel || activeModel?.label || activeModel?.buttonLabel || resolved.matchedKey || '';
+      activeModel?.sublabel ||
+      activeModel?.label ||
+      activeModel?.buttonLabel ||
+      resolved.matchedKey ||
+      '';
     updateModalPromptProgress(progress, resolved.threshold, {
       hasOverrides,
       isOverride: resolved.isOverride,
@@ -686,7 +703,8 @@
 
     const currentResetElement = backdropElement.querySelector('#gem-modal-cur-reset');
     if (currentResetElement) {
-      currentResetElement.textContent = formatToEnglishDateString(currentMetrics?.resetTime) || '--';
+      currentResetElement.textContent =
+        formatToEnglishDateString(currentMetrics?.resetTime) || '--';
     }
 
     const hasWeekly =
@@ -736,7 +754,13 @@
     }
 
     chrome.storage.local.get(
-      ['refreshInterval', 'promptCounter', 'promptProgress', 'promptRefreshThreshold', 'customizerSettings'],
+      [
+        'refreshInterval',
+        'promptCounter',
+        'promptProgress',
+        'promptRefreshThreshold',
+        'customizerSettings'
+      ],
       (res) => {
         if (chrome.runtime.lastError) return;
         const intervalVal = res.refreshInterval !== undefined ? parseInt(res.refreshInterval, 10) : 0;
@@ -751,7 +775,7 @@
     );
   }
 
-  // --- Scoped Prompt Completion Observer (Zero streaming CPU overhead) ---
+  // --- Scoped Prompt Completion Observer ---
   function evaluatePromptButtonState() {
     if (!isUsageTrackerEnabled) return;
     const scope =
@@ -910,6 +934,9 @@
     const detectedAccount = getActiveAccountIndex();
     if (detectedAccount !== activeAccountIndex) {
       activeAccountIndex = detectedAccount;
+      isExtractionInProgress = false;
+      setSidebarRefreshSpinning(false);
+      setModalRefreshSpinning(false);
       loadPersistedUsageData();
       if (isUsageTrackerEnabled) {
         requestUsageRefresh({ force: false, trigger: 'account_switch' });
@@ -934,7 +961,7 @@
 
   function onDocumentClick(mouseClickEvent) {
     const sidebarToggleButton = mouseClickEvent.target?.closest?.(
-      'button[aria-label*="barre latérale"], button[aria-label*="sidenav"], .close-sidenav-button, .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"]'
+      'button[aria-label*="barre latérale" i], button[aria-label*="sidebar" i], button[aria-label*="sidenav" i], .close-sidenav-button, .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-menu-button"]'
     );
     if (sidebarToggleButton) {
       setTimeout(scheduleSyncAndMount, 60);
@@ -1012,7 +1039,6 @@
     chrome.storage.local.get(keys, (storageResult) => {
       if (tornDown || chrome.runtime.lastError || !storageResult) return;
 
-      // Strict per-account lookup: never show /u/0 data under /u/1
       let savedData = storageResult[accountKey] || null;
       if (savedData) {
         const timestamp = savedData.timestamp || 0;
@@ -1147,15 +1173,7 @@
     if (!incomingMessage || !incomingMessage.action) return;
 
     if (incomingMessage.action === 'SYNC_USAGE_DATA' && incomingMessage.data) {
-      const msgAcc =
-        incomingMessage.accountIndex !== undefined
-          ? String(incomingMessage.accountIndex)
-          : incomingMessage.data.accountIndex !== undefined
-            ? String(incomingMessage.data.accountIndex)
-            : null;
-      if (msgAcc !== null && msgAcc !== String(activeAccountIndex)) {
-        return;
-      }
+      if (!isMessageForActiveAccount(incomingMessage)) return;
       latestUsageData = incomingMessage.data;
       isExtractionInProgress = false;
       setSidebarRefreshSpinning(false);
@@ -1165,6 +1183,7 @@
     }
 
     if (incomingMessage.action === 'USAGE_REFRESH_STARTED') {
+      if (!isMessageForActiveAccount(incomingMessage)) return;
       isExtractionInProgress = true;
       setSidebarRefreshSpinning(true);
       setModalRefreshSpinning(true);
@@ -1172,6 +1191,7 @@
     }
 
     if (incomingMessage.action === 'USAGE_REFRESH_ENDED') {
+      if (!isMessageForActiveAccount(incomingMessage)) return;
       isExtractionInProgress = false;
       setSidebarRefreshSpinning(false);
       setModalRefreshSpinning(false);
@@ -1229,8 +1249,6 @@
 
         startUsageTrackerRuntime();
 
-        // Avoid spawning a background /usage tab on every new Gemini tab open:
-        // Only auto-refresh on boot if account data is missing, > 5h stale, or exceeds configured refreshInterval.
         const savedAccountUsage = storageResult[accountKey] || null;
         const savedTs = savedAccountUsage?.timestamp || 0;
         const ageMs = savedTs ? Date.now() - savedTs : Infinity;

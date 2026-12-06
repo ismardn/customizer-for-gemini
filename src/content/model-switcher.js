@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 17;
+  const MODEL_SWITCHER_VERSION = 18;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -13,10 +13,29 @@
 
   const settingsLib = window.GeminiCustomizerSettings;
   const utils = window.GeminiCustomizerUtils;
+  const matcher = window.GeminiModelMatcher;
+  if (!matcher) return;
+
   const STORAGE_KEY = settingsLib ? settingsLib.STORAGE_KEY : 'customizerSettings';
   const CATALOG_STORAGE_KEY = 'discoveredGeminiModels';
 
-  // Use initial URL params captured synchronously at document_start (in utils.js) before any SPA redirect
+  const {
+    cleanText,
+    normalizeText,
+    slugify,
+    stripLeadingNumber,
+    getCanonicalLevelKey,
+    buildModelUrlParam,
+    findBestModel,
+    scoreThinkingLevelMatch,
+    findBestThinkingLevel,
+    splitModelAndLevelQuery,
+    normalizeCatalogOptions,
+    resolvePillTargetModel,
+    doesPillMatchModel,
+    doesPillMatchLevel
+  } = matcher;
+
   const initialLocationState = (utils && typeof utils.getInitialLocationState === 'function'
     ? utils.getInitialLocationState()
     : null) || {
@@ -24,15 +43,6 @@
     pathname: window.location.pathname,
     search: window.location.search,
     capturedAt: Date.now()
-  };
-
-  const THINKING_LEVEL_SYNONYMS = {
-    low: ['low', 'bas', 'basse', 'faible', 'rapide', 'fast', 'min', 'minimal', 'minimum', 'bajo', 'niedrig'],
-    medium: ['medium', 'med', 'mid', 'moyen', 'moyenne', 'equilibre', 'balanced', 'normal', 'medio', 'mittel'],
-    high: ['high', 'hi', 'eleve', 'elevee', 'haut', 'haute', 'fort', 'forte', 'pousse', 'tres pousse', 'deep', 'alto', 'hoch'],
-    max: ['max', 'maximum', 'maximal', 'ultra', 'extreme'],
-    off: ['off', 'none', 'aucun', 'desactive', 'disabled', 'sans', 'no'],
-    auto: ['auto', 'dynamique', 'dynamic', 'automatique']
   };
 
   let switcherSettings = {
@@ -68,11 +78,12 @@
   let newChatApplyTimer = null;
   let bootTimeoutId = null;
   let quickPillsSyncTimer = null;
-  let quickPillsHealthIntervalId = null;
+  let modeButtonWaitGen = 0;
   let modeButtonObserver = null;
   let observedModeButton = null;
   let periodicPickerObserver = null;
   let observedPeriodicRoots = [];
+  let periodicCheckRafId = null;
   let lastPeriodicDismissTs = 0;
   let lastUserMenuItemClickTs = 0;
   let periodicAutoCloseTimer = null;
@@ -117,50 +128,15 @@
     );
   }
 
-  // --- Helpers ---
   const log = utils ? utils.log : () => {};
   const sleep = utils ? utils.sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
   const onSpaNavigate = utils ? utils.onSpaNavigate : () => () => {};
   const sharedShowToast = utils ? utils.showToast : () => {};
-  const waitForCondition = utils
-    ? utils.waitForCondition
-    : (predicate, timeoutMs = 2500, pollIntervalMs = 45) =>
-        new Promise((resolve) => {
-          const started = Date.now();
-          const id = setInterval(() => {
-            const val = predicate();
-            if (val || Date.now() - started >= timeoutMs) {
-              clearInterval(id);
-              resolve(val || null);
-            }
-          }, pollIntervalMs);
-        });
-
-  function cleanText(raw) {
-    return String(raw || '')
-      .replace(/\u00a0/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function normalizeText(raw) {
-    return cleanText(raw)
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[_/.,:;+()•–—-]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function slugify(raw) {
-    return normalizeText(raw).replace(/\s+/g, '_');
-  }
-
-  function stripLeadingNumber(normStr) {
-    return normStr.replace(/^\d+(?:\s+\d+)?\s+/, '').trim();
-  }
+  const waitForCondition = utils.waitForCondition;
+  const findNewChatControlFromTarget = utils
+    ? utils.findNewChatControlFromTarget
+    : () => null;
 
   function isNewChatPathname(pathname = window.location.pathname) {
     return /^\/(?:u\/\d+\/)?app\/?$/.test(pathname);
@@ -202,15 +178,6 @@
         prevEl.focus();
       } catch (_) {}
     }
-  }
-
-  function buildModelUrlParam(modelSlug, levelSlug) {
-    const m = slugify(modelSlug || '');
-    const l = slugify(levelSlug || '');
-    if (m && l) return `${m}_${l}`;
-    if (m) return m;
-    if (l) return l;
-    return '';
   }
 
   function updateActiveModelState({ modelOpt = null, levelOpt = null, buttonLabel = '' } = {}) {
@@ -268,20 +235,6 @@
     };
   }
 
-  function getCanonicalLevelKey(raw) {
-    const norm = normalizeText(raw);
-    if (!norm) return null;
-    for (const [canonical, aliases] of Object.entries(THINKING_LEVEL_SYNONYMS)) {
-      if (aliases.includes(norm)) return canonical;
-    }
-    return null;
-  }
-
-  function isKnownThinkingToken(token) {
-    return Boolean(getCanonicalLevelKey(token));
-  }
-
-  // --- Toast (delegated to shared toast in utils.js) ---
   function showToast(message, variant = 'info', duration = 2400) {
     if (!switcherSettings.showToast && variant !== 'error') return;
     sharedShowToast(message, { variant, duration });
@@ -291,9 +244,9 @@
   function findModeSwitcherButton() {
     const btn = document.querySelector(
       'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
-      'button[data-test-id="bard-mode-menu-button"], ' +
-      'bard-mode-switcher button[aria-haspopup="menu"], ' +
-      'bard-mode-switcher button[aria-controls]'
+        'button[data-test-id="bard-mode-menu-button"], ' +
+        'bard-mode-switcher button[aria-haspopup="menu"], ' +
+        'bard-mode-switcher button[aria-controls]'
     );
     if (!btn) return null;
     if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return null;
@@ -377,8 +330,8 @@
 
     const byTestId = document.querySelector(
       'gem-menu[data-test-id="gem-mode-menu"][data-visible="true"], ' +
-      '[data-test-id="bard-mode-desktop-gem-menu"] gem-menu[data-visible="true"], ' +
-      'bard-mode-switcher gem-menu[data-visible="true"]'
+        '[data-test-id="bard-mode-desktop-gem-menu"] gem-menu[data-visible="true"], ' +
+        'bard-mode-switcher gem-menu[data-visible="true"]'
     );
     if (byTestId && byTestId.querySelector('gem-menu-item[role="menuitemradio"]')) {
       return byTestId;
@@ -402,9 +355,9 @@
       modeMenu.querySelectorAll(':scope > gem-menu-item[role="menuitemradio"]')
     );
     if (rawItems.length === 0) {
-      rawItems = Array.from(modeMenu.querySelectorAll('gem-menu-item[role="menuitemradio"]')).filter(
-        (el) => !el.closest('.submenu-container')
-      );
+      rawItems = Array.from(
+        modeMenu.querySelectorAll('gem-menu-item[role="menuitemradio"]')
+      ).filter((el) => !el.closest('.submenu-container'));
     }
 
     const parsed = rawItems.map((el) => {
@@ -452,7 +405,6 @@
       };
     });
 
-    // Disambiguate duplicate slugs if two unlocked models share the same shortBase
     const slugCounts = new Map();
     for (const item of parsed) {
       if (item.isLocked) continue;
@@ -617,8 +569,6 @@
       lastPeriodicDismissTs = now;
       listViewBtn.click();
 
-      // If Gemini popped open the Periodic Table right after a manual model/thinking-level click,
-      // switching back to List View can leave the normal menu open; close it cleanly.
       if (!isOperationRunning && now - lastUserMenuItemClickTs < 900) {
         if (periodicAutoCloseTimer) clearTimeout(periodicAutoCloseTimer);
         periodicAutoCloseTimer = setTimeout(() => {
@@ -636,12 +586,37 @@
     return false;
   }
 
+  function hasPotentialPeriodicNode(mutations) {
+    if (!Array.isArray(mutations)) return true;
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        const tag = (node.tagName || '').toLowerCase();
+        if (
+          tag === 'compact-periodic-picker' ||
+          node.classList?.contains('periodic-compact') ||
+          node.classList?.contains('periodic-compact-container') ||
+          node.querySelector?.(
+            'compact-periodic-picker, .periodic-compact-container, .popover-menu.periodic-compact'
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function teardownPeriodicPickerObserver() {
     if (periodicPickerObserver) {
       periodicPickerObserver.disconnect();
       periodicPickerObserver = null;
     }
     observedPeriodicRoots = [];
+    if (periodicCheckRafId !== null) {
+      cancelAnimationFrame(periodicCheckRafId);
+      periodicCheckRafId = null;
+    }
     if (periodicAutoCloseTimer) {
       clearTimeout(periodicAutoCloseTimer);
       periodicAutoCloseTimer = null;
@@ -673,8 +648,13 @@
     }
 
     observedPeriodicRoots = targets;
-    periodicPickerObserver = new MutationObserver(() => {
-      dismissCompactPeriodicPickerIfOpen();
+    periodicPickerObserver = new MutationObserver((mutations) => {
+      if (!hasPotentialPeriodicNode(mutations)) return;
+      if (periodicCheckRafId !== null) return;
+      periodicCheckRafId = requestAnimationFrame(() => {
+        periodicCheckRafId = null;
+        if (!tornDown) dismissCompactPeriodicPickerIfOpen();
+      });
     });
 
     for (const rootEl of targets) {
@@ -705,13 +685,10 @@
       return findOpenModeMenu(modeBtn);
     };
 
-    // Attempt 1: direct click (never dispatches pointerdown/mousedown, so the Periodic Table
-    // long-press listener & sound effect are never triggered)
     modeBtn.click();
     let menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 16, waitOpts);
     if (menu) return menu;
 
-    // If a stray dialog (e.g. easter egg) somehow opened, dismiss it before retrying
     if (!hadDialogBefore && isNativeDialogOpen()) {
       document.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
@@ -719,7 +696,6 @@
       await sleep(120);
     }
 
-    // Attempt 2: retry after short settle delay in case Angular was still hydrating / closing previous menu
     if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
       await sleep(80);
       armPeriodicAudioMute(1800);
@@ -728,7 +704,6 @@
       if (menu) return menu;
     }
 
-    // Attempt 3: keyboard activation fallback (also bypasses pointer long-press handlers)
     if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
       try {
         modeBtn.focus({ preventScroll: true });
@@ -759,7 +734,6 @@
       attributeFilter: ['data-visible', 'aria-expanded']
     };
 
-    // Prefer click-shield or Escape first so we don't re-trigger long-press listeners on modeBtn
     const shield = document.querySelector('bard-mode-switcher .popover-click-shield');
     if (shield) {
       shield.click();
@@ -807,7 +781,6 @@
     );
     if (submenu) return submenu;
 
-    // Fast fallback: focus + click / ArrowRight
     thinkingTrigger.focus();
     inner.click();
     submenu = await waitForCondition(
@@ -830,179 +803,6 @@
     if (submenu) return submenu;
 
     return findOpenThinkingSubmenu(thinkingTrigger, modeMenu, false);
-  }
-
-  // --- Dynamic Matching Engine ---
-  function scoreModelMatch(queryStr, option) {
-    if (!queryStr || !option || option.isLocked) return 0;
-
-    const rawTrim = queryStr.trim();
-    if (option.modeId && rawTrim.toLowerCase() === option.modeId.toLowerCase()) {
-      return 1000;
-    }
-
-    const qNorm = normalizeText(queryStr);
-    if (!qNorm) return 0;
-
-    if (qNorm === option.subNorm && option.subNorm) return 940;
-    if (qNorm === option.labelNorm && option.labelNorm) return 920;
-    if (qNorm === option.shortBase && option.shortBase) return 900;
-    if (slugify(qNorm) === option.slug && option.slug) return 880;
-
-    const qTokens = qNorm.split(' ').filter(Boolean);
-    const subWords = option.subNorm ? option.subNorm.split(' ') : [];
-    const labelWords = option.labelNorm ? option.labelNorm.split(' ') : [];
-    const combinedWords = [...subWords, ...labelWords];
-
-    if (qTokens.length === 0) return 0;
-
-    const allInSubExact = qTokens.every((t) => subWords.includes(t));
-    if (allInSubExact && subWords.length > 0) {
-      return 740 + Math.round((qTokens.length / subWords.length) * 60);
-    }
-
-    const allInLabelExact = qTokens.every((t) => labelWords.includes(t));
-    if (allInLabelExact && labelWords.length > 0) {
-      return 680 + Math.round((qTokens.length / labelWords.length) * 60);
-    }
-
-    const allInCombinedExact = qTokens.every((t) => combinedWords.includes(t));
-    if (allInCombinedExact) {
-      return 600 + qTokens.length * 10;
-    }
-
-    const allPrefixSub = qTokens.every((t) => subWords.some((w) => w.startsWith(t)));
-    if (allPrefixSub && subWords.length > 0) {
-      return 500 + Math.round((qTokens.length / subWords.length) * 40);
-    }
-
-    const allPrefixCombined = qTokens.every((t) => combinedWords.some((w) => w.startsWith(t)));
-    if (allPrefixCombined) {
-      return 420 + qTokens.length * 8;
-    }
-
-    const allSubstringCombined = qTokens.every(
-      (t) => t.length >= 3 && (option.subNorm.includes(t) || option.labelNorm.includes(t))
-    );
-    if (allSubstringCombined) {
-      return 300 + qTokens.length * 5;
-    }
-
-    return 0;
-  }
-
-  function findBestModel(queryStr, modelOptions) {
-    let best = null;
-    let bestScore = 0;
-    for (const opt of modelOptions) {
-      if (opt.isLocked) continue;
-      const score = scoreModelMatch(queryStr, opt);
-      if (score > bestScore) {
-        bestScore = score;
-        best = opt;
-      }
-    }
-    return best ? { option: best, score: bestScore } : null;
-  }
-
-  function scoreThinkingLevelMatch(levelQuery, levelOpt) {
-    if (!levelQuery || !levelOpt) return 0;
-    const qNorm = normalizeText(levelQuery);
-    if (!qNorm) return 0;
-
-    if (qNorm === levelOpt.labelNorm) return 1000;
-    if (slugify(qNorm) === levelOpt.slug) return 960;
-
-    const qCanonical = getCanonicalLevelKey(qNorm);
-    if (qCanonical && levelOpt.canonical && qCanonical === levelOpt.canonical) {
-      return 920;
-    }
-
-    const qTokens = qNorm.split(' ').filter(Boolean);
-    const combined = `${levelOpt.labelNorm} ${levelOpt.subNorm}`.trim();
-    const combinedWords = combined.split(' ').filter(Boolean);
-
-    if (qTokens.every((t) => combinedWords.includes(t))) {
-      return 750;
-    }
-    if (qTokens.every((t) => combinedWords.some((w) => w.startsWith(t)))) {
-      return 550;
-    }
-    return 0;
-  }
-
-  function findBestThinkingLevel(levelQuery, levelOptions) {
-    let best = null;
-    let bestScore = 0;
-    for (const opt of levelOptions) {
-      const score = scoreThinkingLevelMatch(levelQuery, opt);
-      if (score > bestScore) {
-        bestScore = score;
-        best = opt;
-      }
-    }
-    return best ? { option: best, score: bestScore } : null;
-  }
-
-  function splitModelAndLevelQuery(rawModelQuery, explicitLevelQuery, modelOptions) {
-    const cleanModel = cleanText(rawModelQuery);
-    const cleanLevel = cleanText(explicitLevelQuery);
-
-    if (cleanLevel) {
-      return {
-        modelQuery: cleanModel,
-        levelQuery: cleanLevel
-      };
-    }
-
-    const norm = normalizeText(cleanModel);
-    if (!norm) return { modelQuery: '', levelQuery: '' };
-
-    const tokens = norm.split(' ').filter(Boolean);
-    const fullMatch = findBestModel(norm, modelOptions);
-
-    // Single token: could be a model ("auto", "flash") or a standalone thinking level ("high")
-    if (tokens.length === 1) {
-      if (fullMatch && fullMatch.score >= 420) {
-        return { modelQuery: norm, levelQuery: '' };
-      }
-      if (isKnownThinkingToken(tokens[0])) {
-        return { modelQuery: '', levelQuery: tokens[0] };
-      }
-      return { modelQuery: norm, levelQuery: '' };
-    }
-
-    // Multi-token (e.g., "pro high", "2 5 pro moyen", "pro tres pousse")
-    // Try stripping 1 or 2 trailing tokens as potential thinking level
-    let bestSplit = null;
-
-    for (const tailLen of [1, 2]) {
-      if (tokens.length <= tailLen) continue;
-      const head = tokens.slice(0, tokens.length - tailLen).join(' ');
-      const tail = tokens.slice(tokens.length - tailLen).join(' ');
-
-      const headMatch = findBestModel(head, modelOptions);
-      if (!headMatch) continue;
-
-      const tailIsKnownLevel = isKnownThinkingToken(tail);
-      const fullScore = fullMatch ? fullMatch.score : 0;
-
-      // Prefer splitting if tail is a known level OR full string didn't match cleanly while head does
-      if (tailIsKnownLevel && headMatch.score >= 420) {
-        if (!bestSplit || headMatch.score > bestSplit.headScore) {
-          bestSplit = { modelQuery: head, levelQuery: tail, headScore: headMatch.score, known: true };
-        }
-      } else if (!bestSplit && fullScore < 600 && headMatch.score >= 600) {
-        // Dynamic fallback for future unknown thinking-level names (e.g., "pro_turbo")
-        bestSplit = { modelQuery: head, levelQuery: tail, headScore: headMatch.score, known: false };
-      }
-    }
-
-    if (bestSplit) {
-      return { modelQuery: bestSplit.modelQuery, levelQuery: bestSplit.levelQuery };
-    }
-
-    return { modelQuery: norm, levelQuery: '' };
   }
 
   // --- Persist Discovered Catalog ---
@@ -1042,22 +842,9 @@
   function matchButtonLabelToCatalog(buttonLabel) {
     const cleanBtn = cleanText(buttonLabel);
     if (!cleanBtn || !cachedCatalog || !Array.isArray(cachedCatalog.models)) return null;
-    const btnNorm = normalizeText(cleanBtn);
-    if (!btnNorm) return null;
+    if (!normalizeText(cleanBtn)) return null;
 
-    const catalogOpts = cachedCatalog.models.map((m) => {
-      const labelNorm = normalizeText(m.label || '');
-      const subNorm = normalizeText(m.sublabel || '');
-      const shortBase = stripLeadingNumber(subNorm) || labelNorm;
-      return {
-        ...m,
-        labelNorm,
-        subNorm,
-        shortBase,
-        isLocked: false
-      };
-    });
-
+    const catalogOpts = normalizeCatalogOptions(cachedCatalog.models);
     const match = findBestModel(cleanBtn, catalogOpts);
     return match && match.score >= 500 ? match.option : null;
   }
@@ -1077,7 +864,6 @@
       return { ok: false, error: 'Model picker not found on this Gemini page.' };
     }
 
-    // Never interfere if the user currently has the model picker or a native dialog (e.g. periodic table) open
     if (
       silent &&
       (isNativeDialogOpen() ||
@@ -1166,7 +952,6 @@
 
     const prevFocus = captureEditableFocus();
 
-    // For automatic default switching, never interrupt an open menu/dialog or an active user draft
     if (source === 'default') {
       const hasOpenUi =
         isNativeDialogOpen() ||
@@ -1178,7 +963,7 @@
           )
         );
       const userHasTyped = Boolean(
-        prevFocus && ((prevFocus.value || prevFocus.innerText || '').trim().length > 0)
+        prevFocus && (prevFocus.value || prevFocus.innerText || '').trim().length > 0
       );
       if (hasOpenUi || userHasTyped) {
         return { ok: true, skipped: true };
@@ -1224,9 +1009,7 @@
           clickMenuItem(chosenModel.el);
           modelChanged = true;
           await waitForCondition(
-            () =>
-              !findOpenModeMenu(modeBtn) ||
-              getCurrentButtonLabel(modeBtn) !== prevBtnLabel,
+            () => !findOpenModeMenu(modeBtn) || getCurrentButtonLabel(modeBtn) !== prevBtnLabel,
             900,
             16,
             {
@@ -1277,7 +1060,6 @@
             }
           }
           if (thinkingTrigger) {
-            // Fast path: if the thinking trigger already shows the requested level, skip opening submenu
             const currentTriggerLevel = readThinkingLevelFromTrigger(thinkingTrigger);
             if (
               currentTriggerLevel &&
@@ -1355,12 +1137,7 @@
         levelChanged
       });
 
-      return {
-        ok: true,
-        modelChanged,
-        levelChanged,
-        catalog
-      };
+      return { ok: true, modelChanged, levelChanged, catalog };
     } catch (err) {
       console.error('[Customizer for Gemini] Failed to apply model:', err);
       return { ok: false, error: 'Failed to switch model.' };
@@ -1375,7 +1152,7 @@
     }
   }
 
-  // --- Live Active Model Tracking (updates local cache only; never mutates URL) ---
+  // --- Live Active Model Tracking ---
   function getControlledThinkingSubmenu(modeMenu) {
     const trigger = findThinkingTrigger(modeMenu);
     const controlledId = trigger?.getAttribute('aria-controls');
@@ -1476,7 +1253,6 @@
       return;
     }
 
-    // User clicked a top-level model item
     const modeMenu =
       menuItem.closest('gem-menu[data-test-id="gem-mode-menu"], gem-menu') ||
       findOpenModeMenu(modeBtn);
@@ -1487,7 +1263,9 @@
     if (!clickedModel || clickedModel.isLocked) return;
 
     const isAuto = clickedModel.slug === 'auto';
-    const triggerLevel = !isAuto ? readThinkingLevelFromTrigger(findThinkingTrigger(modeMenu)) : null;
+    const triggerLevel = !isAuto
+      ? readThinkingLevelFromTrigger(findThinkingTrigger(modeMenu))
+      : null;
     const optimisticLevel = isAuto
       ? null
       : triggerLevel ||
@@ -1502,7 +1280,6 @@
     });
     updateQuickPillsActiveState();
 
-    // Update cached catalog selected state in a single write once Gemini updates the button label
     allModels.forEach((m) => {
       m.selected = m.el === menuItem;
     });
@@ -1528,7 +1305,6 @@
 
     let urlParams = getUrlModelParams(window.location.search);
 
-    // If initial URL had ?model=... and Gemini stripped it during boot redirect, still honor it once
     if (isInitialBoot && !urlParams.hasParams) {
       const initialParams = getUrlModelParams(initialLocationState.search);
       if (initialParams.hasParams && Date.now() - initialLocationState.capturedAt < 10000) {
@@ -1537,7 +1313,6 @@
     }
 
     if (urlParams.hasParams) {
-      // Consume ?model= once and clean it immediately from the address bar
       stripModelUrlParams();
       const sig = `url|${window.location.pathname}|${urlParams.model}|${urlParams.level}`;
       if (lastAppliedRouteSignature === sig) return;
@@ -1550,7 +1325,6 @@
       return;
     }
 
-    // No URL param: apply user's configured default model ONLY on New Chat pages (never overwrite existing chats/forks)
     const hasDefault = Boolean(
       switcherSettings.defaultModel || switcherSettings.defaultThinkingLevel
     );
@@ -1571,48 +1345,6 @@
     }
   }
 
-  function isNewChatClickTarget(target) {
-    if (!target || typeof target.closest !== 'function') return false;
-    if (
-      target.closest(
-        '[data-test-id="new-chat-button"], side-nav-action-button[data-test-id*="new-chat" i], a[data-test-id*="new-chat" i], button[data-test-id*="new-chat" i]'
-      )
-    ) {
-      return true;
-    }
-    const sidebarItem = target.closest(
-      'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button'
-    );
-    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section')) {
-      return false;
-    }
-    const href = (
-      sidebarItem.getAttribute('href') ||
-      sidebarItem.querySelector?.('a[href]')?.getAttribute('href') ||
-      ''
-    ).toLowerCase();
-    if (href && /^(?:https:\/\/gemini\.google\.com)?\/(?:u\/\d+\/)?app\/?$/.test(href)) {
-      return true;
-    }
-    const icon = sidebarItem.querySelector?.('mat-icon');
-    const iconName = (
-      icon?.getAttribute('fonticon') ||
-      icon?.getAttribute('data-mat-icon-name') ||
-      ''
-    )
-      .trim()
-      .toLowerCase();
-    if (iconName === 'edit_square') return true;
-    const ariaNorm = normalizeText(sidebarItem.getAttribute('aria-label') || '');
-    const textNorm = normalizeText(sidebarItem.textContent || '');
-    return (
-      ariaNorm === 'nouvelle discussion' ||
-      ariaNorm === 'new chat' ||
-      textNorm === 'nouvelle discussion' ||
-      textNorm === 'new chat'
-    );
-  }
-
   function scheduleNewChatDefaultApply(delayMs = 260) {
     if (!switcherSettings.enabled) return;
     if (!switcherSettings.defaultModel && !switcherSettings.defaultThinkingLevel) return;
@@ -1621,7 +1353,6 @@
     newChatApplyTimer = setTimeout(() => {
       newChatApplyTimer = null;
       if (!switcherSettings.enabled || !isNewChatPathname(window.location.pathname)) return;
-      // Strip any stale ?model= query param when starting a fresh chat
       stripModelUrlParams();
       lastAppliedRouteSignature = `default|${window.location.pathname}|${switcherSettings.defaultModel}|${switcherSettings.defaultThinkingLevel}`;
       applyTargetModel({
@@ -1636,31 +1367,15 @@
     if (!initialBootComplete || !switcherSettings.enabled) return;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     if (!switcherSettings.defaultModel && !switcherSettings.defaultThinkingLevel) return;
-    if (!isNewChatClickTarget(e.target)) return;
+    if (!findNewChatControlFromTarget(e.target)) return;
     scheduleNewChatDefaultApply(300);
   }
 
-  // --- Active Model Resolution & Floating Quick Switcher Pills ---
-  function getCatalogModelOptions() {
-    if (!cachedCatalog || !Array.isArray(cachedCatalog.models)) return [];
-    return cachedCatalog.models.map((m) => {
-      const labelNorm = normalizeText(m.label || '');
-      const subNorm = normalizeText(m.sublabel || '');
-      const shortBase = stripLeadingNumber(subNorm) || labelNorm;
-      return {
-        ...m,
-        labelNorm,
-        subNorm,
-        shortBase,
-        isLocked: false
-      };
-    });
-  }
-
+  // --- Active Model Resolution & Zero-Polling Floating Quick Switcher Pills ---
   function getActiveModelInfo() {
     const modeBtn = findModeSwitcherButton();
     const liveBtnLabel = getCurrentButtonLabel(modeBtn);
-    const catalogOpts = getCatalogModelOptions();
+    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
 
     if (liveBtnLabel) {
       const matchedFromLive = matchButtonLabelToCatalog(liveBtnLabel);
@@ -1688,7 +1403,9 @@
           normalizeText(activeModelState.buttonLabel) !== normalizeText(liveBtnLabel))
       ) {
         activeModelState.buttonLabel = liveBtnLabel;
-        activeModelState.modelSlug = slugify(stripLeadingNumber(normalizeText(liveBtnLabel)) || liveBtnLabel);
+        activeModelState.modelSlug = slugify(
+          stripLeadingNumber(normalizeText(liveBtnLabel)) || liveBtnLabel
+        );
         activeModelState.modelLabel = liveBtnLabel;
         activeModelState.modelSublabel = '';
         activeModelState.modelModeId = '';
@@ -1721,63 +1438,6 @@
     };
   }
 
-  function resolvePillTargetModel(pill, catalogOpts) {
-    if (!pill || !pill.model) return null;
-    if (catalogOpts.length > 0) {
-      const match = findBestModel(pill.model, catalogOpts);
-      if (match && match.score >= 420) return match.option;
-    }
-    return null;
-  }
-
-  function doesPillMatchModel(pill, activeInfo, catalogOpts) {
-    if (!pill || !pill.model || !activeInfo) return false;
-    const pillCatalogOpt = resolvePillTargetModel(pill, catalogOpts);
-
-    if (pillCatalogOpt) {
-      if (
-        activeInfo.modelModeId &&
-        pillCatalogOpt.modeId &&
-        activeInfo.modelModeId.toLowerCase() === pillCatalogOpt.modeId.toLowerCase()
-      ) {
-        return true;
-      }
-      if (
-        activeInfo.modelSlug &&
-        pillCatalogOpt.slug &&
-        activeInfo.modelSlug.toLowerCase() === pillCatalogOpt.slug.toLowerCase()
-      ) {
-        return true;
-      }
-    }
-
-    const activeOption = {
-      modeId: activeInfo.modelModeId || '',
-      label: activeInfo.label || '',
-      sublabel: activeInfo.sublabel || '',
-      labelNorm: normalizeText(activeInfo.label || activeInfo.buttonLabel || ''),
-      subNorm: normalizeText(activeInfo.sublabel || ''),
-      shortBase: stripLeadingNumber(normalizeText(activeInfo.sublabel || activeInfo.buttonLabel || '')),
-      slug: activeInfo.modelSlug || slugify(activeInfo.buttonLabel || ''),
-      isLocked: false
-    };
-
-    return scoreModelMatch(pill.model, activeOption) >= 600;
-  }
-
-  function doesPillMatchLevel(pill, activeInfo) {
-    if (!pill.thinkingLevel) return true;
-    const activeLevelRaw = activeInfo.levelSlug || activeInfo.levelLabel || '';
-    if (!activeLevelRaw) return false;
-
-    const pillCanonical = getCanonicalLevelKey(pill.thinkingLevel);
-    const activeCanonical = getCanonicalLevelKey(activeLevelRaw);
-    if (pillCanonical && activeCanonical) {
-      return pillCanonical === activeCanonical;
-    }
-    return slugify(pill.thinkingLevel) === slugify(activeLevelRaw);
-  }
-
   function shouldShowQuickPills() {
     return (
       !tornDown &&
@@ -1790,13 +1450,10 @@
   }
 
   function teardownQuickPillsObservers() {
+    modeButtonWaitGen++;
     if (quickPillsSyncTimer) {
       clearTimeout(quickPillsSyncTimer);
       quickPillsSyncTimer = null;
-    }
-    if (quickPillsHealthIntervalId) {
-      clearInterval(quickPillsHealthIntervalId);
-      quickPillsHealthIntervalId = null;
     }
     if (modeButtonObserver) {
       modeButtonObserver.disconnect();
@@ -1812,10 +1469,10 @@
   }
 
   function attachModeButtonObserver() {
-    if (!shouldShowQuickPills()) return;
+    if (!shouldShowQuickPills()) return false;
     const modeBtn = findModeSwitcherButton();
-    if (!modeBtn) return;
-    if (observedModeButton === modeBtn && modeButtonObserver) return;
+    if (!modeBtn) return false;
+    if (observedModeButton === modeBtn && modeButtonObserver) return true;
 
     if (modeButtonObserver) {
       modeButtonObserver.disconnect();
@@ -1831,6 +1488,27 @@
       subtree: true,
       characterData: true
     });
+    return true;
+  }
+
+  // One-shot waiter (no permanent setInterval): waits until <bard-mode-switcher> mounts once,
+  // attaches MutationObserver to the button, then disconnects completely for 0 idle CPU usage.
+  function ensureModeButtonObservedOnce(timeoutMs = 8000) {
+    if (!shouldShowQuickPills()) return;
+    if (observedModeButton?.isConnected && modeButtonObserver) return;
+    if (attachModeButtonObserver()) {
+      updateQuickPillsActiveState();
+      return;
+    }
+    const myGen = ++modeButtonWaitGen;
+    waitForCondition(() => (tornDown || myGen !== modeButtonWaitGen ? '__abort__' : findModeSwitcherButton()), timeoutMs, 150, {
+      root: getComposerWaitRoot()
+    }).then((found) => {
+      if (tornDown || myGen !== modeButtonWaitGen || !found || found === '__abort__') return;
+      if (!shouldShowQuickPills()) return;
+      attachModeButtonObserver();
+      updateQuickPillsActiveState();
+    });
   }
 
   function scheduleQuickPillsActiveSync(delayMs = 120) {
@@ -1839,7 +1517,9 @@
     quickPillsSyncTimer = setTimeout(() => {
       quickPillsSyncTimer = null;
       if (!shouldShowQuickPills()) return;
-      attachModeButtonObserver();
+      if (!attachModeButtonObserver()) {
+        ensureModeButtonObservedOnce(4000);
+      }
       updateQuickPillsActiveState();
     }, delayMs);
   }
@@ -1850,7 +1530,7 @@
 
     const pills = switcherSettings.quickPills || [];
     const activeInfo = getActiveModelInfo();
-    const catalogOpts = getCatalogModelOptions();
+    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
 
     const matchedWithLevel = new Set();
     const matchedModelOnly = new Set();
@@ -1866,7 +1546,6 @@
       }
     }
 
-    // Prefer specific (model + level) match over generic model-only pill when both exist
     const activeIds =
       switchingPillId !== null
         ? new Set([switchingPillId])
@@ -1907,9 +1586,13 @@
     }
 
     if (!document.body) {
-      document.addEventListener('DOMContentLoaded', () => {
-        if (!tornDown) renderQuickPillsBar();
-      }, { once: true });
+      document.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          if (!tornDown) renderQuickPillsBar();
+        },
+        { once: true }
+      );
       return;
     }
 
@@ -1922,7 +1605,7 @@
       document.body.appendChild(bar);
     }
 
-    const catalogOpts = getCatalogModelOptions();
+    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
     const pills = switcherSettings.quickPills || [];
     bar.textContent = '';
 
@@ -1960,20 +1643,8 @@
       bar.appendChild(btn);
     }
 
-    attachModeButtonObserver();
+    ensureModeButtonObservedOnce(8000);
     updateQuickPillsActiveState();
-
-    if (!quickPillsHealthIntervalId) {
-      quickPillsHealthIntervalId = setInterval(() => {
-        if (document.hidden || !shouldShowQuickPills()) return;
-        if (!document.getElementById('gem-quick-model-pills')) {
-          renderQuickPillsBar();
-        } else {
-          attachModeButtonObserver();
-          updateQuickPillsActiveState();
-        }
-      }, 3500);
-    }
   }
 
   window.GeminiModelSwitcher = {
@@ -1988,7 +1659,6 @@
     attachPeriodicPickerObserver();
     scheduleQuickPillsActiveSync(450);
 
-    // If user navigated from a conversation to a fresh /app chat, allow re-applying default after Angular settles
     if (isNewChatPathname(pathname) && prevPathname !== pathname) {
       lastAppliedRouteSignature = null;
       const urlParams = getUrlModelParams(window.location.search);
@@ -2010,12 +1680,24 @@
   }
 
   function onVisibilityChange() {
-    if (!document.hidden && initialBootComplete && window.location.href !== lastObservedHref) {
+    if (document.hidden || !initialBootComplete) return;
+    if (window.location.href !== lastObservedHref) {
       handleSpaNavigation({
         href: window.location.href,
         pathname: window.location.pathname,
         prevPathname: lastObservedPathname
       });
+      return;
+    }
+    // Lightweight one-shot check on tab return if Angular swapped the DOM while hidden
+    if (shouldShowQuickPills()) {
+      if (!document.getElementById('gem-quick-model-pills')) {
+        renderQuickPillsBar();
+      } else if (!observedModeButton?.isConnected) {
+        ensureModeButtonObservedOnce(4000);
+      } else {
+        updateQuickPillsActiveState();
+      }
     }
   }
 
@@ -2040,7 +1722,6 @@
     if (!isPeriodicGuardEnabled()) return;
     if (e.type !== 'touchstart' && e.button !== 0) return;
 
-    // Pre-arm audio mute before Angular handles pointerdown on any mode-switcher menu item
     const menuItem = e.target?.closest?.('gem-menu-item[role="menuitemradio"]');
     if (menuItem && isModeSwitcherMenuItem(menuItem)) {
       armPeriodicAudioMute(1800);
@@ -2051,8 +1732,6 @@
     if (!isModeSwitcherTriggerTarget(e.target)) return;
     armPeriodicAudioMute(1800);
     attachPeriodicPickerObserver();
-    // Stop pointerdown/mousedown/touchstart before Angular's long-press timer & audio start,
-    // while keeping native click generation intact so normal clicking still opens the menu.
     e.stopPropagation();
   }
 
@@ -2168,8 +1847,7 @@
     chrome.storage.onChanged.removeListener(onStorageChanged);
   };
 
-  // --- Init ---
-  log('model-switcher.js v17 initialized on', window.location.href);
+  log(`model-switcher.js v${MODEL_SWITCHER_VERSION} initialized on`, window.location.href);
 
   chrome.storage.local.get([STORAGE_KEY, CATALOG_STORAGE_KEY], (res) => {
     if (tornDown) return;

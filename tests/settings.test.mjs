@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createExtensionSandbox, toHost } from './helpers/sandbox.mjs';
 
 function loadSettings(t) {
-  const env = createExtensionSandbox({ scripts: ['settings.js'] });
+  const env = createExtensionSandbox({ scripts: ['src/shared/utils.js', 'src/shared/settings.js'] });
   t.after(() => env.cleanup());
   return env.context.GeminiCustomizerSettings;
 }

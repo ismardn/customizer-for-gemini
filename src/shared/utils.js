@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 7;
+  const UTILS_VERSION = 8;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -49,6 +49,23 @@
       }
     };
     return debounced;
+  }
+
+  function escapeCssIdent(str) {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(str);
+    }
+    return String(str).replace(/([^\w-])/g, '\\$1');
+  }
+
+  function normalizeLabelText(raw) {
+    return String(raw || '')
+      .replace(/\u00a0/g, ' ')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   function getInitialLocationState() {
@@ -125,6 +142,51 @@
         const fromTitle = extractEmailFromAccountLabel(el.getAttribute('title') || '');
         if (fromTitle) return fromTitle;
       }
+    }
+
+    return null;
+  }
+
+  function findNewChatControlFromTarget(target) {
+    if (!target || typeof target.closest !== 'function') return null;
+    const byTestId = target.closest(
+      '[data-test-id="new-chat-button"], side-nav-action-button[data-test-id*="new-chat" i], a[data-test-id*="new-chat" i], button[data-test-id*="new-chat" i]'
+    );
+    if (byTestId) return byTestId;
+
+    const sidebarItem = target.closest(
+      'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button'
+    );
+    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section')) return null;
+
+    const href = (
+      sidebarItem.getAttribute('href') ||
+      sidebarItem.querySelector?.('a[href]')?.getAttribute('href') ||
+      ''
+    ).toLowerCase();
+    if (href && /^(?:https:\/\/gemini\.google\.com)?\/(?:u\/\d+\/)?app\/?$/.test(href)) {
+      return sidebarItem;
+    }
+
+    const icon = sidebarItem.querySelector?.('mat-icon');
+    const iconName = (
+      icon?.getAttribute('fonticon') ||
+      icon?.getAttribute('data-mat-icon-name') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    if (iconName === 'edit_square') {
+      return sidebarItem;
+    }
+
+    const ariaNorm = normalizeLabelText(sidebarItem.getAttribute('aria-label') || '');
+    const textNorm = normalizeLabelText(sidebarItem.textContent || '');
+    if (
+      /^(?:nouvelle discussion|new chat)$/i.test(ariaNorm) ||
+      /^(?:nouvelle discussion|new chat)$/i.test(textNorm)
+    ) {
+      return sidebarItem;
     }
 
     return null;
@@ -378,7 +440,6 @@
     const now = new Date();
     const cleaned = timeString.replace(/\bat\b/gi, ' ').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
 
-    // Pattern 1: "Jan 15 14:30" or "Jan 15 2:30 PM" or "15 Jan 14:30"
     const monthDayMatch =
       cleaned.match(
         /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:\s+(\d{4}))?(?:\s+(\d{1,2}(?:[:.]\d{2})?(?:\s*[AaPp][Mm])?))?$/i
@@ -411,7 +472,6 @@
       }
     }
 
-    // Pattern 2: "Monday 14:30" or "Monday 2:30 PM"
     const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
     const dayMatch = cleaned.match(
       /^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+(\d{1,2}(?:[:.]\d{2})?(?:\s*[AaPp][Mm])?)$/i
@@ -448,8 +508,6 @@
       }
     }
 
-    // Pattern 3: Fallback Date.parse with current year (only when input actually contains date tokens,
-    // because V8's Date.parse("garbage 2026") parses the bare appended year as Jan 1!)
     const hasDateToken =
       /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i.test(cleaned) ||
       /\d{1,4}[-/]\d{1,2}/.test(cleaned);
@@ -561,60 +619,92 @@
   }
 
   /**
-   * Shared SPA navigation subscriber.
-   * Uses the native Navigation API (Chrome 102+) when available for zero polling overhead,
-   * falling back to popstate + gentle interval otherwise.
+   * Shared single-bus SPA navigation subscriber.
+   * Attaches at most ONE set of Navigation API / popstate listeners per window and fans out
+   * to all extension subscribers, eliminating duplicate listeners across content scripts.
    */
-  function onSpaNavigate(callback, fallbackIntervalMs = 1500) {
-    if (typeof window === 'undefined' || typeof callback !== 'function') {
-      return () => {};
-    }
+  const spaSubscribers = new Set();
+  let spaBusAttached = false;
+  let spaLastHref = '';
+  let spaLastPathname = '';
+  let spaFallbackId = null;
+  let spaFallbackMs = 1500;
 
-    let lastHref = window.location.href;
-    let lastPathname = window.location.pathname;
-
-    const emitIfChanged = () => {
-      const currentHref = window.location.href;
-      if (currentHref === lastHref) return;
-      const prevHref = lastHref;
-      const prevPathname = lastPathname;
-      lastHref = currentHref;
-      lastPathname = window.location.pathname;
+  function emitSpaIfChanged() {
+    if (typeof window === 'undefined') return;
+    const currentHref = window.location.href;
+    if (currentHref === spaLastHref) return;
+    const prevHref = spaLastHref;
+    const prevPathname = spaLastPathname;
+    spaLastHref = currentHref;
+    spaLastPathname = window.location.pathname;
+    const payload = { href: currentHref, prevHref, pathname: spaLastPathname, prevPathname };
+    for (const sub of Array.from(spaSubscribers)) {
       try {
-        callback({ href: currentHref, prevHref, pathname: lastPathname, prevPathname });
+        sub.cb(payload);
       } catch (_) {}
-    };
+    }
+  }
+
+  function onSpaNavEvent() {
+    Promise.resolve().then(emitSpaIfChanged);
+  }
+
+  function attachSpaBus() {
+    if (spaBusAttached || typeof window === 'undefined') return;
+    spaBusAttached = true;
+    spaLastHref = window.location.href;
+    spaLastPathname = window.location.pathname;
 
     const hasNavApi =
       typeof window.navigation === 'object' &&
       window.navigation !== null &&
       typeof window.navigation.addEventListener === 'function';
 
-    const onNavEvent = () => {
-      // Defer a microtask so location.href reflects the settled URL
-      Promise.resolve().then(emitIfChanged);
-    };
-
     if (hasNavApi) {
-      window.navigation.addEventListener('currententrychange', onNavEvent);
-      window.navigation.addEventListener('navigatesuccess', onNavEvent);
+      window.navigation.addEventListener('currententrychange', onSpaNavEvent);
+      window.navigation.addEventListener('navigatesuccess', onSpaNavEvent);
     }
-    window.addEventListener('popstate', emitIfChanged);
+    window.addEventListener('popstate', emitSpaIfChanged);
 
-    let fallbackId = null;
     if (!hasNavApi) {
-      fallbackId = setInterval(() => {
-        if (!document.hidden) emitIfChanged();
-      }, fallbackIntervalMs);
+      spaFallbackId = setInterval(() => {
+        if (typeof document === 'undefined' || !document.hidden) emitSpaIfChanged();
+      }, spaFallbackMs);
     }
+  }
 
+  function detachSpaBusIfIdle() {
+    if (!spaBusAttached || spaSubscribers.size > 0 || typeof window === 'undefined') return;
+    spaBusAttached = false;
+    const hasNavApi =
+      typeof window.navigation === 'object' &&
+      window.navigation !== null &&
+      typeof window.navigation.removeEventListener === 'function';
+    if (hasNavApi) {
+      window.navigation.removeEventListener('currententrychange', onSpaNavEvent);
+      window.navigation.removeEventListener('navigatesuccess', onSpaNavEvent);
+    }
+    window.removeEventListener('popstate', emitSpaIfChanged);
+    if (spaFallbackId) {
+      clearInterval(spaFallbackId);
+      spaFallbackId = null;
+    }
+  }
+
+  function onSpaNavigate(callback, fallbackIntervalMs = 1500) {
+    if (typeof window === 'undefined' || typeof callback !== 'function') {
+      return () => {};
+    }
+    const sub = { cb: callback, fallbackIntervalMs };
+    spaSubscribers.add(sub);
+    if (fallbackIntervalMs < spaFallbackMs) {
+      spaFallbackMs = fallbackIntervalMs;
+    }
+    attachSpaBus();
     return () => {
-      if (hasNavApi) {
-        window.navigation.removeEventListener('currententrychange', onNavEvent);
-        window.navigation.removeEventListener('navigatesuccess', onNavEvent);
-      }
-      window.removeEventListener('popstate', emitIfChanged);
-      if (fallbackId) clearInterval(fallbackId);
+      spaSubscribers.delete(sub);
+      detachSpaBusIfIdle();
     };
   }
 
@@ -764,14 +854,12 @@
 
     const map = new Map(entries);
 
-    // 1. Exact match on any normalized candidate
     for (const cand of candidates) {
       if (map.has(cand)) {
         return { threshold: map.get(cand), isOverride: true, matchedKey: cand };
       }
     }
 
-    // 2. Contiguous token-boundary match (e.g., override "neon" matches "gemini_4_neon")
     let bestMatch = null;
     for (const cand of candidates) {
       const candTokens = cand.split('_').filter(Boolean);
@@ -854,9 +942,12 @@
     log,
     sleep,
     debounce,
+    escapeCssIdent,
+    normalizeLabelText,
     getInitialLocationState,
     getActiveAccountIndex,
     getActiveAccountEmail,
+    findNewChatControlFromTarget,
     isNavigationSidebarOpen,
     getQuotaStatusClass,
     formatToEnglishDateString,

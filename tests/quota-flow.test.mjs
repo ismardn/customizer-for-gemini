@@ -332,4 +332,87 @@ describe('quota-flow (background.js + utils.js)', () => {
       'Ready to reset'
     );
   });
+
+  it('scopes USAGE_REFRESH_STARTED, USAGE_REFRESH_ENDED, and SYNC_USAGE_DATA by accountIndex (P0 #1)', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [
+        { id: 1, url: 'https://gemini.google.com/u/0/app', active: true },
+        { id: 2, url: 'https://gemini.google.com/u/1/app', active: false }
+      ]
+    });
+
+    const resp = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'REQUEST_USAGE_REFRESH',
+        accountIndex: '0',
+        trigger: 'manual'
+      })
+    );
+    assert.equal(resp.started, true);
+
+    const startedMsgs = chrome.tabs._sentMessages.filter(
+      (m) => m.payload?.action === 'USAGE_REFRESH_STARTED'
+    );
+    assert.equal(startedMsgs.length, 2, 'Broadcast reaches open Gemini tabs');
+    for (const msg of startedMsgs) {
+      assert.equal(
+        msg.payload.accountIndex,
+        '0',
+        'USAGE_REFRESH_STARTED must carry the target accountIndex'
+      );
+    }
+
+    const usageTabId = chrome.tabs._createdTabs[0].id;
+    await chrome.runtime.sendMessage(
+      {
+        action: 'USAGE_DATA_SAVED',
+        data: {
+          timestamp: t0,
+          accountIndex: '0',
+          current: { percentage: 35, resetTime: '23:30', resetsAtEpochMs: t0 + 3600000 },
+          weekly: { percentage: 12, resetTime: 'Monday at 09:00' }
+        }
+      },
+      { tab: { id: usageTabId, url: 'https://gemini.google.com/u/0/usage' } }
+    );
+
+    const syncMsgs = chrome.tabs._sentMessages.filter(
+      (m) => m.payload?.action === 'SYNC_USAGE_DATA'
+    );
+    assert.equal(syncMsgs.length, 2);
+    for (const msg of syncMsgs) {
+      assert.equal(msg.payload.accountIndex, '0');
+    }
+
+    // Trigger another refresh and simulate premature tab close -> USAGE_REFRESH_ENDED must also carry accountIndex
+    const { chrome: chrome2 } = createBackgroundEnv(t, {
+      fixedNow: t0 + 120000,
+      initialTabs: [{ id: 10, url: 'https://gemini.google.com/u/1/app', active: true }]
+    });
+    const resp2 = toHost(
+      await chrome2.runtime.sendMessage({
+        action: 'REQUEST_USAGE_REFRESH',
+        accountIndex: '1',
+        trigger: 'manual'
+      })
+    );
+    assert.equal(resp2.started, true);
+    const createdUsageId = chrome2.tabs._createdTabs[0].id;
+    chrome2.tabs.onRemoved.emit(createdUsageId);
+    await new Promise((r) => setTimeout(r, 15));
+
+    const endedMsgs = chrome2.tabs._sentMessages.filter(
+      (m) => m.payload?.action === 'USAGE_REFRESH_ENDED'
+    );
+    assert.ok(endedMsgs.length >= 1, 'USAGE_REFRESH_ENDED should fire when /usage tab closes early');
+    for (const msg of endedMsgs) {
+      assert.equal(
+        msg.payload.accountIndex,
+        '1',
+        'USAGE_REFRESH_ENDED must carry the target accountIndex'
+      );
+    }
+  });
 });

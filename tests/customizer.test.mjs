@@ -43,7 +43,7 @@ function loadCustomizer(t, initialSettings = {}) {
   };
 
   const env = createExtensionSandbox({
-    scripts: ['utils.js', 'settings.js'],
+    scripts: ['src/shared/utils.js', 'src/shared/settings.js'],
     chromeOptions: {
       localStorage: {
         customizerSettings: initialSettings
@@ -69,7 +69,7 @@ function loadCustomizer(t, initialSettings = {}) {
     removeListener() {}
   };
 
-  env.loadScript('customizer.js');
+  env.loadScript('src/content/customizer.js');
   return { rootEl, chrome: env.chrome, env };
 }
 

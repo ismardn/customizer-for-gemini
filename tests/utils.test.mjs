@@ -4,7 +4,7 @@ import { createExtensionSandbox } from './helpers/sandbox.mjs';
 
 function loadUtils(t, options = {}) {
   const env = createExtensionSandbox({
-    scripts: ['utils.js'],
+    scripts: ['src/shared/utils.js'],
     ...options
   });
   t.after(() => env.cleanup());
@@ -240,5 +240,15 @@ describe('utils.js', () => {
     assert.equal(utils.formatPromptProgressSummary(0.666667, 5, true), '67% (~2 left)');
     assert.equal(utils.formatPromptProgressSummary(0.4, 0, false), 'Disabled');
     assert.equal(utils.formatPromptProgressSummary(0.4, 0, true), 'Disabled (this model)');
+  });
+
+  it('provides shared escapeCssIdent, normalizeLabelText, and normalizeModelKey helpers', (t) => {
+    const { utils } = loadUtils(t);
+
+    assert.equal(utils.escapeCssIdent('abc_123-z'), 'abc_123-z');
+    assert.equal(utils.escapeCssIdent('a"b:c.d'), 'a\\"b\\:c\\.d');
+    assert.equal(utils.normalizeLabelText('  Nouvelle   discussion  '), 'nouvelle discussion');
+    assert.equal(utils.normalizeLabelText('Élevé / Très poussé'), 'eleve / tres pousse');
+    assert.equal(utils.normalizeModelKey('  Gemini 2.5 Pro! '), 'gemini_2_5_pro');
   });
 });

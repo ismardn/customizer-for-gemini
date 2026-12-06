@@ -79,7 +79,13 @@ function buildConfigUrl(payload, prefix = NEW_CONFIG_PREFIX, { legacyBase64 = fa
 
 function createSyncEnv(t, { localStorage = {}, syncStorage = {}, bookmarksPermissionGranted = true, fixedNow = 1700000000000 } = {}) {
   const env = createExtensionSandbox({
-    scripts: ['settings.js', 'folders-common.js', 'bookmarks-sync.js'],
+    scripts: [
+      'src/shared/utils.js',
+      'src/shared/settings.js',
+      'src/shared/folders-common.js',
+      'src/background/bookmarks-codec.js',
+      'src/background/bookmarks-sync.js'
+    ],
     chromeOptions: {
       localStorage,
       syncStorage,
@@ -949,5 +955,65 @@ describe('bookmarks-sync.js', () => {
       hydrogen: 5,
       neon: 3
     });
+  });
+
+  it('prefers non-legacy Settings bookmark prefix on equal updatedAt during pull (P0 #6)', async (t) => {
+    const fixedTs = 1700005000000;
+    const { chrome, settingsLib, sync } = createSyncEnv(t, {
+      fixedNow: fixedTs + 5000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      }
+    });
+
+    const root = await chrome.bookmarks.create({
+      parentId: '2',
+      title: 'Customizer for Gemini Sync'
+    });
+
+    const newSettings = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 72, applyToInput: true }
+    });
+    const legacySettings = makeDefaultSettings(settingsLib, {
+      chatWidth: { enabled: true, percent: 45, applyToInput: false }
+    });
+
+    // Insert the new prefix FIRST and legacy prefix SECOND with identical updatedAt (t)
+    await chrome.bookmarks.create({
+      parentId: root.id,
+      title: 'Settings',
+      url: buildConfigUrl({
+        v: 1,
+        t: fixedTs,
+        s: newSettings,
+        q: { ri: 15, pt: 3 },
+        c: {}
+      }, NEW_CONFIG_PREFIX)
+    });
+    await chrome.bookmarks.create({
+      parentId: root.id,
+      title: 'Settings',
+      url: buildConfigUrl({
+        v: 1,
+        t: fixedTs,
+        s: legacySettings,
+        q: { ri: 60, pt: 10 },
+        c: {}
+      }, LEGACY_CONFIG_PREFIX, { legacyBase64: true })
+    });
+
+    const pullRes = toHost(await sync.runSync('pull'));
+    assert.equal(pullRes.ok, true);
+    assert.equal(pullRes.settingsUpdated, true);
+
+    const pulled = chrome.storage.local.dump().customizerSettings;
+    assert.equal(
+      pulled.chatWidth.percent,
+      72,
+      'Non-legacy Base32 Settings bookmark must win tie-break over legacy Base64URL bookmark'
+    );
   });
 });

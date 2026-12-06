@@ -40,7 +40,7 @@
         "https://gemini.google.com/usage*",
         "https://gemini.google.com/*/usage*"
       ],
-      "js": ["periodic-guard.js"],
+      "js": ["src/content/periodic-guard.js"],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": false
@@ -51,7 +51,11 @@
         "https://gemini.google.com/usage*",
         "https://gemini.google.com/*/usage*"
       ],
-      "js": ["utils.js", "settings.js", "customizer.js"],
+      "js": [
+        "src/shared/utils.js",
+        "src/shared/settings.js",
+        "src/content/customizer.js"
+      ],
       "css": ["styles.css"],
       "run_at": "document_start",
       "all_frames": false
@@ -62,7 +66,18 @@
         "https://gemini.google.com/usage*",
         "https://gemini.google.com/*/usage*"
       ],
-      "js": ["forker.js", "model-switcher.js", "folders-common.js", "folders.js", "content.js"],
+      "js": [
+        "src/content/forker-utils.js",
+        "src/content/forker-menu.js",
+        "src/content/forker.js",
+        "src/content/model-matcher.js",
+        "src/content/model-switcher.js",
+        "src/shared/folders-common.js",
+        "src/content/folders-store.js",
+        "src/content/folders-ui.js",
+        "src/content/folders.js",
+        "src/content/usage-tracker.js"
+      ],
       "run_at": "document_end",
       "all_frames": false
     },
@@ -71,7 +86,7 @@
         "https://gemini.google.com/*/usage*",
         "https://gemini.google.com/usage*"
       ],
-      "js": ["utils.js", "extractor.js"],
+      "js": ["src/shared/utils.js", "src/content/extractor.js"],
       "run_at": "document_idle",
       "all_frames": false
     }

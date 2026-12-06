@@ -5,18 +5,14 @@
   if (window.__gemPeriodicGuardInstalled) return;
   window.__gemPeriodicGuardInstalled = true;
 
+  // O(1) attribute-only check: avoids running document.querySelector on every Web Audio node connect/start
   function shouldMutePeriodicAudio() {
     const root = document.documentElement;
     if (!root || root.getAttribute('data-gem-disable-periodic') !== 'true') {
       return false;
     }
     const muteUntil = Number(root.getAttribute('data-gem-audio-mute-until') || 0);
-    if (Number.isFinite(muteUntil) && muteUntil > Date.now()) {
-      return true;
-    }
-    return Boolean(
-      document.querySelector('compact-periodic-picker, .popover-menu.periodic-compact')
-    );
+    return Number.isFinite(muteUntil) && muteUntil > Date.now();
   }
 
   // Silence Web Audio API chimes (OscillatorNode / AudioBufferSourceNode) during model-switch

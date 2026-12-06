@@ -130,33 +130,9 @@
     }
   ];
 
-  const COLOR_SWATCHES = [
-    '#4169e1',
-    '#232830',
-    '#10b981',
-    '#8b5cf6',
-    '#f59e0b',
-    '#ec4899'
-  ];
-
-  const CHAT_BG_SWATCHES = [
-    '#0f0f0f',
-    '#131314',
-    '#18181b',
-    '#0b1120',
-    '#1c1917',
-    '#ffffff'
-  ];
-
-  const TEXT_COLOR_SWATCHES = [
-    '#ffffff',
-    '#f1f5f9',
-    '#cbd5e1',
-    '#94a3b8',
-    '#1e293b',
-    '#000000'
-  ];
-
+  const COLOR_SWATCHES = ['#4169e1', '#232830', '#10b981', '#8b5cf6', '#f59e0b', '#ec4899'];
+  const CHAT_BG_SWATCHES = ['#0f0f0f', '#131314', '#18181b', '#0b1120', '#1c1917', '#ffffff'];
+  const TEXT_COLOR_SWATCHES = ['#ffffff', '#f1f5f9', '#cbd5e1', '#94a3b8', '#1e293b', '#000000'];
   const QUICK_PILL_COLORS = [
     '#3b82f6',
     '#10b981',
@@ -168,16 +144,18 @@
     '#94a3b8'
   ];
 
-  function normalizeModelKey(raw) {
-    return String(raw || '')
-      .replace(/\u00a0/g, ' ')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 80);
-  }
+  const normalizeModelKey =
+    globalThis.GeminiCustomizerUtils?.normalizeModelKey ||
+    function fallbackNormalizeModelKey(raw) {
+      return String(raw || '')
+        .replace(/\u00a0/g, ' ')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 80);
+    };
 
   function sanitizeQuickPills(rawPills) {
     if (!Array.isArray(rawPills)) return [];
@@ -190,7 +168,8 @@
       if (!model) continue;
       const thinkingLevel =
         typeof item.thinkingLevel === 'string' ? item.thinkingLevel.trim().slice(0, 60) : '';
-      let label = typeof item.label === 'string' ? item.label.trim().replace(/\s+/g, ' ').slice(0, 24) : '';
+      let label =
+        typeof item.label === 'string' ? item.label.trim().replace(/\s+/g, ' ').slice(0, 24) : '';
       if (!label) {
         label = (thinkingLevel ? `${model} ${thinkingLevel}` : model).slice(0, 24);
       }
@@ -241,23 +220,15 @@
     if (!raw || typeof raw !== 'object') return base;
 
     if (raw.modules && typeof raw.modules === 'object') {
-      if (typeof raw.modules.usageTrackerEnabled === 'boolean') {
-        base.modules.usageTrackerEnabled = raw.modules.usageTrackerEnabled;
-      }
-      if (typeof raw.modules.bubbleStylingEnabled === 'boolean') {
-        base.modules.bubbleStylingEnabled = raw.modules.bubbleStylingEnabled;
-      }
-      if (typeof raw.modules.quickForkEnabled === 'boolean') {
-        base.modules.quickForkEnabled = raw.modules.quickForkEnabled;
-      }
-      if (typeof raw.modules.modelSwitcherEnabled === 'boolean') {
-        base.modules.modelSwitcherEnabled = raw.modules.modelSwitcherEnabled;
-      }
-      if (typeof raw.modules.sidebarCleanupEnabled === 'boolean') {
-        base.modules.sidebarCleanupEnabled = raw.modules.sidebarCleanupEnabled;
-      }
-      if (typeof raw.modules.foldersEnabled === 'boolean') {
-        base.modules.foldersEnabled = raw.modules.foldersEnabled;
+      for (const k of [
+        'usageTrackerEnabled',
+        'bubbleStylingEnabled',
+        'quickForkEnabled',
+        'modelSwitcherEnabled',
+        'sidebarCleanupEnabled',
+        'foldersEnabled'
+      ]) {
+        if (typeof raw.modules[k] === 'boolean') base.modules[k] = raw.modules[k];
       }
     }
 
@@ -271,17 +242,10 @@
     }
 
     if (raw.sidebarCleanup && typeof raw.sidebarCleanup === 'object') {
-      if (typeof raw.sidebarCleanup.hideNotebooks === 'boolean') {
-        base.sidebarCleanup.hideNotebooks = raw.sidebarCleanup.hideNotebooks;
-      }
-      if (typeof raw.sidebarCleanup.hideExtraNav === 'boolean') {
-        base.sidebarCleanup.hideExtraNav = raw.sidebarCleanup.hideExtraNav;
-      }
-      if (typeof raw.sidebarCleanup.hideActivity === 'boolean') {
-        base.sidebarCleanup.hideActivity = raw.sidebarCleanup.hideActivity;
-      }
-      if (typeof raw.sidebarCleanup.hideLocation === 'boolean') {
-        base.sidebarCleanup.hideLocation = raw.sidebarCleanup.hideLocation;
+      for (const k of ['hideNotebooks', 'hideExtraNav', 'hideActivity', 'hideLocation']) {
+        if (typeof raw.sidebarCleanup[k] === 'boolean') {
+          base.sidebarCleanup[k] = raw.sidebarCleanup[k];
+        }
       }
     }
 
@@ -299,7 +263,9 @@
         base.modelSwitcher.defaultModel = raw.modelSwitcher.defaultModel.trim().slice(0, 120);
       }
       if (typeof raw.modelSwitcher.defaultThinkingLevel === 'string') {
-        base.modelSwitcher.defaultThinkingLevel = raw.modelSwitcher.defaultThinkingLevel.trim().slice(0, 60);
+        base.modelSwitcher.defaultThinkingLevel = raw.modelSwitcher.defaultThinkingLevel
+          .trim()
+          .slice(0, 60);
       }
       if (typeof raw.modelSwitcher.showToast === 'boolean') {
         base.modelSwitcher.showToast = raw.modelSwitcher.showToast;
@@ -364,7 +330,10 @@
           base.bubbles[role].borderColor = src.borderColor.toLowerCase();
         }
         if (typeof src.borderOpacity === 'number' && !isNaN(src.borderOpacity)) {
-          base.bubbles[role].borderOpacity = Math.min(100, Math.max(0, Math.round(src.borderOpacity)));
+          base.bubbles[role].borderOpacity = Math.min(
+            100,
+            Math.max(0, Math.round(src.borderOpacity))
+          );
         }
         if (src.textMode === 'default' || src.textMode === 'auto' || src.textMode === 'custom') {
           base.bubbles[role].textMode = src.textMode;
@@ -421,8 +390,6 @@
     if (bubbleConfig.textMode === 'default') return null;
     if (bubbleConfig.textMode === 'custom') return bubbleConfig.textColor || '#f8fafc';
 
-    // 'auto' mode: keep Gemini's theme text color for translucent tints,
-    // and enforce readable contrast when background opacity is substantial.
     if ((bubbleConfig.opacity || 0) < 45) return null;
     const { r, g, b } = parseHexRgb(bubbleConfig.bgColor);
     const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;

@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CUSTOMIZER_VERSION = 14;
+  const CUSTOMIZER_VERSION = 15;
   if (window.__gemCustomizerVersion >= CUSTOMIZER_VERSION) return;
   if (typeof window.__gemCustomizerTeardown === 'function') {
     try {
@@ -15,6 +15,21 @@
   const utils = window.GeminiCustomizerUtils;
   const log = utils ? utils.log : () => {};
   const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
+  const normalizeLabel =
+    utils && typeof utils.normalizeLabelText === 'function'
+      ? utils.normalizeLabelText
+      : (raw) =>
+          String(raw || '')
+            .replace(/\u00a0/g, ' ')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/\s+/g, ' ')
+            .trim();
+  const findNewChatControlFromTarget =
+    utils && typeof utils.findNewChatControlFromTarget === 'function'
+      ? utils.findNewChatControlFromTarget
+      : () => null;
 
   window.__gemCustomizerVersion = CUSTOMIZER_VERSION;
   window.__gemCustomizerLoaded = true;
@@ -27,23 +42,11 @@
   let lastAppliedSig = '';
   let tornDown = false;
 
-  function normalizeLabel(raw) {
-    return String(raw || '')
-      .replace(/\u00a0/g, ' ')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
   function computeChatBgStyle(chatBgConfig, masterEnabled) {
     if (!masterEnabled || !chatBgConfig || !chatBgConfig.enabled) {
       return null;
     }
-    return {
-      color: chatBgConfig.color || '#0f0f0f'
-    };
+    return { color: chatBgConfig.color || '#0f0f0f' };
   }
 
   function computeChatWidthStyle(chatWidthConfig) {
@@ -69,7 +72,6 @@
   }
 
   // --- Lightweight, Sidebar-Scoped Element Classifier (runs ONLY when Sidebar Cleanup is enabled) ---
-  // Specific Google account / avatar selectors only (avoid bare `img` false positives on Gems/Notebooks)
   const ACCOUNT_SELECTOR =
     'img[src*="googleusercontent.com"], img[alt*="account" i], img[alt*="compte" i], img[class*="avatar" i], img[class*="gb_"], a[href*="accounts.google.com"], [href*="SignOutOptions"], [data-test-id*="account" i], [data-test-id*="profile" i], [data-test-id*="avatar" i], [aria-label*="compte google" i], [aria-label*="google account" i], [aria-label*="changer de compte" i], [aria-label*="switch account" i]';
 
@@ -115,9 +117,7 @@
     ) {
       return true;
     }
-    if (isAccountElement(el)) {
-      return true;
-    }
+    if (isAccountElement(el)) return true;
     if (
       el.querySelector &&
       el.querySelector(
@@ -173,14 +173,10 @@
 
     const ariaNorm = normalizeLabel(el.getAttribute('aria-label') || '');
     const textNorm = normalizeLabel(el.textContent || '');
-    if (
+    return Boolean(
       (ariaNorm && PROTECTED_LABEL_RE.test(ariaNorm)) ||
-      (textNorm && PROTECTED_LABEL_RE.test(textNorm))
-    ) {
-      return true;
-    }
-
-    return false;
+        (textNorm && PROTECTED_LABEL_RE.test(textNorm))
+    );
   }
 
   function resolveSidebarItemHost(el, sidebarRoot) {
@@ -208,7 +204,6 @@
       document.querySelector('.sidenav-with-history-container');
     if (!sidebarRoot) return;
 
-    // Ensure protected elements (e.g. account switcher) are never tagged
     sidebarRoot.querySelectorAll('[data-gem-sb-role]').forEach((el) => {
       if (isProtectedSidebarElement(el)) {
         el.removeAttribute('data-gem-sb-role');
@@ -224,7 +219,7 @@
       tagSidebarElement(host, 'notebooks');
     }
 
-    // 2. Location footer (IP address) — check fast text match BEFORE expensive protection checks
+    // 2. Location footer (IP address)
     const locationNodes = sidebarRoot.querySelectorAll(
       'location-footer, .location-footer, [data-test-id="location-footer"]'
     );
@@ -239,7 +234,9 @@
       /(?:d['’]apres votre adresse ip|from your ip address|mettre a jour la position|update location|based on your places|d['’]apres vos lieux)/i;
     for (const node of footerCandidates) {
       if (node.hasAttribute('data-gem-sb-role') || node.children.length > 5) continue;
-      if (node.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) continue;
+      if (node.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) {
+        continue;
+      }
       const rawTxt = node.textContent || '';
       if (!rawTxt || rawTxt.length > 180) continue;
       const text = normalizeLabel(rawTxt);
@@ -267,7 +264,9 @@
     );
     for (const heading of headingCandidates) {
       if (heading.children.length > 3) continue;
-      if (heading.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) continue;
+      if (heading.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) {
+        continue;
+      }
       const rawTxt = heading.textContent || '';
       if (!rawTxt || rawTxt.length > 32) continue;
       const txt = normalizeLabel(rawTxt);
@@ -370,7 +369,6 @@
         '';
       const label = normalizeLabel(rawText);
 
-      // Activity button
       if (
         testId.includes('activity') ||
         href.includes('myactivity.google.com') ||
@@ -382,7 +380,6 @@
         continue;
       }
 
-      // Notebook button/link
       if (
         testId.includes('notebook') ||
         href.includes('notebooklm') ||
@@ -393,7 +390,6 @@
         continue;
       }
 
-      // Extra sidebar shortcuts + native "Plus / More" toggle
       if (
         extraTestIdRe.test(testId) ||
         extraHrefRe.test(href) ||
@@ -404,7 +400,7 @@
       }
     }
 
-    // 5. Filter / sort icon button above conversations (may sit inside conversations-list header)
+    // 5. Filter / sort icon button above conversations
     const filterCandidates = sidebarRoot.querySelectorAll(
       '[data-test-id*="filter" i], button[aria-label*="filtr" i], button[aria-label*="filter" i], mat-icon[fonticon="filter_list"], mat-icon[data-mat-icon-name="filter_list"], mat-icon[fonticon="filter_alt"], mat-icon[data-mat-icon-name="filter_alt"], mat-icon[fonticon="tune"], mat-icon[data-mat-icon-name="tune"], mat-icon[fonticon="sort"], mat-icon[data-mat-icon-name="sort"]'
     );
@@ -572,7 +568,10 @@
     const isChatWidthActive = Boolean(computed.chatWidth);
     const isChatWidthInputActive = Boolean(computed.chatWidth && computed.chatWidth.widenInput);
     root.setAttribute('data-gem-custom-chat-width', isChatWidthActive ? 'true' : 'false');
-    root.setAttribute('data-gem-custom-chat-width-input', isChatWidthInputActive ? 'true' : 'false');
+    root.setAttribute(
+      'data-gem-custom-chat-width-input',
+      isChatWidthInputActive ? 'true' : 'false'
+    );
     if (isChatWidthActive) {
       root.style.setProperty('--gem-chat-width', `${computed.chatWidth.percent}%`);
     } else {
@@ -699,54 +698,8 @@
   }
 
   // --- Preserve Active Account (/u/X) when Opening "New Chat" in a New Tab ---
-  function findNewChatControlFromTarget(target) {
-    if (!target || typeof target.closest !== 'function') return null;
-    const byTestId = target.closest(
-      '[data-test-id="new-chat-button"], side-nav-action-button[data-test-id*="new-chat" i], a[data-test-id*="new-chat" i], button[data-test-id*="new-chat" i]'
-    );
-    if (byTestId) return byTestId;
-
-    const sidebarItem = target.closest(
-      'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button'
-    );
-    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section')) return null;
-
-    const href = (
-      sidebarItem.getAttribute('href') ||
-      sidebarItem.querySelector?.('a[href]')?.getAttribute('href') ||
-      ''
-    ).toLowerCase();
-    if (href && /^(?:https:\/\/gemini\.google\.com)?\/(?:u\/\d+\/)?app\/?$/.test(href)) {
-      return sidebarItem;
-    }
-
-    const icon = sidebarItem.querySelector?.('mat-icon');
-    const iconName = (
-      icon?.getAttribute('fonticon') ||
-      icon?.getAttribute('data-mat-icon-name') ||
-      ''
-    )
-      .trim()
-      .toLowerCase();
-    if (iconName === 'edit_square') {
-      return sidebarItem;
-    }
-
-    const ariaNorm = normalizeLabel(sidebarItem.getAttribute('aria-label') || '');
-    const textNorm = normalizeLabel(sidebarItem.textContent || '');
-    if (
-      /^(?:nouvelle discussion|new chat)$/i.test(ariaNorm) ||
-      /^(?:nouvelle discussion|new chat)$/i.test(textNorm)
-    ) {
-      return sidebarItem;
-    }
-
-    return null;
-  }
-
   function buildAccountNewChatHref() {
-    const acc = getActiveAccountIndex();
-    return `/u/${acc}/app`;
+    return `/u/${getActiveAccountIndex()}/app`;
   }
 
   function syncNewChatLinkHref(controlEl) {
@@ -768,7 +721,6 @@
   }
 
   function onNewChatPointerOrContext(e) {
-    // On pointerdown, only rewrite href for middle-click or Ctrl/Cmd+click (never interfere with normal left-click Angular navigation)
     if (e.type === 'pointerdown' && e.button !== 1 && !e.ctrlKey && !e.metaKey) {
       return;
     }
@@ -779,20 +731,17 @@
 
   function onNewChatOpenInNewTab(e) {
     const isMiddleClick = e.type === 'auxclick' && e.button === 1;
-    const isModifiedLeftClick =
-      e.type === 'click' && e.button === 0 && (e.ctrlKey || e.metaKey);
+    const isModifiedLeftClick = e.type === 'click' && e.button === 0 && (e.ctrlKey || e.metaKey);
     if (!isMiddleClick && !isModifiedLeftClick) return;
 
     const control = findNewChatControlFromTarget(e.target);
     if (!control) return;
 
     const anchor = syncNewChatLinkHref(control);
-    // If it's a native <a href="/u/X/app">, let Chrome open it natively in a background tab!
     if (anchor && anchor.getAttribute('href') === buildAccountNewChatHref()) {
       return;
     }
 
-    // Fallback when Gemini renders New Chat as a <button> without an <a>
     e.preventDefault();
     e.stopPropagation();
     const targetUrl = `https://gemini.google.com${buildAccountNewChatHref()}`;
@@ -825,6 +774,6 @@
     document.removeEventListener('click', onNewChatOpenInNewTab, true);
   };
 
-  log('customizer.js v12 initialized on', window.location.href);
+  log(`customizer.js v${CUSTOMIZER_VERSION} initialized on`, window.location.href);
   loadAndApplySettings();
 })();

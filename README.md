@@ -58,15 +58,26 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 ## Architecture
 
 - `manifest.json` — Manifest V3 configuration, popup, background service worker, and scoped content scripts (`document_start` for theming & initial URL capture, `document_end` for interactive modules, `exclude_matches` for `/usage*`).
-- `utils.js` — Shared utilities (date/quota calculations, account detection, sidebar state, optimized rAF-coalesced DOM waiter, `Navigation API` SPA router helper, shared non-overlapping toast manager, debug logging).
-- `settings.js` — Shared schema, neutral defaults, presets, color/opacity & contrast helpers.
-- `customizer.js` — Applies `customizerSettings` to `document.documentElement` CSS variables & attributes at `document_start` with zero runtime `MutationObserver` overhead.
-- `forker.js` — Right-click context menu on AI responses, fork completion watcher, post-fork rename modal, and Gemini sidebar rename automation.
-- `folders.js` / `bookmarks-sync.js` — Collapsible sidebar folders per Google account (opaque SHA-256 hash), drag & drop filing & folder reordering, folder right-click menu & custom delete confirmation modal, folder picker popover, live title sync, sharded `chrome.storage.sync` persistence, and opt-in two-way *Other Bookmarks* (`Customizer for Gemini Sync`) sync for folders and settings.
-- `model-switcher.js` — Dynamic model & thinking-level discovery, `?model=` URL parameter switching, and default model launcher.
+- `background.js` — Lean MV3 service worker bootstrap importing `src/shared/*` and `src/background/*`.
+- `src/shared/` — Cross-context utilities and schemas:
+  - `utils.js` — Shared utilities (date/quota calculations, account detection, sidebar state, unified single-bus SPA navigation router, `escapeCssIdent`, New Chat control detector, `normalizeModelKey`, rAF-coalesced DOM waiter, shared non-overlapping toast manager).
+  - `settings.js` — Shared schema, neutral defaults, presets, color/opacity & contrast helpers.
+  - `folders-common.js` — Account key & email normalization, Gemini URL parsing/building, UTF-8 sync sizing, and JSON import merger.
+  - `tab-injector.js` — Unified CSS probe & content script injector shared by the service worker and popup.
+- `src/background/` — Service worker domain modules:
+  - `storage-helpers.js` — MV3 `chrome.storage.session` lock/state helpers, settings readers, and tab resolution.
+  - `quota-engine.js` — Usage quota extraction coordinator, alarms, weighted per-model prompt counter, and account-scoped refresh broadcasts.
+  - `bookmarks-codec.js` / `bookmarks-sync.js` — Base32/Base64URL settings codec and two-way *Other Bookmarks* (`Customizer for Gemini Sync`) sync for folders and settings.
+  - `dev-quota-lab.js` — Local-dev dry-run quota simulator and request stats logger.
+- `src/content/` — Scoped content scripts for `gemini.google.com`:
+  - `periodic-guard.js` — `MAIN`-world guard suppressing Gemini's Periodic Table easter egg audio/long-press.
+  - `customizer.js` — Applies `customizerSettings` to `document.documentElement` CSS variables & attributes at `document_start`.
+  - `usage-tracker.js` / `extractor.js` — Sidebar & collapsed header quota widgets, account-scoped refresh listeners, and `/usage` DOM extractor.
+  - `model-matcher.js` / `model-switcher.js` — Pure model/thinking-level scoring engine, dynamic catalog discovery, `?model=` URL switching, default model launcher, and event-driven Quick Switcher Pills.
+  - `forker-utils.js` / `forker-menu.js` / `forker.js` — Response & conversation context menus, Copy/Retry/Fork actions, post-fork rename modal, and Gemini sidebar rename automation.
+  - `folders-store.js` / `folders-ui.js` / `folders.js` — Per-account sharded `chrome.storage.sync` folder store, incremental-DOM sidebar section (preserving focus on expand/collapse), drag & drop filing/reordering, and recents sync.
+- `src/popup/` — Modular popup UI (`popup-state.js`, `popup-appearance.js`, `popup-quota.js`, `popup-models.js`, `popup-modules.js`, `popup.js`) paired with `popup.html` and `popup.css`.
 - `styles.css` — Extension widget styles (Light/Dark theme-aware, zero `:has()` on `chat-app`) and CSS overrides for Gemini user bubbles and model response containers.
-- `popup.html` / `popup.css` / `popup.js` — Multi-menu popup UI (`Bubbles`, `Quota`, `Models`, `Modules`).
-- `content.js` / `extractor.js` / `background.js` — Usage quota extraction, MV3 `chrome.storage.session` coordination, alarms, atomic prompt counter, and sidebar/header widgets.
 
 ---
 
@@ -83,6 +94,10 @@ npm test
 Test suites live under `tests/` and cover:
 - `tests/settings.test.mjs` — schema merging, `chatWidth` clamping (25%–100%), presets (including `Royal Dark`), hex/opacity & auto-contrast helpers.
 - `tests/folders-common.test.mjs` — account key & email normalization, Gemini URL parsing/building, UTF-8 sync sizing, and storage wrappers.
-- `tests/utils.test.mjs` — multilingual quota reset date parsing, 5h/weekly elapsed percentages, account detection, and `debounce`.
+- `tests/utils.test.mjs` — multilingual quota reset date parsing, 5h/weekly elapsed percentages, account detection, `escapeCssIdent`, and `debounce`.
 - `tests/customizer.test.mjs` — `documentElement` attributes & CSS variables (`chatWidth`, `hideResponseActions` tied to `quickForkEnabled`, `hideFiledInRecents`, `bubbleStylingEnabled`).
-- `tests/bookmarks-sync.test.mjs` — two-way bookmark sync (`push`/`pull`/`merge`), Base32 case-folding resilience, `about:blank#gem-cfg=` → `about:blank#customizer-for-gemini-configuration=` migration, real-time `bookmarks.onChanged` auto-pull, duplicate root consolidation, untouched-default protection, deletion safeguards, and `storage.onChanged` tracking.
+- `tests/bookmarks-sync.test.mjs` — two-way bookmark sync (`push`/`pull`/`merge`), Base32 case-folding resilience, duplicate Settings bookmark tie-breaking, legacy prefix migration, real-time `bookmarks.onChanged` auto-pull, duplicate root consolidation, untouched-default protection, deletion safeguards, and `storage.onChanged` tracking.
+- `tests/quota-flow.test.mjs` — weighted per-model prompt counter, cooldowns, reset transitions, and account-scoped `USAGE_REFRESH_STARTED`/`USAGE_REFRESH_ENDED` broadcasts.
+- `tests/model-matcher.test.mjs` — model & thinking-level scoring, multilingual `splitModelAndLevelQuery`, and Quick Pill matching.
+- `tests/extractor.test.mjs` — multilingual `/usage` percentage & reset-time DOM extraction.
+- `tests/forker-utils.test.mjs` — conversation ID parsing (`/app`, `/u/X/app`, `/gem/...`) and branch title prefix stripping.

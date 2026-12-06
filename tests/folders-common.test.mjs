@@ -5,7 +5,7 @@ import { createExtensionSandbox, toHost } from './helpers/sandbox.mjs';
 
 function loadFoldersCommon(t, chromeOptions = {}) {
   const env = createExtensionSandbox({
-    scripts: ['folders-common.js'],
+    scripts: ['src/shared/folders-common.js'],
     chromeOptions
   });
   t.after(() => env.cleanup());

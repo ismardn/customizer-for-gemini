@@ -1,8 +1,10 @@
 (() => {
   'use strict';
 
-  const common = globalThis.GeminiFoldersCommon;
-  if (!common) return;
+  const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
+  const common = globalRoot.GeminiFoldersCommon;
+  const codec = globalRoot.GeminiBookmarksCodec;
+  if (!common || !codec) return;
 
   const {
     ITEM_PREFIX,
@@ -30,22 +32,23 @@
     generateFolderId
   } = common;
 
+  const {
+    ALL_SETTINGS_PREFIXES,
+    isSettingsBookmarkUrl,
+    stableStringify,
+    normalizeQuotaPrefs,
+    buildQuotaPrefsSignature,
+    buildSettingsSignature,
+    getDefaultSignatures,
+    extractFolderColors,
+    encodeConfigBookmarkUrl,
+    decodeConfigBookmarkUrl,
+    isPreferredConfig
+  } = codec;
+
   const ROOT_FOLDER_TITLE = 'Customizer for Gemini Sync';
   const LEGACY_ROOT_TITLES = ['•', 'Customizer for Gemini'];
   const SETTINGS_BOOKMARK_TITLE = 'Settings';
-  // Clean zero-network about:blank URL using lowercase RFC 4648 Base32 (a-z2-7) so Chromium/Brave
-  // Sync URL case-folding can never corrupt the serialized payload, while opening a harmless blank
-  // page if clicked.
-  const SETTINGS_URL_PREFIX = 'about:blank#customizer-for-gemini-configuration=';
-  const BASE32_MARKER = 'b32.';
-  const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
-  const LEGACY_SETTINGS_URL_PREFIXES = [
-    'about:blank#gem-cfg=',
-    'https://gem-customizer.invalid/#gem-cfg=',
-    'https://gemini.google.com/#gem-cfg='
-  ];
-  const ALL_SETTINGS_PREFIXES = [SETTINGS_URL_PREFIX, ...LEGACY_SETTINGS_URL_PREFIXES];
-  const MAX_SETTINGS_URL_LENGTH = 48000;
 
   const STORAGE_KEY = 'customizerSettings';
   const ROOT_ID_KEY = 'gem_bookmarks_root_id';
@@ -68,16 +71,10 @@
   // Cached state to short-circuit unrelated bookmark events with 0 API calls
   let syncEnabledCache = null; // boolean | null (unknown until checked)
   let cachedRootIds = new Set();
-  let cachedManagedIds = new Set(); // root + account + folder + config node IDs
+  let cachedManagedIds = new Set();
 
   function getSettingsLib() {
-    return globalThis.GeminiCustomizerSettings || null;
-  }
-
-  function isSettingsBookmarkUrl(url) {
-    if (typeof url !== 'string') return false;
-    const lower = url.toLowerCase();
-    return ALL_SETTINGS_PREFIXES.some((prefix) => lower.startsWith(prefix));
+    return globalRoot.GeminiCustomizerSettings || null;
   }
 
   function parseGeminiConversationUrl(rawUrl) {
@@ -122,7 +119,6 @@
       const node = stack.pop();
       if (!node || !node.id) continue;
       if (!node.url) {
-        // Folder node inside managed root (u0, user folder, etc.)
         cachedManagedIds.add(node.id);
         if (Array.isArray(node.children)) {
           for (const ch of node.children) stack.push(ch);
@@ -130,234 +126,6 @@
       } else if (isSettingsBookmarkUrl(node.url) || parseGeminiConversationUrl(node.url)) {
         cachedManagedIds.add(node.id);
       }
-    }
-  }
-
-  // --- Settings Serialization (Base64URL UTF-8 inside a single technical bookmark) ---
-  function stableStringify(value) {
-    if (value === null || typeof value !== 'object') {
-      return JSON.stringify(value);
-    }
-    if (Array.isArray(value)) {
-      return `[${value.map((v) => stableStringify(v)).join(',')}]`;
-    }
-    const keys = Object.keys(value).sort();
-    const parts = [];
-    for (const k of keys) {
-      if (value[k] === undefined) continue;
-      parts.push(`${JSON.stringify(k)}:${stableStringify(value[k])}`);
-    }
-    return `{${parts.join(',')}}`;
-  }
-
-  function stripDeviceLocalFields(rawSettings) {
-    const settingsLib = getSettingsLib();
-    const normalized =
-      settingsLib && typeof settingsLib.mergeSettings === 'function'
-        ? settingsLib.mergeSettings(rawSettings)
-        : rawSettings && typeof rawSettings === 'object'
-          ? JSON.parse(JSON.stringify(rawSettings))
-          : null;
-    if (!normalized || typeof normalized !== 'object') return null;
-    if (normalized.folders && typeof normalized.folders === 'object') {
-      delete normalized.folders.bookmarksSyncEnabled;
-    }
-    if (normalized.ui && typeof normalized.ui === 'object') {
-      delete normalized.ui.activePopupTab;
-    }
-    return normalized;
-  }
-
-  function normalizeQuotaPrefs(rawInterval, rawThreshold) {
-    const parsedInterval = parseInt(rawInterval, 10);
-    const parsedThreshold = parseInt(rawThreshold, 10);
-    const refreshInterval =
-      !isNaN(parsedInterval) && parsedInterval >= 0 && parsedInterval <= 1440
-        ? parsedInterval
-        : 0;
-    const promptRefreshThreshold =
-      !isNaN(parsedThreshold) && parsedThreshold >= 0 && parsedThreshold <= 1000
-        ? parsedThreshold
-        : 3;
-    return { refreshInterval, promptRefreshThreshold };
-  }
-
-  function buildQuotaPrefsSignature(quotaPrefs) {
-    if (!quotaPrefs || typeof quotaPrefs !== 'object') return '';
-    const norm = normalizeQuotaPrefs(quotaPrefs.refreshInterval, quotaPrefs.promptRefreshThreshold);
-    return `${norm.refreshInterval}|${norm.promptRefreshThreshold}`;
-  }
-
-  function buildSettingsSignature(rawSettings) {
-    const stripped = stripDeviceLocalFields(rawSettings);
-    return stripped ? stableStringify(stripped) : '';
-  }
-
-  function getDefaultSignatures() {
-    const settingsLib = getSettingsLib();
-    const defaultSettings =
-      settingsLib && typeof settingsLib.cloneDefaults === 'function'
-        ? settingsLib.cloneDefaults()
-        : null;
-    return {
-      defaultSettingsSig: buildSettingsSignature(defaultSettings),
-      defaultQuotaSig: buildQuotaPrefsSignature(normalizeQuotaPrefs(0, 3))
-    };
-  }
-
-  function extractFolderColors(accounts) {
-    const colors = {};
-    const sortedAccs = Object.keys(accounts || {}).sort();
-    for (const acc of sortedAccs) {
-      if (!isValidAccountKey(acc)) continue;
-      const cleanAcc = sanitizeAccountKey(acc);
-      const map = {};
-      for (const f of accounts[acc]?.folders || []) {
-        const key = normalizeName(f.name);
-        if (key && isValidHexColor(f.color)) {
-          map[key] = f.color.toLowerCase();
-        }
-      }
-      if (Object.keys(map).length > 0) {
-        colors[cleanAcc] = map;
-      }
-    }
-    return colors;
-  }
-
-  function encodeBase32(str) {
-    const bytes = new TextEncoder().encode(str);
-    let out = '';
-    let bits = 0;
-    let value = 0;
-    for (let i = 0; i < bytes.length; i++) {
-      value = (value << 8) | bytes[i];
-      bits += 8;
-      while (bits >= 5) {
-        out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-        bits -= 5;
-        value &= (1 << bits) - 1;
-      }
-    }
-    if (bits > 0) {
-      out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-    }
-    return out;
-  }
-
-  function decodeBase32(b32) {
-    const cleaned = String(b32 || '').toLowerCase().replace(/=+$/, '');
-    const bytes = [];
-    let bits = 0;
-    let value = 0;
-    for (let i = 0; i < cleaned.length; i++) {
-      const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
-      if (idx === -1) throw new Error('Invalid Base32 character');
-      value = (value << 5) | idx;
-      bits += 5;
-      if (bits >= 8) {
-        bytes.push((value >>> (bits - 8)) & 255);
-        bits -= 8;
-        value &= (1 << bits) - 1;
-      }
-    }
-    return new TextDecoder().decode(new Uint8Array(bytes));
-  }
-
-  function decodeBase64Url(b64url) {
-    const base64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (base64.length % 4)) % 4;
-    const padded = base64 + '='.repeat(padLen);
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return new TextDecoder().decode(bytes);
-  }
-
-  function encodeConfigBookmarkUrl({ settings, quotaPrefs, folderColors, updatedAt }) {
-    const stripped = stripDeviceLocalFields(settings);
-    const normQuota = quotaPrefs
-      ? normalizeQuotaPrefs(quotaPrefs.refreshInterval, quotaPrefs.promptRefreshThreshold)
-      : null;
-    const payload = {
-      v: 1,
-      t: Number.isFinite(updatedAt) && updatedAt >= 0 ? Math.floor(updatedAt) : Date.now(),
-      s: stripped,
-      c: folderColors && typeof folderColors === 'object' ? folderColors : {}
-    };
-    if (normQuota) {
-      payload.q = {
-        ri: normQuota.refreshInterval,
-        pt: normQuota.promptRefreshThreshold
-      };
-    }
-    const encoded = `${BASE32_MARKER}${encodeBase32(JSON.stringify(payload))}`;
-    const url = `${SETTINGS_URL_PREFIX}${encoded}`;
-    if (url.length > MAX_SETTINGS_URL_LENGTH) {
-      return null;
-    }
-    return url;
-  }
-
-  function decodeConfigBookmarkUrl(rawUrl) {
-    if (
-      !rawUrl ||
-      typeof rawUrl !== 'string' ||
-      rawUrl.length > MAX_SETTINGS_URL_LENGTH
-    ) {
-      return null;
-    }
-    const lowerUrl = rawUrl.toLowerCase();
-    const matchedPrefix = ALL_SETTINGS_PREFIXES.find((p) => lowerUrl.startsWith(p));
-    if (!matchedPrefix) return null;
-
-    try {
-      const encoded = rawUrl.slice(matchedPrefix.length);
-      if (!encoded) return null;
-      const isBase32 = encoded.toLowerCase().startsWith(BASE32_MARKER);
-      const json = isBase32
-        ? decodeBase32(encoded.slice(BASE32_MARKER.length))
-        : decodeBase64Url(encoded);
-      const parsed = JSON.parse(json);
-      if (!parsed || typeof parsed !== 'object') return null;
-      if (parsed.v !== undefined && parsed.v !== 1) return null;
-
-      const updatedAt =
-        typeof parsed.t === 'number' && Number.isFinite(parsed.t) && parsed.t > 0 ? parsed.t : 0;
-      const settings =
-        parsed.s && typeof parsed.s === 'object' ? stripDeviceLocalFields(parsed.s) : null;
-      const quotaPrefs =
-        parsed.q && typeof parsed.q === 'object'
-          ? normalizeQuotaPrefs(parsed.q.ri, parsed.q.pt)
-          : null;
-      const folderColors = {};
-      if (parsed.c && typeof parsed.c === 'object') {
-        for (const [acc, map] of Object.entries(parsed.c)) {
-          if (!isValidAccountKey(acc) || !map || typeof map !== 'object') continue;
-          const cleanAcc = sanitizeAccountKey(acc);
-          const cleanMap = {};
-          for (const [k, hex] of Object.entries(map)) {
-            if (typeof k === 'string' && isValidHexColor(hex)) {
-              cleanMap[normalizeName(k)] = hex.toLowerCase();
-            }
-          }
-          if (Object.keys(cleanMap).length > 0) {
-            folderColors[cleanAcc] = cleanMap;
-          }
-        }
-      }
-      return {
-        updatedAt,
-        settings,
-        quotaPrefs,
-        folderColors,
-        isLegacyPrefix: matchedPrefix !== SETTINGS_URL_PREFIX,
-        isLegacyEncoding: !isBase32
-      };
-    } catch (_) {
-      return null;
     }
   }
 
@@ -404,7 +172,6 @@
     ignoreLocalSettingsEventsUntil = Date.now() + 2500;
     await storageSet(chrome.storage.local, toStore);
     ignoreLocalSettingsEventsUntil = Date.now() + 800;
-    // chrome.storage.onChanged notifies all open Gemini tabs, background alarms, and popup automatically
     return true;
   }
 
@@ -441,7 +208,9 @@
           }
         }
         const folderName = sanitizeTitle(raw.name, 60) || 'Folder';
-        const sameName = existingFolders.find((f) => normalizeName(f.name) === normalizeName(folderName));
+        const sameName = existingFolders.find(
+          (f) => normalizeName(f.name) === normalizeName(folderName)
+        );
         if (sameName) {
           const seenItemIds = new Set(sameName.items.map((it) => it.id));
           for (const it of cleanItems) {
@@ -518,7 +287,6 @@
           items
         };
 
-        // Ensure UTF-8 byte size respects chrome.storage.sync QUOTA_BYTES_PER_ITEM (8192B)
         while (
           itemObj.items.length > 0 &&
           estimateSyncItemBytes(itemKey, itemObj) > MAX_SYNC_ITEM_BYTES
@@ -549,7 +317,6 @@
     if (Object.keys(payload).length > 0) {
       writeOk = await storageSet(area, payload);
     }
-    // CRITICAL: Only remove obsolete keys if storageSet succeeded so we never wipe data on quota errors
     if (writeOk && keysToRemove.length > 0) {
       await storageRemove(area, keysToRemove);
     }
@@ -557,7 +324,7 @@
     return writeOk;
   }
 
-  // --- Bookmarks Tree Helpers (Non-Destructive "Customizer for Gemini Sync" Folder in Other Bookmarks) ---
+  // --- Bookmarks Tree Helpers ---
   async function getPreferredRootParentId() {
     const tree = await chrome.bookmarks.getTree();
     const rootChildren = tree?.[0]?.children || [];
@@ -569,52 +336,6 @@
     return otherBookmarks ? otherBookmarks.id : '2';
   }
 
-  function isSubtreeVerifiedExtensionRoot(subtree, savedRootId) {
-    if (!subtree || subtree.url) return false;
-    const isExpectedTitle =
-      subtree.title === ROOT_FOLDER_TITLE || LEGACY_ROOT_TITLES.includes(subtree.title);
-    if (!isExpectedTitle && !(savedRootId && subtree.id === savedRootId)) {
-      return false;
-    }
-
-    const children = subtree.children || [];
-    if (children.length === 0) {
-      // Only trust an empty folder if it matches the exact ID we created
-      return Boolean(savedRootId && subtree.id === savedRootId);
-    }
-
-    // Check for our Settings marker bookmark (new or legacy prefix)
-    if (children.some((c) => isSettingsBookmarkUrl(c.url))) {
-      return true;
-    }
-
-    // Check for our account subfolders (email or legacy u0/u1) containing Gemini links
-    const accSubfolders = children.filter(
-      (c) => !c.url && Boolean(parseAccountKeyFromBookmarkFolderTitle(c.title))
-    );
-    if (accSubfolders.length > 0) {
-      const hasAnyGeminiLink = accSubfolders.some((accNode) =>
-        (accNode.children || []).some(
-          (fNode) =>
-            !fNode.url &&
-            (fNode.children || []).some((ch) => ch.url && parseGeminiConversationUrl(ch.url))
-        )
-      );
-      if (hasAnyGeminiLink || (savedRootId && subtree.id === savedRootId)) {
-        return true;
-      }
-      // For legacy/new title with empty account folders and strictly no personal bookmarks inside
-      const nonExtensionDirectLinks = children.some(
-        (c) => c.url && !isSettingsBookmarkUrl(c.url) && !parseGeminiConversationUrl(c.url)
-      );
-      if (!nonExtensionDirectLinks && isStrictlyExtensionOnlySubtree(subtree)) return true;
-    }
-
-    return false;
-  }
-
-  // Returns true ONLY if every bookmark/subfolder inside subtree is managed by this extension.
-  // Used before removing a duplicate root so user-created personal bookmarks are NEVER destroyed.
   function isStrictlyExtensionOnlySubtree(subtree) {
     if (!subtree || subtree.url) return false;
     for (const child of subtree.children || []) {
@@ -642,6 +363,46 @@
     return true;
   }
 
+  function isSubtreeVerifiedExtensionRoot(subtree, savedRootId) {
+    if (!subtree || subtree.url) return false;
+    const isExpectedTitle =
+      subtree.title === ROOT_FOLDER_TITLE || LEGACY_ROOT_TITLES.includes(subtree.title);
+    if (!isExpectedTitle && !(savedRootId && subtree.id === savedRootId)) {
+      return false;
+    }
+
+    const children = subtree.children || [];
+    if (children.length === 0) {
+      return Boolean(savedRootId && subtree.id === savedRootId);
+    }
+
+    if (children.some((c) => isSettingsBookmarkUrl(c.url))) {
+      return true;
+    }
+
+    const accSubfolders = children.filter(
+      (c) => !c.url && Boolean(parseAccountKeyFromBookmarkFolderTitle(c.title))
+    );
+    if (accSubfolders.length > 0) {
+      const hasAnyGeminiLink = accSubfolders.some((accNode) =>
+        (accNode.children || []).some(
+          (fNode) =>
+            !fNode.url &&
+            (fNode.children || []).some((ch) => ch.url && parseGeminiConversationUrl(ch.url))
+        )
+      );
+      if (hasAnyGeminiLink || (savedRootId && subtree.id === savedRootId)) {
+        return true;
+      }
+      const nonExtensionDirectLinks = children.some(
+        (c) => c.url && !isSettingsBookmarkUrl(c.url) && !parseGeminiConversationUrl(c.url)
+      );
+      if (!nonExtensionDirectLinks && isStrictlyExtensionOnlySubtree(subtree)) return true;
+    }
+
+    return false;
+  }
+
   async function findSyncRootSubtrees() {
     if (!chrome.bookmarks) return [];
     const localMeta = await storageGet(chrome.storage.local, [ROOT_ID_KEY]);
@@ -660,7 +421,6 @@
       } catch (_) {}
     }
 
-    // Also inspect savedRootId directly (works even if the user renamed or moved it)
     if (savedRootId && !candidatesById.has(savedRootId)) {
       try {
         const nodes = await chrome.bookmarks.get(savedRootId);
@@ -687,7 +447,6 @@
       return bScore - aScore;
     });
 
-    // Refresh in-memory node ID cache
     cachedRootIds = new Set();
     cachedManagedIds = new Set();
     for (const st of verifiedSubtrees) {
@@ -703,7 +462,6 @@
       let primary = subtrees[0];
       const duplicates = subtrees.slice(1);
 
-      // Seamlessly migrate legacy "•" / "Customizer for Gemini" folder -> "Customizer for Gemini Sync" in Other Bookmarks
       if (LEGACY_ROOT_TITLES.includes(primary.title)) {
         reconcileDepth++;
         try {
@@ -757,7 +515,7 @@
       for (const child of subtree.children || []) {
         if (child.url && isSettingsBookmarkUrl(child.url)) {
           const decoded = decodeConfigBookmarkUrl(child.url);
-          if (decoded && (!newestConfig || decoded.updatedAt >= newestConfig.updatedAt)) {
+          if (isPreferredConfig(decoded, newestConfig)) {
             newestConfig = decoded;
           }
         }
@@ -892,7 +650,7 @@
   function folderContainsPersonalBookmarks(folderNode) {
     if (!folderNode || folderNode.url) return false;
     for (const ch of folderNode.children || []) {
-      if (!ch.url) return true; // unexpected nested subfolder
+      if (!ch.url) return true;
       if (!parseGeminiConversationUrl(ch.url) && !isSettingsBookmarkUrl(ch.url)) {
         return true;
       }
@@ -906,7 +664,6 @@
 
     reconcileDepth++;
     try {
-      // Only remove duplicate roots that contain strictly extension-managed items
       for (const dup of duplicates) {
         if (!isStrictlyExtensionOnlySubtree(dup)) continue;
         try {
@@ -919,7 +676,6 @@
       const existingAccNodes = rootChildren.filter((n) => !n.url);
       const existingConfigNodes = rootChildren.filter((n) => isSettingsBookmarkUrl(n.url));
 
-      // Index existing account folders (hashed a_<hex>, legacy email, or u\d+); NEVER delete unknown personal subfolders inside "•"
       const accNodeByKey = new Map();
       const duplicateAccNodes = [];
       for (const node of existingAccNodes) {
@@ -953,7 +709,6 @@
         .map((a) => sanitizeAccountKey(a));
       const targetAccSet = new Set(targetAccs);
 
-      // Remove empty/obsolete account folders ONLY if they contain no personal bookmarks
       for (const [acc, node] of accNodeByKey.entries()) {
         if (!targetAccSet.has(acc) || (accounts[acc]?.folders || []).length === 0) {
           const hasPersonal = (node.children || []).some((ch) =>
@@ -1020,7 +775,6 @@
           }
           usedFolderNodeIds.add(fNode.id);
 
-          // Reconcile Gemini chat bookmarks ONLY; preserve any non-Gemini personal bookmarks!
           const existingChatNodes = (fNode.children || []).filter((n) => Boolean(n.url));
           const existingByConvId = new Map();
           const duplicateGeminiNodes = [];
@@ -1028,10 +782,7 @@
 
           for (const cn of existingChatNodes) {
             const parsed = parseGeminiConversationUrl(cn.url);
-            if (!parsed) {
-              // Personal non-Gemini bookmark — leave untouched!
-              continue;
-            }
+            if (!parsed) continue;
             if (!existingByConvId.has(parsed.id)) {
               existingByConvId.set(parsed.id, cn);
             } else {
@@ -1093,7 +844,6 @@
           }
         }
 
-        // Only remove obsolete folders that contain no personal bookmarks
         for (const oldNode of existingFolderNodes) {
           if (!usedFolderNodeIds.has(oldNode.id) && !folderContainsPersonalBookmarks(oldNode)) {
             try {
@@ -1103,23 +853,13 @@
         }
       }
 
-      // Reconcile the single Settings bookmark (migrating away from legacy prefixes to about:blank#customizer-for-gemini-configuration=)
       if (settingsToSave) {
         const folderColors = extractFolderColors(accounts);
-        // Pick the newest/preferred config node when duplicates exist rather than blindly index 0
         let primaryConfigNode = null;
         let existingDecoded = null;
         for (const cfgNode of existingConfigNodes) {
           const decoded = decodeConfigBookmarkUrl(cfgNode.url);
-          if (
-            !primaryConfigNode ||
-            (decoded &&
-              (!existingDecoded ||
-                decoded.updatedAt > existingDecoded.updatedAt ||
-                (decoded.updatedAt === existingDecoded.updatedAt &&
-                  !decoded.isLegacyPrefix &&
-                  existingDecoded.isLegacyPrefix)))
-          ) {
+          if (!primaryConfigNode || isPreferredConfig(decoded, existingDecoded)) {
             primaryConfigNode = cfgNode;
             existingDecoded = decoded;
           }
@@ -1194,7 +934,6 @@
         }
       }
 
-      // Refresh managed node ID cache after reconciliation
       try {
         const refreshed = await chrome.bookmarks.getSubTree(primary.id);
         cachedRootIds = new Set();
@@ -1277,7 +1016,6 @@
 
         if (mode === 'push') {
           const { accounts: storageAccounts, rawAll } = await readFoldersFromStorage();
-          // Safety: inspect existing roots so we merge duplicate roots AND never overwrite newer remote settings!
           const existingRoots = await findSyncRootSubtrees();
           let targetAccounts = storageAccounts;
           let existingRemoteConfig = null;
@@ -1292,8 +1030,7 @@
             );
             targetAccounts = mergeAccountsData(storageAccounts, dupAccounts);
             if (
-              buildNormalizedSignature(storageAccounts) !==
-              buildNormalizedSignature(targetAccounts)
+              buildNormalizedSignature(storageAccounts) !== buildNormalizedSignature(targetAccounts)
             ) {
               await writeAccountsToStorage(targetAccounts, rawAll);
             }
@@ -1325,12 +1062,7 @@
             await storageSet(chrome.storage.local, { [SETTINGS_UPDATED_AT_KEY]: pushUpdatedAt });
           }
 
-          await reconcileBookmarks(
-            targetAccounts,
-            pushSettings,
-            pushUpdatedAt,
-            pushQuotaPrefs
-          );
+          await reconcileBookmarks(targetAccounts, pushSettings, pushUpdatedAt, pushQuotaPrefs);
           return { ok: true, mode: 'push', settingsUpdated };
         }
 
@@ -1341,7 +1073,6 @@
             accounts: bookmarkAccounts,
             remoteConfig
           } = await readFromBookmarks(storageAccounts);
-          // Accidental deletion safeguard: if the root folder "•" was deleted, NEVER wipe local folders!
           if (!found) {
             return {
               ok: true,
@@ -1379,7 +1110,6 @@
           };
         }
 
-        // Default 'merge' mode (safe on first enable & manual Sync button)
         const { accounts: storageAccounts, rawAll } = await readFoldersFromStorage();
         const {
           found,
@@ -1471,12 +1201,10 @@
     const validIds = candidateIds.filter((id) => typeof id === 'string' && id.length > 0);
     if (validIds.length === 0) return false;
 
-    // Fast path: O(1) hit against cached managed IDs
     for (const id of validIds) {
       if (cachedManagedIds.has(id)) return true;
     }
 
-    // Populate cache once if empty (e.g. fresh SW wakeup)
     if (cachedRootIds.size === 0) {
       await findSyncRootSubtrees();
       for (const id of validIds) {
@@ -1486,7 +1214,6 @@
 
     if (cachedRootIds.size === 0) return false;
 
-    // Slow path ONLY if we have known roots and need to check a newly created descendant
     for (const startId of validIds) {
       let currentId = startId;
       let depth = 0;
@@ -1554,7 +1281,13 @@
       if (syncEnabledCache === false) return;
 
       if (isSettingsBookmarkUrl(changeInfo?.url)) {
-        triggerDebouncedPull();
+        if (syncEnabledCache === true) {
+          triggerDebouncedPull();
+        } else {
+          refreshSyncEnabledCache().then((ok) => {
+            if (ok) triggerDebouncedPull();
+          });
+        }
         return;
       }
       schedulePullFromBookmarkEvent([id]);
@@ -1563,7 +1296,6 @@
     chrome.bookmarks.onMoved.addListener((id, moveInfo) => {
       if (reconcileDepth > 0 || Date.now() < ignoreBookmarkEventsUntil) return;
       if (syncEnabledCache === false) return;
-      // Check BOTH destination parentId AND source oldParentId so moving a bookmark OUT is detected!
       schedulePullFromBookmarkEvent([id, moveInfo?.parentId, moveInfo?.oldParentId]);
     });
 
@@ -1571,8 +1303,6 @@
       if (reconcileDepth > 0 || Date.now() < ignoreBookmarkEventsUntil) return;
       if (syncEnabledCache === false) return;
 
-      // Accidental deletion safeguard: if the user deleted the entire sync root folder "•",
-      // clear cached IDs and DO NOT trigger a pull that could wipe local folders!
       if (cachedRootIds.has(id)) {
         cachedRootIds.delete(id);
         cachedManagedIds.clear();
@@ -1583,7 +1313,6 @@
     });
   }
 
-  // Register listeners synchronously at SW startup if permission is already granted
   attachBookmarkListeners();
   refreshSyncEnabledCache().then((enabled) => {
     if (enabled) {
@@ -1611,7 +1340,6 @@
     });
   }
 
-  // Push local folder & settings edits out to Bookmarks automatically
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'sync' || areaName === 'local') {
       const hasFolderChange = Object.keys(changes).some(
@@ -1638,8 +1366,10 @@
         nextSig === lastPulledSettingsSig;
 
       if (!isPullEcho && nextSig && nextSig !== prevSig) {
-        // Only write timestamp if caller (e.g. popup.js) didn't already stamp it atomically
-        if (!changes[SETTINGS_UPDATED_AT_KEY]?.newValue || !changes[SETTINGS_USER_EDITED_KEY]?.newValue) {
+        if (
+          !changes[SETTINGS_UPDATED_AT_KEY]?.newValue ||
+          !changes[SETTINGS_USER_EDITED_KEY]?.newValue
+        ) {
           storageSet(chrome.storage.local, {
             [SETTINGS_UPDATED_AT_KEY]: Date.now(),
             [SETTINGS_USER_EDITED_KEY]: true
@@ -1687,7 +1417,10 @@
             changes[QUOTA_PROMPT_THRESHOLD_KEY] &&
             lastPulledQuotaSig.endsWith(`|${nextThreshold}`)));
       if (!isPullQuotaEcho && (intervalChanged || thresholdChanged)) {
-        if (!changes[SETTINGS_UPDATED_AT_KEY]?.newValue || !changes[SETTINGS_USER_EDITED_KEY]?.newValue) {
+        if (
+          !changes[SETTINGS_UPDATED_AT_KEY]?.newValue ||
+          !changes[SETTINGS_USER_EDITED_KEY]?.newValue
+        ) {
           storageSet(chrome.storage.local, {
             [SETTINGS_UPDATED_AT_KEY]: Date.now(),
             [SETTINGS_USER_EDITED_KEY]: true
@@ -1698,7 +1431,7 @@
     }
   });
 
-  globalThis.GeminiBookmarksSync = {
+  globalRoot.GeminiBookmarksSync = {
     ROOT_FOLDER_TITLE,
     SETTINGS_BOOKMARK_TITLE,
     attachBookmarkListeners,
