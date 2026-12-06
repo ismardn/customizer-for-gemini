@@ -7,6 +7,7 @@ importScripts(
   'src/background/dev-quota-lab.js',
   'src/background/quota-engine.js',
   'src/background/bookmarks-codec.js',
+  'src/background/bookmarks-tree.js',
   'src/background/bookmarks-sync.js'
 );
 

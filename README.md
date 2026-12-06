@@ -67,15 +67,15 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 - `src/background/` — Service worker domain modules:
   - `storage-helpers.js` — MV3 `chrome.storage.session` lock/state helpers, settings readers, and tab resolution.
   - `quota-engine.js` — Usage quota extraction coordinator, alarms, weighted per-model prompt counter, and account-scoped refresh broadcasts.
-  - `bookmarks-codec.js` / `bookmarks-sync.js` — Base32/Base64URL settings codec and two-way *Other Bookmarks* (`Customizer for Gemini Sync`) sync for folders and settings.
+  - `bookmarks-codec.js` / `bookmarks-tree.js` / `bookmarks-sync.js` — Base32/Base64URL settings codec, bookmark tree verification/reconciliation, and two-way *Other Bookmarks* (`Customizer for Gemini Sync`) sync orchestrator.
   - `dev-quota-lab.js` — Local-dev dry-run quota simulator and request stats logger.
 - `src/content/` — Scoped content scripts for `gemini.google.com`:
   - `periodic-guard.js` — `MAIN`-world guard suppressing Gemini's Periodic Table easter egg audio/long-press.
   - `customizer.js` — Applies `customizerSettings` to `document.documentElement` CSS variables & attributes at `document_start`.
-  - `usage-tracker.js` / `extractor.js` — Sidebar & collapsed header quota widgets, account-scoped refresh listeners, and `/usage` DOM extractor.
-  - `model-matcher.js` / `model-switcher.js` — Pure model/thinking-level scoring engine, dynamic catalog discovery, `?model=` URL switching, default model launcher, and event-driven Quick Switcher Pills.
+  - `usage-modal.js` / `usage-tracker.js` / `extractor.js` — Quota details modal, sidebar & collapsed header quota widgets, account-scoped refresh listeners, and `/usage` DOM extractor.
+  - `model-matcher.js` / `model-dom.js` / `model-pills.js` / `model-switcher.js` — Pure model/thinking-level scoring engine, `<bard-mode-switcher>` DOM discovery & Periodic Table guard, event-driven Quick Switcher Pills, and `?model=` / default-model orchestration.
   - `forker-utils.js` / `forker-menu.js` / `forker.js` — Response & conversation context menus, Copy/Retry/Fork actions, post-fork rename modal, and Gemini sidebar rename automation.
-  - `folders-store.js` / `folders-ui.js` / `folders.js` — Per-account sharded `chrome.storage.sync` folder store, incremental-DOM sidebar section (preserving focus on expand/collapse), drag & drop filing/reordering, and recents sync.
+  - `folders-store.js` / `folders-dialogs.js` / `folders-ui.js` / `folders.js` — Per-account sharded `chrome.storage.sync` folder store, picker/modal/context-menu dialogs, incremental-DOM sidebar section (preserving focus on expand/collapse), drag & drop filing/reordering, and recents sync.
 - `src/popup/` — Modular popup UI (`popup-state.js`, `popup-appearance.js`, `popup-quota.js`, `popup-models.js`, `popup-modules.js`, `popup.js`) paired with `popup.html` and `popup.css`.
 - `styles.css` — Extension widget styles (Light/Dark theme-aware, zero `:has()` on `chat-app`) and CSS overrides for Gemini user bubbles and model response containers.
 

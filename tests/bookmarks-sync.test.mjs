@@ -84,6 +84,7 @@ function createSyncEnv(t, { localStorage = {}, syncStorage = {}, bookmarksPermis
       'src/shared/settings.js',
       'src/shared/folders-common.js',
       'src/background/bookmarks-codec.js',
+      'src/background/bookmarks-tree.js',
       'src/background/bookmarks-sync.js'
     ],
     chromeOptions: {

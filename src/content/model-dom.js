@@ -1,0 +1,774 @@
+(() => {
+  'use strict';
+
+  const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
+  const DOM_HELPER_VERSION = 1;
+  if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
+    return;
+  }
+
+  const matcher = globalRoot.GeminiModelMatcher;
+  const utils = globalRoot.GeminiCustomizerUtils;
+  if (!matcher) return;
+
+  const {
+    cleanText,
+    normalizeText,
+    slugify,
+    stripLeadingNumber,
+    getCanonicalLevelKey
+  } = matcher;
+
+  const sleep = utils
+    ? utils.sleep
+    : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitForCondition = utils ? utils.waitForCondition : null;
+
+  function getOverlayWaitRoot() {
+    return (
+      document.querySelector('.cdk-overlay-container') ||
+      document.querySelector('bard-mode-switcher') ||
+      document.body
+    );
+  }
+
+  function getComposerWaitRoot() {
+    return (
+      document.querySelector('input-container') ||
+      document.querySelector('main') ||
+      document.body
+    );
+  }
+
+  function isEditableElement(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.isContentEditable) return true;
+    const tag = (el.tagName || '').toUpperCase();
+    return tag === 'TEXTAREA' || tag === 'INPUT';
+  }
+
+  function captureEditableFocus() {
+    const active = document.activeElement;
+    return isEditableElement(active) ? active : null;
+  }
+
+  function restoreEditableFocus(prevEl) {
+    if (!prevEl || !prevEl.isConnected) return;
+    if (document.activeElement === prevEl) return;
+    try {
+      prevEl.focus({ preventScroll: true });
+    } catch (_) {
+      try {
+        prevEl.focus();
+      } catch (_) {}
+    }
+  }
+
+  // --- DOM Discovery for <bard-mode-switcher> ---
+  function findModeSwitcherButton() {
+    const btn = document.querySelector(
+      'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
+        'button[data-test-id="bard-mode-menu-button"], ' +
+        'bard-mode-switcher button[aria-haspopup="menu"], ' +
+        'bard-mode-switcher button[aria-controls]'
+    );
+    if (!btn) return null;
+    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return null;
+    return btn;
+  }
+
+  function isNativeDialogOpen() {
+    const dialogs = document.querySelectorAll(
+      'mat-dialog-container, [role="dialog"][aria-modal="true"], dialog[open]'
+    );
+    for (const d of dialogs) {
+      if (d.id === 'gem-usage-modal' || d.id === 'gem-fork-rename-modal') continue;
+      if (d.closest('#gem-usage-modal-backdrop, #gem-fork-rename-backdrop')) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function extractSpacedText(rootEl) {
+    if (!rootEl) return '';
+    const parts = [];
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest('mat-icon, svg, .cdk-visually-hidden')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return cleanText(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    let current = walker.nextNode();
+    while (current) {
+      const txt = cleanText(current.nodeValue);
+      if (txt) parts.push(txt);
+      current = walker.nextNode();
+    }
+    return cleanText(parts.join(' '));
+  }
+
+  function getCurrentButtonLabel(modeBtn) {
+    if (!modeBtn) return '';
+    const primary = modeBtn.querySelector(
+      '[data-test-id="logo-pill-label-container"], .picker-primary-text'
+    );
+    const secondary = modeBtn.querySelector('.picker-secondary-text');
+    if (primary && secondary && !primary.contains(secondary)) {
+      const p = extractSpacedText(primary);
+      const s = extractSpacedText(secondary);
+      return cleanText([p, s].filter(Boolean).join(' '));
+    }
+    return extractSpacedText(primary || modeBtn);
+  }
+
+  function isElementVisibleMenu(el, triggerBtn = null) {
+    if (!el) return false;
+    if (el.getAttribute('data-visible') === 'false') return false;
+    if (el.getAttribute('data-visible') === 'true') return true;
+    try {
+      if (typeof el.matches === 'function' && el.matches(':popover-open')) return true;
+    } catch (_) {}
+    if (el.querySelector && el.querySelector('gem-menu[data-visible="true"]')) return true;
+    if (triggerBtn && triggerBtn.getAttribute('aria-expanded') === 'true') {
+      return true;
+    }
+    return false;
+  }
+
+  function findOpenModeMenu(modeBtn) {
+    const controlledId = modeBtn?.getAttribute('aria-controls');
+    if (controlledId) {
+      const byId = document.getElementById(controlledId);
+      if (
+        byId &&
+        isElementVisibleMenu(byId, modeBtn) &&
+        byId.querySelector('gem-menu-item[role="menuitemradio"]')
+      ) {
+        return byId;
+      }
+    }
+
+    const byTestId = document.querySelector(
+      'gem-menu[data-test-id="gem-mode-menu"][data-visible="true"], ' +
+        '[data-test-id="bard-mode-desktop-gem-menu"] gem-menu[data-visible="true"], ' +
+        'bard-mode-switcher gem-menu[data-visible="true"]'
+    );
+    if (byTestId && byTestId.querySelector('gem-menu-item[role="menuitemradio"]')) {
+      return byTestId;
+    }
+
+    try {
+      const popoverOpen = document.querySelector(
+        'bard-mode-switcher gem-menu:popover-open, gem-menu[data-test-id="gem-mode-menu"]:popover-open'
+      );
+      if (popoverOpen && popoverOpen.querySelector('gem-menu-item[role="menuitemradio"]')) {
+        return popoverOpen;
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  function extractModeItems(modeMenu) {
+    if (!modeMenu) return [];
+    let rawItems = Array.from(
+      modeMenu.querySelectorAll(':scope > gem-menu-item[role="menuitemradio"]')
+    );
+    if (rawItems.length === 0) {
+      rawItems = Array.from(
+        modeMenu.querySelectorAll('gem-menu-item[role="menuitemradio"]')
+      ).filter((el) => !el.closest('.submenu-container'));
+    }
+
+    const parsed = rawItems.map((el) => {
+      const modeId = el.getAttribute('data-mode-id') || el.getAttribute('data-test-id') || '';
+      const label = cleanText(el.querySelector('.label')?.textContent || '');
+      const sublabel = cleanText(el.querySelector('.sublabel')?.textContent || '');
+      const selected =
+        el.getAttribute('aria-checked') === 'true' || el.classList.contains('selected');
+      const isLocked =
+        /^upsell_/i.test(modeId) ||
+        Boolean(
+          el.querySelector('mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock"]')
+        ) ||
+        el.getAttribute('aria-disabled') === 'true';
+
+      const subNorm = normalizeText(sublabel);
+      const labelNorm = normalizeText(label);
+      const subWords = subNorm ? subNorm.split(' ') : [];
+      const subLooksLikeModelName =
+        Boolean(subNorm) &&
+        subWords.length <= 4 &&
+        !/['’]/.test(sublabel) &&
+        labelNorm !== 'auto';
+
+      const shortBase = subLooksLikeModelName
+        ? stripLeadingNumber(subNorm) || subNorm
+        : labelNorm;
+
+      const displayName = subLooksLikeModelName
+        ? `${sublabel} (${label})`
+        : label || sublabel || modeId;
+
+      return {
+        el,
+        modeId,
+        label,
+        sublabel,
+        labelNorm,
+        subNorm,
+        shortBase,
+        displayName,
+        slug: slugify(shortBase || subNorm || labelNorm || modeId),
+        selected,
+        isLocked
+      };
+    });
+
+    const slugCounts = new Map();
+    for (const item of parsed) {
+      if (item.isLocked) continue;
+      slugCounts.set(item.slug, (slugCounts.get(item.slug) || 0) + 1);
+    }
+    for (const item of parsed) {
+      if (!item.isLocked && (slugCounts.get(item.slug) || 0) > 1) {
+        item.slug = slugify(item.subNorm || item.labelNorm || item.modeId);
+      }
+    }
+
+    return parsed;
+  }
+
+  function findThinkingTrigger(modeMenu) {
+    if (!modeMenu) return null;
+    const candidates = [
+      modeMenu.querySelector(':scope > gem-menu-item[value="thinking_level"]'),
+      modeMenu.querySelector('gem-menu-item[value="thinking_level"]')
+    ].filter(Boolean);
+
+    for (const el of candidates) {
+      if (el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled')) {
+        return null;
+      }
+      return el;
+    }
+
+    const fallback = modeMenu.querySelector(':scope > gem-menu-item[aria-haspopup="true"]');
+    if (
+      fallback &&
+      fallback.getAttribute('aria-disabled') !== 'true' &&
+      !fallback.hasAttribute('disabled')
+    ) {
+      return fallback;
+    }
+    return null;
+  }
+
+  function readThinkingLevelFromTrigger(thinkingTrigger) {
+    if (!thinkingTrigger) return null;
+    const subText = cleanText(thinkingTrigger.querySelector('.sublabel')?.textContent || '');
+    if (!subText) return null;
+    const canonical = getCanonicalLevelKey(subText);
+    if (canonical) {
+      return {
+        label: subText,
+        sublabel: '',
+        labelNorm: normalizeText(subText),
+        subNorm: '',
+        canonical,
+        slug: canonical,
+        selected: true
+      };
+    }
+    return null;
+  }
+
+  function findOpenThinkingSubmenu(thinkingTrigger, modeMenu, requireVisible = false) {
+    const controlledId = thinkingTrigger?.getAttribute('aria-controls');
+    if (controlledId) {
+      const byId = document.getElementById(controlledId);
+      if (
+        byId &&
+        byId.querySelector('gem-menu-item[role="menuitemradio"]') &&
+        (!requireVisible || isElementVisibleMenu(byId, thinkingTrigger))
+      ) {
+        return byId;
+      }
+    }
+    const visibleContainer = (modeMenu || document).querySelector(
+      '.submenu-container gem-menu[data-visible="true"]'
+    );
+    if (visibleContainer && visibleContainer.querySelector('gem-menu-item[role="menuitemradio"]')) {
+      return visibleContainer;
+    }
+    if (!requireVisible) {
+      const anyContainer = (modeMenu || document).querySelector('.submenu-container gem-menu');
+      if (anyContainer && anyContainer.querySelector('gem-menu-item[role="menuitemradio"]')) {
+        return anyContainer;
+      }
+    }
+    return null;
+  }
+
+  function parseThinkingItem(el) {
+    const label = cleanText(el.querySelector('.label')?.textContent || '');
+    const sublabel = cleanText(el.querySelector('.sublabel')?.textContent || '');
+    const labelNorm = normalizeText(label);
+    const subNorm = normalizeText(sublabel);
+    const canonical = getCanonicalLevelKey(labelNorm) || getCanonicalLevelKey(subNorm);
+    const selected =
+      el.getAttribute('aria-checked') === 'true' || el.classList.contains('selected');
+    return {
+      el,
+      label,
+      sublabel,
+      labelNorm,
+      subNorm,
+      canonical,
+      slug: canonical || slugify(labelNorm || subNorm),
+      selected
+    };
+  }
+
+  function extractThinkingItems(submenuEl) {
+    if (!submenuEl) return [];
+    const rawItems = Array.from(submenuEl.querySelectorAll('gem-menu-item[role="menuitemradio"]'));
+    return rawItems.map(parseThinkingItem);
+  }
+
+  function clickMenuItem(itemEl) {
+    if (!itemEl) return;
+    const target =
+      itemEl.querySelector('button') ||
+      itemEl.querySelector('gem-menu-item-content') ||
+      itemEl;
+    target.click();
+  }
+
+  function getControlledThinkingSubmenu(modeMenu) {
+    const trigger = findThinkingTrigger(modeMenu);
+    const controlledId = trigger?.getAttribute('aria-controls');
+    if (controlledId) {
+      return document.getElementById(controlledId);
+    }
+    return null;
+  }
+
+  function isModeSwitcherMenuItem(menuItem) {
+    if (!menuItem) return false;
+    if (
+      menuItem.closest(
+        'bard-mode-switcher, [data-test-id="gem-mode-menu"], [data-test-id="bard-mode-desktop-gem-menu"]'
+      )
+    ) {
+      return true;
+    }
+    const modeBtn = findModeSwitcherButton();
+    const controlledId = modeBtn?.getAttribute('aria-controls');
+    if (controlledId) {
+      const controlled = document.getElementById(controlledId);
+      if (controlled && controlled.contains(menuItem)) return true;
+      const thinkingSubmenu = getControlledThinkingSubmenu(controlled);
+      if (thinkingSubmenu && thinkingSubmenu.contains(menuItem)) return true;
+    }
+    const openMenu = findOpenModeMenu(modeBtn);
+    if (openMenu) {
+      if (openMenu.contains(menuItem)) return true;
+      const thinkingSubmenu = getControlledThinkingSubmenu(openMenu);
+      if (thinkingSubmenu && thinkingSubmenu.contains(menuItem)) return true;
+    }
+    return false;
+  }
+
+  function isModeSwitcherTriggerTarget(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    if (target.closest('gem-menu, [role="menu"], [role="menuitemradio"], .popover-click-shield')) {
+      return false;
+    }
+    return Boolean(
+      target.closest(
+        'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
+          'button[data-test-id="bard-mode-menu-button"], ' +
+          'bard-mode-switcher button[aria-haspopup="menu"], ' +
+          'bard-mode-switcher button[aria-controls], ' +
+          'bard-mode-switcher'
+      )
+    );
+  }
+
+  async function openModeMenu(modeBtn, hooks = {}) {
+    if (!modeBtn) return null;
+    const onBeforeOpen = typeof hooks.onBeforeOpen === 'function' ? hooks.onBeforeOpen : null;
+    const onWaitTick = typeof hooks.onWaitTick === 'function' ? hooks.onWaitTick : null;
+
+    if (onBeforeOpen) onBeforeOpen(1800);
+    if (onWaitTick) onWaitTick();
+    const already = findOpenModeMenu(modeBtn);
+    if (already) return already;
+
+    const hadDialogBefore = isNativeDialogOpen();
+    const waitOpts = {
+      root: getOverlayWaitRoot(),
+      attributes: true,
+      attributeFilter: ['data-visible', 'aria-expanded']
+    };
+    const findMenuOrDismissPeriodic = () => {
+      if (onWaitTick) onWaitTick();
+      return findOpenModeMenu(modeBtn);
+    };
+
+    modeBtn.click();
+    let menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 16, waitOpts);
+    if (menu) return menu;
+
+    if (!hadDialogBefore && isNativeDialogOpen()) {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
+      );
+      await sleep(120);
+    }
+
+    if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
+      await sleep(80);
+      if (onBeforeOpen) onBeforeOpen(1800);
+      modeBtn.click();
+      menu = await waitForCondition(findMenuOrDismissPeriodic, 1000, 20, waitOpts);
+      if (menu) return menu;
+    }
+
+    if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
+      try {
+        modeBtn.focus({ preventScroll: true });
+      } catch (_) {}
+      if (onBeforeOpen) onBeforeOpen(1800);
+      modeBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
+      );
+      modeBtn.dispatchEvent(
+        new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
+      );
+      menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 20, waitOpts);
+    }
+
+    return menu;
+  }
+
+  async function closeModeMenu(modeBtn) {
+    if (!modeBtn) return;
+    const isStillOpen = () =>
+      modeBtn.getAttribute('aria-expanded') === 'true' || Boolean(findOpenModeMenu(modeBtn));
+
+    if (!isStillOpen()) return;
+
+    const closeWaitOpts = {
+      root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
+      attributes: true,
+      attributeFilter: ['data-visible', 'aria-expanded']
+    };
+
+    const shield = document.querySelector('bard-mode-switcher .popover-click-shield');
+    if (shield) {
+      shield.click();
+      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+    }
+    if (isStillOpen()) {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
+      );
+      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+    }
+    if (isStillOpen()) {
+      modeBtn.click();
+      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+    }
+  }
+
+  async function openThinkingSubmenu(thinkingTrigger, modeMenu) {
+    if (!thinkingTrigger) return null;
+    const already = findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true);
+    if (already) return already;
+
+    const inner = thinkingTrigger.querySelector('gem-menu-item-content') || thinkingTrigger;
+    const subRoot = modeMenu || getOverlayWaitRoot();
+    const subWaitOpts = {
+      root: subRoot,
+      attributes: true,
+      attributeFilter: ['data-visible', 'aria-expanded']
+    };
+
+    for (const evtName of ['pointerenter', 'pointerover', 'mouseenter', 'mouseover']) {
+      const EventCtor =
+        evtName.startsWith('pointer') && typeof PointerEvent === 'function'
+          ? PointerEvent
+          : MouseEvent;
+      thinkingTrigger.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
+      inner.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
+    }
+
+    let submenu = await waitForCondition(
+      () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
+      55,
+      16,
+      subWaitOpts
+    );
+    if (submenu) return submenu;
+
+    thinkingTrigger.focus();
+    inner.click();
+    submenu = await waitForCondition(
+      () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
+      450,
+      16,
+      subWaitOpts
+    );
+    if (submenu) return submenu;
+
+    thinkingTrigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true })
+    );
+    submenu = await waitForCondition(
+      () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
+      450,
+      16,
+      subWaitOpts
+    );
+    if (submenu) return submenu;
+
+    return findOpenThinkingSubmenu(thinkingTrigger, modeMenu, false);
+  }
+
+  // --- Periodic Table Easter Egg DOM & Long-Press Guard ---
+  function createPeriodicPickerGuard({
+    isEnabled,
+    isOperationRunning,
+    isTornDown,
+    getLastUserMenuClickTs
+  }) {
+    let periodicPickerObserver = null;
+    let observedPeriodicRoots = [];
+    let periodicCheckRafId = null;
+    let lastPeriodicDismissTs = 0;
+    let periodicAutoCloseTimer = null;
+
+    function syncDisablePeriodicAttr() {
+      const root = document.documentElement;
+      if (!root) return;
+      const enabled = Boolean(isEnabled());
+      root.setAttribute('data-gem-disable-periodic', enabled ? 'true' : 'false');
+      if (!enabled) {
+        root.removeAttribute('data-gem-audio-mute-until');
+      }
+    }
+
+    function armPeriodicAudioMute(durationMs = 1800) {
+      if (!isEnabled()) return;
+      const root = document.documentElement;
+      if (!root) return;
+      const nextUntil = Date.now() + durationMs;
+      const prevUntil = Number(root.getAttribute('data-gem-audio-mute-until') || 0);
+      if (!Number.isFinite(prevUntil) || nextUntil > prevUntil) {
+        root.setAttribute('data-gem-audio-mute-until', String(nextUntil));
+      }
+    }
+
+    function dismissCompactPeriodicPickerIfOpen() {
+      if (!isEnabled()) return false;
+      const picker = document.querySelector(
+        'compact-periodic-picker, .periodic-compact-container, .popover-menu.periodic-compact'
+      );
+      if (!picker) return false;
+
+      armPeriodicAudioMute(1800);
+
+      const now = Date.now();
+      if (now - lastPeriodicDismissTs < 120) return true;
+
+      const listViewBtn = document.querySelector(
+        'compact-periodic-picker button.list-view-btn, .periodic-compact-container button.list-view-btn'
+      );
+      if (listViewBtn) {
+        lastPeriodicDismissTs = now;
+        listViewBtn.click();
+
+        if (!isOperationRunning() && now - getLastUserMenuClickTs() < 900) {
+          if (periodicAutoCloseTimer) clearTimeout(periodicAutoCloseTimer);
+          periodicAutoCloseTimer = setTimeout(() => {
+            periodicAutoCloseTimer = null;
+            if (isTornDown() || isOperationRunning()) return;
+            const modeBtn = findModeSwitcherButton();
+            if (modeBtn && findOpenModeMenu(modeBtn)) {
+              closeModeMenu(modeBtn);
+            }
+          }, 50);
+        }
+        return true;
+      }
+
+      return false;
+    }
+
+    function hasPotentialPeriodicNode(mutations) {
+      if (!Array.isArray(mutations)) return true;
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          const tag = (node.tagName || '').toLowerCase();
+          if (
+            tag === 'compact-periodic-picker' ||
+            node.classList?.contains('periodic-compact') ||
+            node.classList?.contains('periodic-compact-container') ||
+            node.querySelector?.(
+              'compact-periodic-picker, .periodic-compact-container, .popover-menu.periodic-compact'
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function teardownObserver() {
+      if (periodicPickerObserver) {
+        periodicPickerObserver.disconnect();
+        periodicPickerObserver = null;
+      }
+      observedPeriodicRoots = [];
+      if (periodicCheckRafId !== null) {
+        cancelAnimationFrame(periodicCheckRafId);
+        periodicCheckRafId = null;
+      }
+      if (periodicAutoCloseTimer) {
+        clearTimeout(periodicAutoCloseTimer);
+        periodicAutoCloseTimer = null;
+      }
+    }
+
+    function attachObserver() {
+      if (isTornDown() || !isEnabled()) {
+        teardownObserver();
+        return;
+      }
+
+      const targets = [];
+      const switcher = document.querySelector('bard-mode-switcher');
+      const overlay = document.querySelector('.cdk-overlay-container');
+      if (switcher) targets.push(switcher);
+      if (overlay && (!switcher || !switcher.contains(overlay))) targets.push(overlay);
+
+      if (targets.length === 0) return;
+
+      const sameTargets =
+        periodicPickerObserver &&
+        observedPeriodicRoots.length === targets.length &&
+        targets.every((el, idx) => observedPeriodicRoots[idx] === el);
+      if (sameTargets) return;
+
+      if (periodicPickerObserver) {
+        periodicPickerObserver.disconnect();
+      }
+
+      observedPeriodicRoots = targets;
+      periodicPickerObserver = new MutationObserver((mutations) => {
+        if (!hasPotentialPeriodicNode(mutations)) return;
+        if (periodicCheckRafId !== null) return;
+        periodicCheckRafId = requestAnimationFrame(() => {
+          periodicCheckRafId = null;
+          if (!isTornDown()) dismissCompactPeriodicPickerIfOpen();
+        });
+      });
+
+      for (const rootEl of targets) {
+        periodicPickerObserver.observe(rootEl, {
+          childList: true,
+          subtree: true
+        });
+      }
+
+      dismissCompactPeriodicPickerIfOpen();
+    }
+
+    function onLongPressGuard(e) {
+      if (!isEnabled()) return;
+      if (e.type !== 'touchstart' && e.button !== 0) return;
+
+      const menuItem = e.target?.closest?.('gem-menu-item[role="menuitemradio"]');
+      if (menuItem && isModeSwitcherMenuItem(menuItem)) {
+        armPeriodicAudioMute(1800);
+        attachObserver();
+        return;
+      }
+
+      if (!isModeSwitcherTriggerTarget(e.target)) return;
+      armPeriodicAudioMute(1800);
+      attachObserver();
+      e.stopPropagation();
+    }
+
+    function onKeydownGuard(e) {
+      if (!isEnabled()) return;
+      if (!e.isTrusted || !e.repeat) return;
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (!isModeSwitcherTriggerTarget(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+
+    function attachListeners() {
+      window.addEventListener('pointerdown', onLongPressGuard, true);
+      window.addEventListener('mousedown', onLongPressGuard, true);
+      window.addEventListener('touchstart', onLongPressGuard, true);
+      window.addEventListener('keydown', onKeydownGuard, true);
+    }
+
+    function detachListeners() {
+      window.removeEventListener('pointerdown', onLongPressGuard, true);
+      window.removeEventListener('mousedown', onLongPressGuard, true);
+      window.removeEventListener('touchstart', onLongPressGuard, true);
+      window.removeEventListener('keydown', onKeydownGuard, true);
+    }
+
+    return {
+      syncDisablePeriodicAttr,
+      armPeriodicAudioMute,
+      dismissCompactPeriodicPickerIfOpen,
+      attachObserver,
+      teardownObserver,
+      attachListeners,
+      detachListeners
+    };
+  }
+
+  globalRoot.GeminiModelDom = {
+    version: DOM_HELPER_VERSION,
+    getOverlayWaitRoot,
+    getComposerWaitRoot,
+    isEditableElement,
+    captureEditableFocus,
+    restoreEditableFocus,
+    findModeSwitcherButton,
+    isNativeDialogOpen,
+    extractSpacedText,
+    getCurrentButtonLabel,
+    isElementVisibleMenu,
+    findOpenModeMenu,
+    extractModeItems,
+    findThinkingTrigger,
+    readThinkingLevelFromTrigger,
+    findOpenThinkingSubmenu,
+    parseThinkingItem,
+    extractThinkingItems,
+    clickMenuItem,
+    getControlledThinkingSubmenu,
+    isModeSwitcherMenuItem,
+    isModeSwitcherTriggerTarget,
+    openModeMenu,
+    closeModeMenu,
+    openThinkingSubmenu,
+    createPeriodicPickerGuard
+  };
+})();

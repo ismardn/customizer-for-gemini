@@ -539,6 +539,8 @@
           'src/shared/utils.js',
           'src/shared/settings.js',
           'src/content/model-matcher.js',
+          'src/content/model-dom.js',
+          'src/content/model-pills.js',
           'src/content/model-switcher.js'
         ];
 

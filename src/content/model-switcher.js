@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 18;
+  const MODEL_SWITCHER_VERSION = 19;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -14,7 +14,9 @@
   const settingsLib = window.GeminiCustomizerSettings;
   const utils = window.GeminiCustomizerUtils;
   const matcher = window.GeminiModelMatcher;
-  if (!matcher) return;
+  const modelDom = window.GeminiModelDom;
+  const modelPillsLib = window.GeminiModelPills;
+  if (!matcher || !modelDom || !modelPillsLib) return;
 
   const STORAGE_KEY = settingsLib ? settingsLib.STORAGE_KEY : 'customizerSettings';
   const CATALOG_STORAGE_KEY = 'discoveredGeminiModels';
@@ -24,17 +26,36 @@
     normalizeText,
     slugify,
     stripLeadingNumber,
-    getCanonicalLevelKey,
     buildModelUrlParam,
     findBestModel,
     scoreThinkingLevelMatch,
     findBestThinkingLevel,
     splitModelAndLevelQuery,
-    normalizeCatalogOptions,
-    resolvePillTargetModel,
-    doesPillMatchModel,
-    doesPillMatchLevel
+    normalizeCatalogOptions
   } = matcher;
+
+  const {
+    getOverlayWaitRoot,
+    getComposerWaitRoot,
+    captureEditableFocus,
+    restoreEditableFocus,
+    findModeSwitcherButton,
+    isNativeDialogOpen,
+    getCurrentButtonLabel,
+    findOpenModeMenu,
+    extractModeItems,
+    findThinkingTrigger,
+    readThinkingLevelFromTrigger,
+    parseThinkingItem,
+    extractThinkingItems,
+    clickMenuItem,
+    getControlledThinkingSubmenu,
+    isModeSwitcherMenuItem,
+    openModeMenu: openModeMenuBase,
+    closeModeMenu,
+    openThinkingSubmenu,
+    createPeriodicPickerGuard
+  } = modelDom;
 
   const initialLocationState = (utils && typeof utils.getInitialLocationState === 'function'
     ? utils.getInitialLocationState()
@@ -77,17 +98,7 @@
   let userSwitchVerifyTimer = null;
   let newChatApplyTimer = null;
   let bootTimeoutId = null;
-  let quickPillsSyncTimer = null;
-  let modeButtonWaitGen = 0;
-  let modeButtonObserver = null;
-  let observedModeButton = null;
-  let periodicPickerObserver = null;
-  let observedPeriodicRoots = [];
-  let periodicCheckRafId = null;
-  let lastPeriodicDismissTs = 0;
   let lastUserMenuItemClickTs = 0;
-  let periodicAutoCloseTimer = null;
-  let switchingPillId = null;
   let tornDown = false;
 
   function beginOperationLock() {
@@ -110,22 +121,6 @@
       operationDonePromise.then(() => !isOperationRunning),
       sleep(timeoutMs).then(() => !isOperationRunning)
     ]);
-  }
-
-  function getOverlayWaitRoot() {
-    return (
-      document.querySelector('.cdk-overlay-container') ||
-      document.querySelector('bard-mode-switcher') ||
-      document.body
-    );
-  }
-
-  function getComposerWaitRoot() {
-    return (
-      document.querySelector('input-container') ||
-      document.querySelector('main') ||
-      document.body
-    );
   }
 
   const log = utils ? utils.log : () => {};
@@ -156,28 +151,18 @@
     );
   }
 
-  function isEditableElement(el) {
-    if (!el || el === document.body || el === document.documentElement) return false;
-    if (el.isContentEditable) return true;
-    const tag = (el.tagName || '').toUpperCase();
-    return tag === 'TEXTAREA' || tag === 'INPUT';
-  }
+  const periodicGuard = createPeriodicPickerGuard({
+    isEnabled: () => Boolean(switcherSettings.enabled && switcherSettings.disableLongPressEasterEgg),
+    isOperationRunning: () => isOperationRunning,
+    isTornDown: () => tornDown,
+    getLastUserMenuClickTs: () => lastUserMenuItemClickTs
+  });
 
-  function captureEditableFocus() {
-    const active = document.activeElement;
-    return isEditableElement(active) ? active : null;
-  }
-
-  function restoreEditableFocus(prevEl) {
-    if (!prevEl || !prevEl.isConnected) return;
-    if (document.activeElement === prevEl) return;
-    try {
-      prevEl.focus({ preventScroll: true });
-    } catch (_) {
-      try {
-        prevEl.focus();
-      } catch (_) {}
-    }
+  function openModeMenu(modeBtn) {
+    return openModeMenuBase(modeBtn, {
+      onBeforeOpen: (durationMs) => periodicGuard.armPeriodicAudioMute(durationMs),
+      onWaitTick: () => periodicGuard.dismissCompactPeriodicPickerIfOpen()
+    });
   }
 
   function updateActiveModelState({ modelOpt = null, levelOpt = null, buttonLabel = '' } = {}) {
@@ -240,571 +225,6 @@
     sharedShowToast(message, { variant, duration });
   }
 
-  // --- DOM Discovery for <bard-mode-switcher> ---
-  function findModeSwitcherButton() {
-    const btn = document.querySelector(
-      'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
-        'button[data-test-id="bard-mode-menu-button"], ' +
-        'bard-mode-switcher button[aria-haspopup="menu"], ' +
-        'bard-mode-switcher button[aria-controls]'
-    );
-    if (!btn) return null;
-    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return null;
-    return btn;
-  }
-
-  function isNativeDialogOpen() {
-    const dialogs = document.querySelectorAll(
-      'mat-dialog-container, [role="dialog"][aria-modal="true"], dialog[open]'
-    );
-    for (const d of dialogs) {
-      if (d.id === 'gem-usage-modal' || d.id === 'gem-fork-rename-modal') continue;
-      if (d.closest('#gem-usage-modal-backdrop, #gem-fork-rename-backdrop')) continue;
-      return true;
-    }
-    return false;
-  }
-
-  function extractSpacedText(rootEl) {
-    if (!rootEl) return '';
-    const parts = [];
-    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const parent = node.parentElement;
-        if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest('mat-icon, svg, .cdk-visually-hidden')) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        return cleanText(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      }
-    });
-    let current = walker.nextNode();
-    while (current) {
-      const txt = cleanText(current.nodeValue);
-      if (txt) parts.push(txt);
-      current = walker.nextNode();
-    }
-    return cleanText(parts.join(' '));
-  }
-
-  function getCurrentButtonLabel(modeBtn) {
-    if (!modeBtn) return '';
-    const primary = modeBtn.querySelector(
-      '[data-test-id="logo-pill-label-container"], .picker-primary-text'
-    );
-    const secondary = modeBtn.querySelector('.picker-secondary-text');
-    if (primary && secondary && !primary.contains(secondary)) {
-      const p = extractSpacedText(primary);
-      const s = extractSpacedText(secondary);
-      return cleanText([p, s].filter(Boolean).join(' '));
-    }
-    return extractSpacedText(primary || modeBtn);
-  }
-
-  function isElementVisibleMenu(el, triggerBtn = null) {
-    if (!el) return false;
-    if (el.getAttribute('data-visible') === 'false') return false;
-    if (el.getAttribute('data-visible') === 'true') return true;
-    try {
-      if (typeof el.matches === 'function' && el.matches(':popover-open')) return true;
-    } catch (_) {}
-    if (el.querySelector && el.querySelector('gem-menu[data-visible="true"]')) return true;
-    if (triggerBtn && triggerBtn.getAttribute('aria-expanded') === 'true') {
-      return true;
-    }
-    return false;
-  }
-
-  function findOpenModeMenu(modeBtn) {
-    const controlledId = modeBtn?.getAttribute('aria-controls');
-    if (controlledId) {
-      const byId = document.getElementById(controlledId);
-      if (
-        byId &&
-        isElementVisibleMenu(byId, modeBtn) &&
-        byId.querySelector('gem-menu-item[role="menuitemradio"]')
-      ) {
-        return byId;
-      }
-    }
-
-    const byTestId = document.querySelector(
-      'gem-menu[data-test-id="gem-mode-menu"][data-visible="true"], ' +
-        '[data-test-id="bard-mode-desktop-gem-menu"] gem-menu[data-visible="true"], ' +
-        'bard-mode-switcher gem-menu[data-visible="true"]'
-    );
-    if (byTestId && byTestId.querySelector('gem-menu-item[role="menuitemradio"]')) {
-      return byTestId;
-    }
-
-    try {
-      const popoverOpen = document.querySelector(
-        'bard-mode-switcher gem-menu:popover-open, gem-menu[data-test-id="gem-mode-menu"]:popover-open'
-      );
-      if (popoverOpen && popoverOpen.querySelector('gem-menu-item[role="menuitemradio"]')) {
-        return popoverOpen;
-      }
-    } catch (_) {}
-
-    return null;
-  }
-
-  function extractModeItems(modeMenu) {
-    if (!modeMenu) return [];
-    let rawItems = Array.from(
-      modeMenu.querySelectorAll(':scope > gem-menu-item[role="menuitemradio"]')
-    );
-    if (rawItems.length === 0) {
-      rawItems = Array.from(
-        modeMenu.querySelectorAll('gem-menu-item[role="menuitemradio"]')
-      ).filter((el) => !el.closest('.submenu-container'));
-    }
-
-    const parsed = rawItems.map((el) => {
-      const modeId = el.getAttribute('data-mode-id') || el.getAttribute('data-test-id') || '';
-      const label = cleanText(el.querySelector('.label')?.textContent || '');
-      const sublabel = cleanText(el.querySelector('.sublabel')?.textContent || '');
-      const selected =
-        el.getAttribute('aria-checked') === 'true' || el.classList.contains('selected');
-      const isLocked =
-        /^upsell_/i.test(modeId) ||
-        Boolean(
-          el.querySelector('mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock"]')
-        ) ||
-        el.getAttribute('aria-disabled') === 'true';
-
-      const subNorm = normalizeText(sublabel);
-      const labelNorm = normalizeText(label);
-      const subWords = subNorm ? subNorm.split(' ') : [];
-      const subLooksLikeModelName =
-        Boolean(subNorm) &&
-        subWords.length <= 4 &&
-        !/['’]/.test(sublabel) &&
-        labelNorm !== 'auto';
-
-      const shortBase = subLooksLikeModelName
-        ? stripLeadingNumber(subNorm) || subNorm
-        : labelNorm;
-
-      const displayName = subLooksLikeModelName
-        ? `${sublabel} (${label})`
-        : label || sublabel || modeId;
-
-      return {
-        el,
-        modeId,
-        label,
-        sublabel,
-        labelNorm,
-        subNorm,
-        shortBase,
-        displayName,
-        slug: slugify(shortBase || subNorm || labelNorm || modeId),
-        selected,
-        isLocked
-      };
-    });
-
-    const slugCounts = new Map();
-    for (const item of parsed) {
-      if (item.isLocked) continue;
-      slugCounts.set(item.slug, (slugCounts.get(item.slug) || 0) + 1);
-    }
-    for (const item of parsed) {
-      if (!item.isLocked && (slugCounts.get(item.slug) || 0) > 1) {
-        item.slug = slugify(item.subNorm || item.labelNorm || item.modeId);
-      }
-    }
-
-    return parsed;
-  }
-
-  function findThinkingTrigger(modeMenu) {
-    if (!modeMenu) return null;
-    const candidates = [
-      modeMenu.querySelector(':scope > gem-menu-item[value="thinking_level"]'),
-      modeMenu.querySelector('gem-menu-item[value="thinking_level"]')
-    ].filter(Boolean);
-
-    for (const el of candidates) {
-      if (el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled')) {
-        return null;
-      }
-      return el;
-    }
-
-    const fallback = modeMenu.querySelector(':scope > gem-menu-item[aria-haspopup="true"]');
-    if (
-      fallback &&
-      fallback.getAttribute('aria-disabled') !== 'true' &&
-      !fallback.hasAttribute('disabled')
-    ) {
-      return fallback;
-    }
-    return null;
-  }
-
-  function readThinkingLevelFromTrigger(thinkingTrigger) {
-    if (!thinkingTrigger) return null;
-    const subText = cleanText(thinkingTrigger.querySelector('.sublabel')?.textContent || '');
-    if (!subText) return null;
-    const canonical = getCanonicalLevelKey(subText);
-    if (canonical) {
-      return {
-        label: subText,
-        sublabel: '',
-        labelNorm: normalizeText(subText),
-        subNorm: '',
-        canonical,
-        slug: canonical,
-        selected: true
-      };
-    }
-    return null;
-  }
-
-  function findOpenThinkingSubmenu(thinkingTrigger, modeMenu, requireVisible = false) {
-    const controlledId = thinkingTrigger?.getAttribute('aria-controls');
-    if (controlledId) {
-      const byId = document.getElementById(controlledId);
-      if (
-        byId &&
-        byId.querySelector('gem-menu-item[role="menuitemradio"]') &&
-        (!requireVisible || isElementVisibleMenu(byId, thinkingTrigger))
-      ) {
-        return byId;
-      }
-    }
-    const visibleContainer = (modeMenu || document).querySelector(
-      '.submenu-container gem-menu[data-visible="true"]'
-    );
-    if (visibleContainer && visibleContainer.querySelector('gem-menu-item[role="menuitemradio"]')) {
-      return visibleContainer;
-    }
-    if (!requireVisible) {
-      const anyContainer = (modeMenu || document).querySelector('.submenu-container gem-menu');
-      if (anyContainer && anyContainer.querySelector('gem-menu-item[role="menuitemradio"]')) {
-        return anyContainer;
-      }
-    }
-    return null;
-  }
-
-  function parseThinkingItem(el) {
-    const label = cleanText(el.querySelector('.label')?.textContent || '');
-    const sublabel = cleanText(el.querySelector('.sublabel')?.textContent || '');
-    const labelNorm = normalizeText(label);
-    const subNorm = normalizeText(sublabel);
-    const canonical = getCanonicalLevelKey(labelNorm) || getCanonicalLevelKey(subNorm);
-    const selected =
-      el.getAttribute('aria-checked') === 'true' || el.classList.contains('selected');
-    return {
-      el,
-      label,
-      sublabel,
-      labelNorm,
-      subNorm,
-      canonical,
-      slug: canonical || slugify(labelNorm || subNorm),
-      selected
-    };
-  }
-
-  function extractThinkingItems(submenuEl) {
-    if (!submenuEl) return [];
-    const rawItems = Array.from(submenuEl.querySelectorAll('gem-menu-item[role="menuitemradio"]'));
-    return rawItems.map(parseThinkingItem);
-  }
-
-  function clickMenuItem(itemEl) {
-    if (!itemEl) return;
-    const target =
-      itemEl.querySelector('button') ||
-      itemEl.querySelector('gem-menu-item-content') ||
-      itemEl;
-    target.click();
-  }
-
-  function isPeriodicGuardEnabled() {
-    return Boolean(switcherSettings.enabled && switcherSettings.disableLongPressEasterEgg);
-  }
-
-  function syncDisablePeriodicAttr() {
-    const root = document.documentElement;
-    if (!root) return;
-    const enabled = isPeriodicGuardEnabled();
-    root.setAttribute('data-gem-disable-periodic', enabled ? 'true' : 'false');
-    if (!enabled) {
-      root.removeAttribute('data-gem-audio-mute-until');
-    }
-  }
-
-  function armPeriodicAudioMute(durationMs = 1800) {
-    if (!isPeriodicGuardEnabled()) return;
-    const root = document.documentElement;
-    if (!root) return;
-    const nextUntil = Date.now() + durationMs;
-    const prevUntil = Number(root.getAttribute('data-gem-audio-mute-until') || 0);
-    if (!Number.isFinite(prevUntil) || nextUntil > prevUntil) {
-      root.setAttribute('data-gem-audio-mute-until', String(nextUntil));
-    }
-  }
-
-  function dismissCompactPeriodicPickerIfOpen() {
-    if (!isPeriodicGuardEnabled()) return false;
-    const picker = document.querySelector(
-      'compact-periodic-picker, .periodic-compact-container, .popover-menu.periodic-compact'
-    );
-    if (!picker) return false;
-
-    armPeriodicAudioMute(1800);
-
-    const now = Date.now();
-    if (now - lastPeriodicDismissTs < 120) return true;
-
-    const listViewBtn = document.querySelector(
-      'compact-periodic-picker button.list-view-btn, .periodic-compact-container button.list-view-btn'
-    );
-    if (listViewBtn) {
-      lastPeriodicDismissTs = now;
-      listViewBtn.click();
-
-      if (!isOperationRunning && now - lastUserMenuItemClickTs < 900) {
-        if (periodicAutoCloseTimer) clearTimeout(periodicAutoCloseTimer);
-        periodicAutoCloseTimer = setTimeout(() => {
-          periodicAutoCloseTimer = null;
-          if (tornDown || isOperationRunning) return;
-          const modeBtn = findModeSwitcherButton();
-          if (modeBtn && findOpenModeMenu(modeBtn)) {
-            closeModeMenu(modeBtn);
-          }
-        }, 50);
-      }
-      return true;
-    }
-
-    return false;
-  }
-
-  function hasPotentialPeriodicNode(mutations) {
-    if (!Array.isArray(mutations)) return true;
-    for (const m of mutations) {
-      for (const node of m.addedNodes) {
-        if (node.nodeType !== 1) continue;
-        const tag = (node.tagName || '').toLowerCase();
-        if (
-          tag === 'compact-periodic-picker' ||
-          node.classList?.contains('periodic-compact') ||
-          node.classList?.contains('periodic-compact-container') ||
-          node.querySelector?.(
-            'compact-periodic-picker, .periodic-compact-container, .popover-menu.periodic-compact'
-          )
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  function teardownPeriodicPickerObserver() {
-    if (periodicPickerObserver) {
-      periodicPickerObserver.disconnect();
-      periodicPickerObserver = null;
-    }
-    observedPeriodicRoots = [];
-    if (periodicCheckRafId !== null) {
-      cancelAnimationFrame(periodicCheckRafId);
-      periodicCheckRafId = null;
-    }
-    if (periodicAutoCloseTimer) {
-      clearTimeout(periodicAutoCloseTimer);
-      periodicAutoCloseTimer = null;
-    }
-  }
-
-  function attachPeriodicPickerObserver() {
-    if (tornDown || !isPeriodicGuardEnabled()) {
-      teardownPeriodicPickerObserver();
-      return;
-    }
-
-    const targets = [];
-    const switcher = document.querySelector('bard-mode-switcher');
-    const overlay = document.querySelector('.cdk-overlay-container');
-    if (switcher) targets.push(switcher);
-    if (overlay && (!switcher || !switcher.contains(overlay))) targets.push(overlay);
-
-    if (targets.length === 0) return;
-
-    const sameTargets =
-      periodicPickerObserver &&
-      observedPeriodicRoots.length === targets.length &&
-      targets.every((el, idx) => observedPeriodicRoots[idx] === el);
-    if (sameTargets) return;
-
-    if (periodicPickerObserver) {
-      periodicPickerObserver.disconnect();
-    }
-
-    observedPeriodicRoots = targets;
-    periodicPickerObserver = new MutationObserver((mutations) => {
-      if (!hasPotentialPeriodicNode(mutations)) return;
-      if (periodicCheckRafId !== null) return;
-      periodicCheckRafId = requestAnimationFrame(() => {
-        periodicCheckRafId = null;
-        if (!tornDown) dismissCompactPeriodicPickerIfOpen();
-      });
-    });
-
-    for (const rootEl of targets) {
-      periodicPickerObserver.observe(rootEl, {
-        childList: true,
-        subtree: true
-      });
-    }
-
-    dismissCompactPeriodicPickerIfOpen();
-  }
-
-  async function openModeMenu(modeBtn) {
-    if (!modeBtn) return null;
-    armPeriodicAudioMute(1800);
-    dismissCompactPeriodicPickerIfOpen();
-    const already = findOpenModeMenu(modeBtn);
-    if (already) return already;
-
-    const hadDialogBefore = isNativeDialogOpen();
-    const waitOpts = {
-      root: getOverlayWaitRoot(),
-      attributes: true,
-      attributeFilter: ['data-visible', 'aria-expanded']
-    };
-    const findMenuOrDismissPeriodic = () => {
-      dismissCompactPeriodicPickerIfOpen();
-      return findOpenModeMenu(modeBtn);
-    };
-
-    modeBtn.click();
-    let menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 16, waitOpts);
-    if (menu) return menu;
-
-    if (!hadDialogBefore && isNativeDialogOpen()) {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
-      );
-      await sleep(120);
-    }
-
-    if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
-      await sleep(80);
-      armPeriodicAudioMute(1800);
-      modeBtn.click();
-      menu = await waitForCondition(findMenuOrDismissPeriodic, 1000, 20, waitOpts);
-      if (menu) return menu;
-    }
-
-    if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
-      try {
-        modeBtn.focus({ preventScroll: true });
-      } catch (_) {}
-      armPeriodicAudioMute(1800);
-      modeBtn.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
-      );
-      modeBtn.dispatchEvent(
-        new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
-      );
-      menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 20, waitOpts);
-    }
-
-    return menu;
-  }
-
-  async function closeModeMenu(modeBtn) {
-    if (!modeBtn) return;
-    const isStillOpen = () =>
-      modeBtn.getAttribute('aria-expanded') === 'true' || Boolean(findOpenModeMenu(modeBtn));
-
-    if (!isStillOpen()) return;
-
-    const closeWaitOpts = {
-      root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
-      attributes: true,
-      attributeFilter: ['data-visible', 'aria-expanded']
-    };
-
-    const shield = document.querySelector('bard-mode-switcher .popover-click-shield');
-    if (shield) {
-      shield.click();
-      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
-    }
-    if (isStillOpen()) {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
-      );
-      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
-    }
-    if (isStillOpen()) {
-      modeBtn.click();
-      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
-    }
-  }
-
-  async function openThinkingSubmenu(thinkingTrigger, modeMenu) {
-    if (!thinkingTrigger) return null;
-    const already = findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true);
-    if (already) return already;
-
-    const inner = thinkingTrigger.querySelector('gem-menu-item-content') || thinkingTrigger;
-    const subRoot = modeMenu || getOverlayWaitRoot();
-    const subWaitOpts = {
-      root: subRoot,
-      attributes: true,
-      attributeFilter: ['data-visible', 'aria-expanded']
-    };
-
-    for (const evtName of ['pointerenter', 'pointerover', 'mouseenter', 'mouseover']) {
-      const EventCtor =
-        evtName.startsWith('pointer') && typeof PointerEvent === 'function'
-          ? PointerEvent
-          : MouseEvent;
-      thinkingTrigger.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
-      inner.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
-    }
-
-    let submenu = await waitForCondition(
-      () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      55,
-      16,
-      subWaitOpts
-    );
-    if (submenu) return submenu;
-
-    thinkingTrigger.focus();
-    inner.click();
-    submenu = await waitForCondition(
-      () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      450,
-      16,
-      subWaitOpts
-    );
-    if (submenu) return submenu;
-
-    thinkingTrigger.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true })
-    );
-    submenu = await waitForCondition(
-      () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      450,
-      16,
-      subWaitOpts
-    );
-    if (submenu) return submenu;
-
-    return findOpenThinkingSubmenu(thinkingTrigger, modeMenu, false);
-  }
-
   // --- Persist Discovered Catalog ---
   function saveCatalogToStorage(models, thinkingLevels, buttonLabel) {
     const payload = {
@@ -849,6 +269,73 @@
     return match && match.score >= 500 ? match.option : null;
   }
 
+  // --- Active Model Resolution ---
+  function getActiveModelInfo() {
+    const modeBtn = findModeSwitcherButton();
+    const liveBtnLabel = getCurrentButtonLabel(modeBtn);
+    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
+
+    if (liveBtnLabel) {
+      const matchedFromLive = matchButtonLabelToCatalog(liveBtnLabel);
+      if (matchedFromLive) {
+        const sameAsCurrent =
+          activeModelState.modelSlug &&
+          (matchedFromLive.slug === activeModelState.modelSlug ||
+            (matchedFromLive.modeId && matchedFromLive.modeId === activeModelState.modelModeId));
+        if (!sameAsCurrent) {
+          const fallbackSelectedLevel =
+            matchedFromLive.slug === 'auto'
+              ? null
+              : cachedCatalog?.thinkingLevels?.find((t) => t.selected) || null;
+          updateActiveModelState({
+            modelOpt: matchedFromLive,
+            levelOpt: fallbackSelectedLevel,
+            buttonLabel: liveBtnLabel
+          });
+        } else {
+          activeModelState.buttonLabel = liveBtnLabel;
+        }
+      } else if (
+        !activeModelState.modelSlug ||
+        (activeModelState.buttonLabel &&
+          normalizeText(activeModelState.buttonLabel) !== normalizeText(liveBtnLabel))
+      ) {
+        activeModelState.buttonLabel = liveBtnLabel;
+        activeModelState.modelSlug = slugify(
+          stripLeadingNumber(normalizeText(liveBtnLabel)) || liveBtnLabel
+        );
+        activeModelState.modelLabel = liveBtnLabel;
+        activeModelState.modelSublabel = '';
+        activeModelState.modelModeId = '';
+        activeModelState.levelSlug = '';
+        activeModelState.levelLabel = '';
+      }
+    } else if (!activeModelState.modelSlug && catalogOpts.length > 0) {
+      const selectedModel = catalogOpts.find((m) => m.selected);
+      if (selectedModel) {
+        const selectedLevel =
+          selectedModel.slug === 'auto'
+            ? null
+            : cachedCatalog?.thinkingLevels?.find((t) => t.selected) || null;
+        updateActiveModelState({
+          modelOpt: selectedModel,
+          levelOpt: selectedLevel,
+          buttonLabel: cachedCatalog?.currentButtonLabel || ''
+        });
+      }
+    }
+
+    return {
+      modelSlug: activeModelState.modelSlug || '',
+      modelModeId: activeModelState.modelModeId || '',
+      label: activeModelState.modelLabel || '',
+      sublabel: activeModelState.modelSublabel || '',
+      levelSlug: activeModelState.levelSlug || '',
+      levelLabel: activeModelState.levelLabel || '',
+      buttonLabel: liveBtnLabel || activeModelState.buttonLabel || ''
+    };
+  }
+
   // --- Core Actions: Scan & Switch ---
   async function scanAvailableModels(options = {}) {
     const { silent = false, restoreFocus = false } = options;
@@ -857,9 +344,14 @@
       return { ok: false, error: 'Model switcher is busy.' };
     }
 
-    const modeBtn = await waitForCondition(() => findModeSwitcherButton(), silent ? 2500 : 4000, 80, {
-      root: getComposerWaitRoot()
-    });
+    const modeBtn = await waitForCondition(
+      () => findModeSwitcherButton(),
+      silent ? 2500 : 4000,
+      80,
+      {
+        root: getComposerWaitRoot()
+      }
+    );
     if (!modeBtn) {
       return { ok: false, error: 'Model picker not found on this Gemini page.' };
     }
@@ -875,8 +367,8 @@
 
     const prevFocus = restoreFocus ? captureEditableFocus() : null;
     beginOperationLock();
-    armPeriodicAudioMute(2000);
-    attachPeriodicPickerObserver();
+    periodicGuard.armPeriodicAudioMute(2000);
+    periodicGuard.attachObserver();
     document.documentElement.classList.add('gem-model-hide-overlays');
     try {
       const modeMenu = await openModeMenu(modeBtn);
@@ -971,8 +463,8 @@
     }
 
     beginOperationLock();
-    armPeriodicAudioMute(2400);
-    attachPeriodicPickerObserver();
+    periodicGuard.armPeriodicAudioMute(2400);
+    periodicGuard.attachObserver();
     document.documentElement.classList.add('gem-model-hide-overlays');
 
     try {
@@ -1116,7 +608,7 @@
           buttonLabel: btnLabel
         });
       }
-      updateQuickPillsActiveState();
+      quickPills.updateActiveState();
 
       if (modelChanged || levelChanged || source === 'manual') {
         const modelLabel = chosenModel
@@ -1142,8 +634,8 @@
       console.error('[Customizer for Gemini] Failed to apply model:', err);
       return { ok: false, error: 'Failed to switch model.' };
     } finally {
-      armPeriodicAudioMute(1200);
-      dismissCompactPeriodicPickerIfOpen();
+      periodicGuard.armPeriodicAudioMute(1200);
+      periodicGuard.dismissCompactPeriodicPickerIfOpen();
       document.documentElement.classList.remove('gem-model-hide-overlays');
       endOperationLock();
       if (prevFocus) {
@@ -1152,42 +644,20 @@
     }
   }
 
+  const quickPills = modelPillsLib.createQuickPillsController({
+    matcher,
+    modelDom,
+    waitForCondition,
+    isTornDown: () => tornDown,
+    isOperationRunning: () => isOperationRunning,
+    isChatRoutePathname,
+    getSwitcherSettings: () => switcherSettings,
+    getCachedCatalog: () => cachedCatalog,
+    getActiveModelInfo,
+    applyTargetModel
+  });
+
   // --- Live Active Model Tracking ---
-  function getControlledThinkingSubmenu(modeMenu) {
-    const trigger = findThinkingTrigger(modeMenu);
-    const controlledId = trigger?.getAttribute('aria-controls');
-    if (controlledId) {
-      return document.getElementById(controlledId);
-    }
-    return null;
-  }
-
-  function isModeSwitcherMenuItem(menuItem) {
-    if (!menuItem) return false;
-    if (
-      menuItem.closest(
-        'bard-mode-switcher, [data-test-id="gem-mode-menu"], [data-test-id="bard-mode-desktop-gem-menu"]'
-      )
-    ) {
-      return true;
-    }
-    const modeBtn = findModeSwitcherButton();
-    const controlledId = modeBtn?.getAttribute('aria-controls');
-    if (controlledId) {
-      const controlled = document.getElementById(controlledId);
-      if (controlled && controlled.contains(menuItem)) return true;
-      const thinkingSubmenu = getControlledThinkingSubmenu(controlled);
-      if (thinkingSubmenu && thinkingSubmenu.contains(menuItem)) return true;
-    }
-    const openMenu = findOpenModeMenu(modeBtn);
-    if (openMenu) {
-      if (openMenu.contains(menuItem)) return true;
-      const thinkingSubmenu = getControlledThinkingSubmenu(openMenu);
-      if (thinkingSubmenu && thinkingSubmenu.contains(menuItem)) return true;
-    }
-    return false;
-  }
-
   function onUserModeMenuClick(e) {
     if (isOperationRunning || !switcherSettings.enabled) return;
 
@@ -1202,9 +672,9 @@
       );
     if (isLocked) return;
 
-    armPeriodicAudioMute(1800);
+    periodicGuard.armPeriodicAudioMute(1800);
     lastUserMenuItemClickTs = Date.now();
-    attachPeriodicPickerObserver();
+    periodicGuard.attachObserver();
 
     const modeBtn = findModeSwitcherButton();
     const btnLabel = getCurrentButtonLabel(modeBtn);
@@ -1240,7 +710,7 @@
           levelOpt: clickedLevel,
           buttonLabel: btnLabel
         });
-        updateQuickPillsActiveState();
+        quickPills.updateActiveState();
         if (cachedCatalog && Array.isArray(cachedCatalog.thinkingLevels)) {
           cachedCatalog.thinkingLevels.forEach((t) => {
             t.selected = t.slug === clickedLevel.slug || t.label === clickedLevel.label;
@@ -1278,7 +748,7 @@
       levelOpt: optimisticLevel,
       buttonLabel: ''
     });
-    updateQuickPillsActiveState();
+    quickPills.updateActiveState();
 
     allModels.forEach((m) => {
       m.selected = m.el === menuItem;
@@ -1294,7 +764,7 @@
         activeModelState.buttonLabel = latestLabel;
       }
       saveCatalogToStorage(allModels, cachedCatalog?.thinkingLevels || [], latestLabel);
-      updateQuickPillsActiveState();
+      quickPills.updateActiveState();
     }, 360);
   }
 
@@ -1371,282 +841,6 @@
     scheduleNewChatDefaultApply(300);
   }
 
-  // --- Active Model Resolution & Zero-Polling Floating Quick Switcher Pills ---
-  function getActiveModelInfo() {
-    const modeBtn = findModeSwitcherButton();
-    const liveBtnLabel = getCurrentButtonLabel(modeBtn);
-    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
-
-    if (liveBtnLabel) {
-      const matchedFromLive = matchButtonLabelToCatalog(liveBtnLabel);
-      if (matchedFromLive) {
-        const sameAsCurrent =
-          activeModelState.modelSlug &&
-          (matchedFromLive.slug === activeModelState.modelSlug ||
-            (matchedFromLive.modeId && matchedFromLive.modeId === activeModelState.modelModeId));
-        if (!sameAsCurrent) {
-          const fallbackSelectedLevel =
-            matchedFromLive.slug === 'auto'
-              ? null
-              : cachedCatalog?.thinkingLevels?.find((t) => t.selected) || null;
-          updateActiveModelState({
-            modelOpt: matchedFromLive,
-            levelOpt: fallbackSelectedLevel,
-            buttonLabel: liveBtnLabel
-          });
-        } else {
-          activeModelState.buttonLabel = liveBtnLabel;
-        }
-      } else if (
-        !activeModelState.modelSlug ||
-        (activeModelState.buttonLabel &&
-          normalizeText(activeModelState.buttonLabel) !== normalizeText(liveBtnLabel))
-      ) {
-        activeModelState.buttonLabel = liveBtnLabel;
-        activeModelState.modelSlug = slugify(
-          stripLeadingNumber(normalizeText(liveBtnLabel)) || liveBtnLabel
-        );
-        activeModelState.modelLabel = liveBtnLabel;
-        activeModelState.modelSublabel = '';
-        activeModelState.modelModeId = '';
-        activeModelState.levelSlug = '';
-        activeModelState.levelLabel = '';
-      }
-    } else if (!activeModelState.modelSlug && catalogOpts.length > 0) {
-      const selectedModel = catalogOpts.find((m) => m.selected);
-      if (selectedModel) {
-        const selectedLevel =
-          selectedModel.slug === 'auto'
-            ? null
-            : cachedCatalog?.thinkingLevels?.find((t) => t.selected) || null;
-        updateActiveModelState({
-          modelOpt: selectedModel,
-          levelOpt: selectedLevel,
-          buttonLabel: cachedCatalog?.currentButtonLabel || ''
-        });
-      }
-    }
-
-    return {
-      modelSlug: activeModelState.modelSlug || '',
-      modelModeId: activeModelState.modelModeId || '',
-      label: activeModelState.modelLabel || '',
-      sublabel: activeModelState.modelSublabel || '',
-      levelSlug: activeModelState.levelSlug || '',
-      levelLabel: activeModelState.levelLabel || '',
-      buttonLabel: liveBtnLabel || activeModelState.buttonLabel || ''
-    };
-  }
-
-  function shouldShowQuickPills() {
-    return (
-      !tornDown &&
-      switcherSettings.enabled &&
-      switcherSettings.quickPillsEnabled &&
-      Array.isArray(switcherSettings.quickPills) &&
-      switcherSettings.quickPills.length > 0 &&
-      isChatRoutePathname(window.location.pathname)
-    );
-  }
-
-  function teardownQuickPillsObservers() {
-    modeButtonWaitGen++;
-    if (quickPillsSyncTimer) {
-      clearTimeout(quickPillsSyncTimer);
-      quickPillsSyncTimer = null;
-    }
-    if (modeButtonObserver) {
-      modeButtonObserver.disconnect();
-      modeButtonObserver = null;
-      observedModeButton = null;
-    }
-  }
-
-  function removeQuickPillsBar() {
-    teardownQuickPillsObservers();
-    const existing = document.getElementById('gem-quick-model-pills');
-    if (existing) existing.remove();
-  }
-
-  function attachModeButtonObserver() {
-    if (!shouldShowQuickPills()) return false;
-    const modeBtn = findModeSwitcherButton();
-    if (!modeBtn) return false;
-    if (observedModeButton === modeBtn && modeButtonObserver) return true;
-
-    if (modeButtonObserver) {
-      modeButtonObserver.disconnect();
-      modeButtonObserver = null;
-    }
-
-    observedModeButton = modeBtn;
-    modeButtonObserver = new MutationObserver(() => {
-      scheduleQuickPillsActiveSync(80);
-    });
-    modeButtonObserver.observe(modeBtn, {
-      childList: true,
-      subtree: true,
-      characterData: true
-    });
-    return true;
-  }
-
-  // One-shot waiter (no permanent setInterval): waits until <bard-mode-switcher> mounts once,
-  // attaches MutationObserver to the button, then disconnects completely for 0 idle CPU usage.
-  function ensureModeButtonObservedOnce(timeoutMs = 8000) {
-    if (!shouldShowQuickPills()) return;
-    if (observedModeButton?.isConnected && modeButtonObserver) return;
-    if (attachModeButtonObserver()) {
-      updateQuickPillsActiveState();
-      return;
-    }
-    const myGen = ++modeButtonWaitGen;
-    waitForCondition(() => (tornDown || myGen !== modeButtonWaitGen ? '__abort__' : findModeSwitcherButton()), timeoutMs, 150, {
-      root: getComposerWaitRoot()
-    }).then((found) => {
-      if (tornDown || myGen !== modeButtonWaitGen || !found || found === '__abort__') return;
-      if (!shouldShowQuickPills()) return;
-      attachModeButtonObserver();
-      updateQuickPillsActiveState();
-    });
-  }
-
-  function scheduleQuickPillsActiveSync(delayMs = 120) {
-    if (!shouldShowQuickPills()) return;
-    if (quickPillsSyncTimer) clearTimeout(quickPillsSyncTimer);
-    quickPillsSyncTimer = setTimeout(() => {
-      quickPillsSyncTimer = null;
-      if (!shouldShowQuickPills()) return;
-      if (!attachModeButtonObserver()) {
-        ensureModeButtonObservedOnce(4000);
-      }
-      updateQuickPillsActiveState();
-    }, delayMs);
-  }
-
-  function updateQuickPillsActiveState() {
-    const bar = document.getElementById('gem-quick-model-pills');
-    if (!bar) return;
-
-    const pills = switcherSettings.quickPills || [];
-    const activeInfo = getActiveModelInfo();
-    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
-
-    const matchedWithLevel = new Set();
-    const matchedModelOnly = new Set();
-
-    for (const pill of pills) {
-      if (!doesPillMatchModel(pill, activeInfo, catalogOpts)) continue;
-      if (pill.thinkingLevel) {
-        if (doesPillMatchLevel(pill, activeInfo)) {
-          matchedWithLevel.add(pill.id);
-        }
-      } else {
-        matchedModelOnly.add(pill.id);
-      }
-    }
-
-    const activeIds =
-      switchingPillId !== null
-        ? new Set([switchingPillId])
-        : matchedWithLevel.size > 0
-          ? matchedWithLevel
-          : matchedModelOnly;
-
-    bar.querySelectorAll('.gem-quick-pill').forEach((btn) => {
-      const id = btn.getAttribute('data-pill-id');
-      const isActive = activeIds.has(id);
-      const isLoading = switchingPillId !== null && switchingPillId === id;
-      btn.classList.toggle('is-active', isActive);
-      btn.classList.toggle('is-loading', isLoading);
-      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-    });
-  }
-
-  async function onQuickPillClick(pill) {
-    if (!pill || !pill.model || isOperationRunning) return;
-    switchingPillId = pill.id;
-    updateQuickPillsActiveState();
-    try {
-      await applyTargetModel({
-        modelQuery: pill.model,
-        levelQuery: pill.thinkingLevel || '',
-        source: 'quick-pill'
-      });
-    } finally {
-      switchingPillId = null;
-      updateQuickPillsActiveState();
-    }
-  }
-
-  function renderQuickPillsBar() {
-    if (!shouldShowQuickPills()) {
-      removeQuickPillsBar();
-      return;
-    }
-
-    if (!document.body) {
-      document.addEventListener(
-        'DOMContentLoaded',
-        () => {
-          if (!tornDown) renderQuickPillsBar();
-        },
-        { once: true }
-      );
-      return;
-    }
-
-    let bar = document.getElementById('gem-quick-model-pills');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'gem-quick-model-pills';
-      bar.setAttribute('role', 'group');
-      bar.setAttribute('aria-label', 'Quick model switcher');
-      document.body.appendChild(bar);
-    }
-
-    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
-    const pills = switcherSettings.quickPills || [];
-    bar.textContent = '';
-
-    for (const pill of pills) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'gem-quick-pill';
-      btn.setAttribute('data-pill-id', pill.id);
-      btn.setAttribute('aria-pressed', 'false');
-      if (pill.color && /^#[0-9a-f]{6}$/i.test(pill.color)) {
-        btn.style.setProperty('--gem-pill-accent', pill.color);
-      }
-
-      const resolvedOpt = resolvePillTargetModel(pill, catalogOpts);
-      const modelDisplay = resolvedOpt?.displayName || resolvedOpt?.label || pill.model;
-      const levelDisplay = pill.thinkingLevel ? ` • ${pill.thinkingLevel}` : '';
-      btn.title = `Switch to ${modelDisplay}${levelDisplay}`;
-
-      const dot = document.createElement('span');
-      dot.className = 'gem-quick-pill-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      btn.appendChild(dot);
-
-      const textSpan = document.createElement('span');
-      textSpan.className = 'gem-quick-pill-label';
-      textSpan.textContent = pill.label;
-      btn.appendChild(textSpan);
-
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onQuickPillClick(pill);
-      });
-
-      bar.appendChild(btn);
-    }
-
-    ensureModeButtonObservedOnce(8000);
-    updateQuickPillsActiveState();
-  }
-
   window.GeminiModelSwitcher = {
     getActiveModelInfo
   };
@@ -1655,9 +849,9 @@
     if (!initialBootComplete) return;
     lastObservedHref = href;
     lastObservedPathname = pathname;
-    renderQuickPillsBar();
-    attachPeriodicPickerObserver();
-    scheduleQuickPillsActiveSync(450);
+    quickPills.render();
+    periodicGuard.attachObserver();
+    quickPills.scheduleActiveSync(450);
 
     if (isNewChatPathname(pathname) && prevPathname !== pathname) {
       lastAppliedRouteSignature = null;
@@ -1689,66 +883,10 @@
       });
       return;
     }
-    // Lightweight one-shot check on tab return if Angular swapped the DOM while hidden
-    if (shouldShowQuickPills()) {
-      if (!document.getElementById('gem-quick-model-pills')) {
-        renderQuickPillsBar();
-      } else if (!observedModeButton?.isConnected) {
-        ensureModeButtonObservedOnce(4000);
-      } else {
-        updateQuickPillsActiveState();
-      }
-    }
+    quickPills.onTabVisible();
   }
 
-  // --- Block Long-Press Periodic Table Easter Egg on <bard-mode-switcher> ---
-  function isModeSwitcherTriggerTarget(target) {
-    if (!target || typeof target.closest !== 'function') return false;
-    if (target.closest('gem-menu, [role="menu"], [role="menuitemradio"], .popover-click-shield')) {
-      return false;
-    }
-    return Boolean(
-      target.closest(
-        'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
-          'button[data-test-id="bard-mode-menu-button"], ' +
-          'bard-mode-switcher button[aria-haspopup="menu"], ' +
-          'bard-mode-switcher button[aria-controls], ' +
-          'bard-mode-switcher'
-      )
-    );
-  }
-
-  function onModeSwitcherLongPressGuard(e) {
-    if (!isPeriodicGuardEnabled()) return;
-    if (e.type !== 'touchstart' && e.button !== 0) return;
-
-    const menuItem = e.target?.closest?.('gem-menu-item[role="menuitemradio"]');
-    if (menuItem && isModeSwitcherMenuItem(menuItem)) {
-      armPeriodicAudioMute(1800);
-      attachPeriodicPickerObserver();
-      return;
-    }
-
-    if (!isModeSwitcherTriggerTarget(e.target)) return;
-    armPeriodicAudioMute(1800);
-    attachPeriodicPickerObserver();
-    e.stopPropagation();
-  }
-
-  function onModeSwitcherKeydownGuard(e) {
-    if (!switcherSettings.enabled || !switcherSettings.disableLongPressEasterEgg) return;
-    if (!e.isTrusted || !e.repeat) return;
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    if (!isModeSwitcherTriggerTarget(e.target)) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }
-
-  window.addEventListener('pointerdown', onModeSwitcherLongPressGuard, true);
-  window.addEventListener('mousedown', onModeSwitcherLongPressGuard, true);
-  window.addEventListener('touchstart', onModeSwitcherLongPressGuard, true);
-  window.addEventListener('keydown', onModeSwitcherKeydownGuard, true);
-
+  periodicGuard.attachListeners();
   document.addEventListener('click', onUserModeMenuClick, true);
   document.addEventListener('click', onNewChatSameTabClick, true);
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -1759,34 +897,24 @@
       settingsLib && typeof settingsLib.mergeSettings === 'function'
         ? settingsLib.mergeSettings(raw)
         : null;
+    const src = merged && typeof merged === 'object' ? merged : raw && typeof raw === 'object' ? raw : null;
 
-    if (merged && typeof merged === 'object') {
-      switcherSettings.enabled = merged.modules?.modelSwitcherEnabled !== false;
-      switcherSettings.defaultModel = merged.modelSwitcher?.defaultModel || '';
-      switcherSettings.defaultThinkingLevel = merged.modelSwitcher?.defaultThinkingLevel || '';
-      switcherSettings.showToast = merged.modelSwitcher?.showToast !== false;
+    if (src) {
+      switcherSettings.enabled = src.modules?.modelSwitcherEnabled !== false;
+      switcherSettings.defaultModel = src.modelSwitcher?.defaultModel || '';
+      switcherSettings.defaultThinkingLevel = src.modelSwitcher?.defaultThinkingLevel || '';
+      switcherSettings.showToast = src.modelSwitcher?.showToast !== false;
       switcherSettings.disableLongPressEasterEgg =
-        merged.modelSwitcher?.disableLongPressEasterEgg !== false;
-      switcherSettings.quickPillsEnabled = Boolean(merged.modelSwitcher?.quickPillsEnabled);
-      switcherSettings.quickPills = Array.isArray(merged.modelSwitcher?.quickPills)
-        ? merged.modelSwitcher.quickPills
-        : [];
-    } else if (raw && typeof raw === 'object') {
-      switcherSettings.enabled = raw.modules?.modelSwitcherEnabled !== false;
-      switcherSettings.defaultModel = raw.modelSwitcher?.defaultModel || '';
-      switcherSettings.defaultThinkingLevel = raw.modelSwitcher?.defaultThinkingLevel || '';
-      switcherSettings.showToast = raw.modelSwitcher?.showToast !== false;
-      switcherSettings.disableLongPressEasterEgg =
-        raw.modelSwitcher?.disableLongPressEasterEgg !== false;
-      switcherSettings.quickPillsEnabled = Boolean(raw.modelSwitcher?.quickPillsEnabled);
-      switcherSettings.quickPills = Array.isArray(raw.modelSwitcher?.quickPills)
-        ? raw.modelSwitcher.quickPills
+        src.modelSwitcher?.disableLongPressEasterEgg !== false;
+      switcherSettings.quickPillsEnabled = Boolean(src.modelSwitcher?.quickPillsEnabled);
+      switcherSettings.quickPills = Array.isArray(src.modelSwitcher?.quickPills)
+        ? src.modelSwitcher.quickPills
         : [];
     }
 
-    syncDisablePeriodicAttr();
-    attachPeriodicPickerObserver();
-    renderQuickPillsBar();
+    periodicGuard.syncDisablePeriodicAttr();
+    periodicGuard.attachObserver();
+    quickPills.render();
   }
 
   function onRuntimeMessage(message, sender, sendResponse) {
@@ -1818,7 +946,7 @@
     if (areaName !== 'local') return;
     if (changes[CATALOG_STORAGE_KEY]) {
       cachedCatalog = changes[CATALOG_STORAGE_KEY].newValue || null;
-      updateQuickPillsActiveState();
+      quickPills.updateActiveState();
     }
     if (changes[STORAGE_KEY]) {
       applySettings(changes[STORAGE_KEY].newValue);
@@ -1830,16 +958,13 @@
 
   window.__gemModelSwitcherTeardown = () => {
     tornDown = true;
-    teardownPeriodicPickerObserver();
-    removeQuickPillsBar();
+    periodicGuard.teardownObserver();
+    periodicGuard.detachListeners();
+    quickPills.teardown();
     if (unsubscribeSpaNav) unsubscribeSpaNav();
     if (bootTimeoutId) clearTimeout(bootTimeoutId);
     if (userSwitchVerifyTimer) clearTimeout(userSwitchVerifyTimer);
     if (newChatApplyTimer) clearTimeout(newChatApplyTimer);
-    window.removeEventListener('pointerdown', onModeSwitcherLongPressGuard, true);
-    window.removeEventListener('mousedown', onModeSwitcherLongPressGuard, true);
-    window.removeEventListener('touchstart', onModeSwitcherLongPressGuard, true);
-    window.removeEventListener('keydown', onModeSwitcherKeydownGuard, true);
     document.removeEventListener('click', onUserModeMenuClick, true);
     document.removeEventListener('click', onNewChatSameTabClick, true);
     document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1867,9 +992,9 @@
           initialBootComplete = true;
           lastObservedHref = window.location.href;
           lastObservedPathname = window.location.pathname;
-          renderQuickPillsBar();
-          attachPeriodicPickerObserver();
-          scheduleQuickPillsActiveSync(500);
+          quickPills.render();
+          periodicGuard.attachObserver();
+          quickPills.scheduleActiveSync(500);
           startRouteWatcher();
         }
       }
