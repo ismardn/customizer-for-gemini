@@ -94,10 +94,14 @@ npm test
 Test suites live under `tests/` and cover:
 - `tests/settings.test.mjs` — schema merging, `chatWidth` clamping (25%–100%), presets (including `Royal Dark`), hex/opacity & auto-contrast helpers.
 - `tests/folders-common.test.mjs` — account key & email normalization, Gemini URL parsing/building, UTF-8 sync sizing, and storage wrappers.
+- `tests/folders-store.test.mjs` — folder CRUD, cross-folder conversation moves, drag-and-drop reordering, 8 KB sync limit guard, legacy account migration, and multi-account isolation.
 - `tests/utils.test.mjs` — multilingual quota reset date parsing, 5h/weekly elapsed percentages, account detection, `escapeCssIdent`, and `debounce`.
-- `tests/customizer.test.mjs` — `documentElement` attributes & CSS variables (`chatWidth`, `hideResponseActions` tied to `quickForkEnabled`, `hideFiledInRecents`, `bubbleStylingEnabled`).
+- `tests/customizer.test.mjs` — `documentElement` attributes & CSS variables (`chatWidth`, `hideResponseActions` tied to `quickForkEnabled`, `hideFiledInRecents`, `hideDisclaimerEnabled`, `bubbleStylingEnabled`).
 - `tests/bookmarks-sync.test.mjs` — two-way bookmark sync (`push`/`pull`/`merge`), Base32 case-folding resilience, duplicate Settings bookmark tie-breaking, legacy prefix migration, real-time `bookmarks.onChanged` auto-pull, duplicate root consolidation, untouched-default protection, deletion safeguards, and `storage.onChanged` tracking.
-- `tests/quota-flow.test.mjs` — weighted per-model prompt counter, cooldowns, reset transitions, and account-scoped `USAGE_REFRESH_STARTED`/`USAGE_REFRESH_ENDED` broadcasts.
+- `tests/quota-flow.test.mjs` — weighted per-model prompt counter, cooldowns, reset/interval alarms, watchdog lock recovery (`cleanup_extraction_tab`), `USAGE_DATA_SAVED` cleanup, and account-scoped broadcasts.
 - `tests/model-matcher.test.mjs` — model & thinking-level scoring, multilingual `splitModelAndLevelQuery`, and Quick Pill matching.
+- `tests/model-dom.test.mjs` — click-first thinking submenu opening, spec-compliant hover fallback, and full menu/submenu/popover/focus cleanup.
+- `tests/model-switcher-flow.test.mjs` — `?model=` URL stripping, New Chat default-model & typed-input guards, and top-bar vs floating Quick Switcher Pills docking.
 - `tests/extractor.test.mjs` — multilingual `/usage` percentage & reset-time DOM extraction.
 - `tests/forker-utils.test.mjs` — conversation ID parsing (`/app`, `/u/X/app`, `/gem/...`) and branch title prefix stripping.
+- `tests/integrity.test.mjs` — `manifest.json`/`background.js`/`tab-injector.js`/`popup.html` asset & order parity, 4-stack boot/teardown smoke tests, `periodic-guard.js` audio mute window, and `tab-injector.js` CSS deduplication.

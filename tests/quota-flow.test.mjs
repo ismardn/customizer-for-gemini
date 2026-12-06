@@ -415,4 +415,158 @@ describe('quota-flow (background.js + utils.js)', () => {
       );
     }
   });
+
+  it('recovers from stuck /usage extraction via cleanup_extraction_tab alarm and clears the lock', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/2/app', active: true }]
+    });
+
+    const resp = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'REQUEST_USAGE_REFRESH',
+        accountIndex: '2',
+        trigger: 'manual'
+      })
+    );
+    assert.equal(resp.started, true);
+    assert.equal(chrome.tabs._createdTabs.length, 1);
+    const usageTabId = chrome.tabs._createdTabs[0].id;
+    assert.ok(chrome.tabs._openTabs.some((tab) => tab.id === usageTabId));
+
+    // Simulate watchdog alarm firing when /usage never returned USAGE_DATA_SAVED
+    chrome.alarms.onAlarm.emit({ name: 'cleanup_extraction_tab' });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(
+      chrome.tabs._openTabs.some((tab) => tab.id === usageTabId),
+      false,
+      'stuck /usage tab must be closed by watchdog alarm'
+    );
+    const sessSnap = chrome.storage.session.dump();
+    assert.equal(sessSnap.extractionLockUntil, 0);
+    assert.equal(sessSnap.extractionTabId, null);
+
+    const endedMsgs = chrome.tabs._sentMessages.filter(
+      (m) => m.payload?.action === 'USAGE_REFRESH_ENDED'
+    );
+    assert.ok(endedMsgs.length >= 1);
+    assert.equal(endedMsgs[0].payload.accountIndex, '2');
+  });
+
+  it('gates check_gemini_usage and check_gemini_reset alarms on open Gemini tabs and module enabled state', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+
+    // 1. No open Gemini tabs -> alarms must not open /usage
+    const { chrome: noTabChrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: []
+    });
+    noTabChrome.alarms.onAlarm.emit({ name: 'check_gemini_usage' });
+    noTabChrome.alarms.onAlarm.emit({ name: 'check_gemini_reset' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(noTabChrome.tabs._createdTabs.length, 0);
+
+    // 2. Module disabled -> alarms must not open /usage even with open Gemini tab
+    const { chrome: disabledChrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        customizerSettings: { modules: { usageTrackerEnabled: false } }
+      }
+    });
+    disabledChrome.alarms.onAlarm.emit({ name: 'check_gemini_usage' });
+    disabledChrome.alarms.onAlarm.emit({ name: 'check_gemini_reset' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(disabledChrome.tabs._createdTabs.length, 0);
+
+    // 3. Enabled + open Gemini tab -> check_gemini_reset opens /usage
+    const { chrome: activeChrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        customizerSettings: { modules: { usageTrackerEnabled: true } }
+      }
+    });
+    activeChrome.alarms.onAlarm.emit({ name: 'check_gemini_reset' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(activeChrome.tabs._createdTabs.length, 1);
+    assert.equal(activeChrome.tabs._createdTabs[0].url, 'https://gemini.google.com/u/0/usage');
+  });
+
+  it('closes extraction tab, persists usage_X & metadata, clears lock, and schedules next reset alarm on USAGE_DATA_SAVED', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/1/app', active: true }]
+    });
+
+    const resp = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'REQUEST_USAGE_REFRESH',
+        accountIndex: '1',
+        trigger: 'manual'
+      })
+    );
+    assert.equal(resp.started, true);
+    const usageTabId = chrome.tabs._createdTabs[0].id;
+
+    const resetEpoch = t0 + 2 * 3600 * 1000;
+    await chrome.runtime.sendMessage(
+      {
+        action: 'USAGE_DATA_SAVED',
+        data: {
+          timestamp: t0,
+          accountIndex: '1',
+          current: { percentage: 42, resetTime: '00:00', resetsAtEpochMs: resetEpoch },
+          weekly: { percentage: 15, resetTime: 'Monday at 09:00' }
+        }
+      },
+      { tab: { id: usageTabId, url: 'https://gemini.google.com/u/1/usage' } }
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(
+      chrome.tabs._openTabs.some((tab) => tab.id === usageTabId),
+      false,
+      'extraction tab should be closed after USAGE_DATA_SAVED'
+    );
+    const localSnap = chrome.storage.local.dump();
+    assert.equal(localSnap.usage_1?.current?.percentage, 42);
+    assert.equal(localSnap.last_active_account, '1');
+    assert.equal(localSnap.last_updated, t0);
+    assert.equal(chrome.storage.session.dump().extractionLockUntil, 0);
+    assert.ok(
+      chrome.alarms._alarms.has('check_gemini_reset'),
+      'next check_gemini_reset alarm should be scheduled'
+    );
+  });
+
+  it('targets the sender accountIndex when prompt completion triggers an extraction (/u/1)', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [
+        { id: 1, url: 'https://gemini.google.com/u/0/app', active: false },
+        { id: 2, url: 'https://gemini.google.com/u/1/app', active: true }
+      ],
+      localStorage: {
+        promptRefreshThreshold: 1,
+        promptCounter: 0,
+        promptProgress: 0
+      }
+    });
+
+    const resp = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: '1',
+        modelInfo: { modelSlug: 'pro', label: 'Pro' }
+      })
+    );
+    assert.equal(resp.triggered, true);
+    assert.equal(chrome.tabs._createdTabs.length, 1);
+    assert.equal(chrome.tabs._createdTabs[0].url, 'https://gemini.google.com/u/1/usage');
+  });
 });

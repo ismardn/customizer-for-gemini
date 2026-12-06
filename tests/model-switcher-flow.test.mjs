@@ -1,0 +1,385 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createExtensionSandbox } from './helpers/sandbox.mjs';
+
+function makeSimpleEl(tag = 'div', id = '') {
+  const classes = new Set();
+  const attrs = new Map();
+  const styleMap = new Map();
+  const children = [];
+  const listeners = new Map();
+  const el = {
+    tagName: tag.toUpperCase(),
+    id,
+    title: '',
+    type: '',
+    textContent: '',
+    value: '',
+    innerText: '',
+    isContentEditable: false,
+    parentElement: null,
+    get isConnected() {
+      return Boolean(this.parentElement) || this.tagName === 'BODY';
+    },
+    children,
+    classList: {
+      add: (...c) => c.forEach((x) => classes.add(x)),
+      remove: (...c) => c.forEach((x) => classes.delete(x)),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : force ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c)
+    },
+    style: {
+      setProperty: (k, v) => styleMap.set(k, String(v)),
+      removeProperty: (k) => styleMap.delete(k),
+      getPropertyValue: (k) => styleMap.get(k) || ''
+    },
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+    removeAttribute: (k) => attrs.delete(k),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    click() {
+      for (const fn of listeners.get('click') || []) {
+        fn({ preventDefault() {}, stopPropagation() {} });
+      }
+    },
+    appendChild(child) {
+      if (child.parentElement) child.remove();
+      child.parentElement = el;
+      children.push(child);
+      return child;
+    },
+    prepend(child) {
+      if (child.parentElement) child.remove();
+      child.parentElement = el;
+      children.unshift(child);
+      return child;
+    },
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx !== -1) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '.gem-quick-pill') {
+        return children.filter((c) => c.classList.contains('gem-quick-pill'));
+      }
+      return [];
+    },
+    closest() {
+      return null;
+    }
+  };
+  return el;
+}
+
+function createSwitcherFlowEnv(
+  t,
+  {
+    href = 'https://gemini.google.com/app',
+    localStorage = {},
+    activeElement = null,
+    hasTopBar = true
+  } = {}
+) {
+  const parsedUrl = new URL(href);
+  const locationObj = {
+    href: parsedUrl.href,
+    pathname: parsedUrl.pathname,
+    search: parsedUrl.search
+  };
+  const replacedUrls = [];
+  const clickedItems = [];
+  const openMenuCalls = [];
+
+  const body = makeSimpleEl('body');
+  const rootEl = makeSimpleEl('html');
+  const topBarRight = hasTopBar ? makeSimpleEl('div') : null;
+  if (topBarRight) body.appendChild(topBarRight);
+
+  const elementsById = new Map();
+  const doc = {
+    body,
+    documentElement: rootEl,
+    hidden: false,
+    activeElement,
+    addEventListener() {},
+    removeEventListener() {},
+    getElementById(id) {
+      return elementsById.get(id) || null;
+    },
+    createElement(tag) {
+      const el = makeSimpleEl(tag);
+      const origSet = Object.getOwnPropertyDescriptor(el, 'id');
+      let curId = '';
+      Object.defineProperty(el, 'id', {
+        get: () => curId,
+        set: (v) => {
+          if (curId) elementsById.delete(curId);
+          curId = String(v);
+          if (curId) elementsById.set(curId, el);
+        }
+      });
+      void origSet;
+      return el;
+    },
+    querySelector(sel) {
+      if (sel === '.top-bar-actions .right-section') return topBarRight;
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    }
+  };
+
+  const env = createExtensionSandbox({
+    scripts: [
+      'src/shared/utils.js',
+      'src/shared/settings.js',
+      'src/content/model-matcher.js',
+      'src/content/model-pills.js'
+    ],
+    chromeOptions: { localStorage },
+    document: doc,
+    location: locationObj
+  });
+  t.after(() => env.cleanup());
+
+  const modeBtn = makeSimpleEl('button');
+  const modeMenu = makeSimpleEl('gem-menu');
+  const proEl = makeSimpleEl('gem-menu-item');
+  const flashEl = makeSimpleEl('gem-menu-item');
+  let selectedSlug = 'flash';
+
+  const stubModelDom = {
+    version: 99,
+    getOverlayWaitRoot: () => body,
+    getComposerWaitRoot: () => body,
+    captureEditableFocus: () => (doc.activeElement && (doc.activeElement.isContentEditable || doc.activeElement.tagName === 'TEXTAREA') ? doc.activeElement : null),
+    restoreEditableFocus() {},
+    findModeSwitcherButton: () => modeBtn,
+    isNativeDialogOpen: () => false,
+    getCurrentButtonLabel: () => (selectedSlug === 'pro' ? 'Pro' : 'Flash'),
+    findOpenModeMenu: () => null,
+    extractModeItems: () => [
+      {
+        el: flashEl,
+        modeId: 'flash',
+        label: 'Flash',
+        sublabel: '2.5 Flash',
+        labelNorm: 'flash',
+        subNorm: '2 5 flash',
+        shortBase: 'flash',
+        displayName: '2.5 Flash (Flash)',
+        slug: 'flash',
+        selected: selectedSlug === 'flash',
+        isLocked: false
+      },
+      {
+        el: proEl,
+        modeId: 'pro',
+        label: 'Pro',
+        sublabel: '2.5 Pro',
+        labelNorm: 'pro',
+        subNorm: '2 5 pro',
+        shortBase: 'pro',
+        displayName: '2.5 Pro (Pro)',
+        slug: 'pro',
+        selected: selectedSlug === 'pro',
+        isLocked: false
+      }
+    ],
+    findThinkingTrigger: () => null,
+    readThinkingLevelFromTrigger: () => null,
+    parseThinkingItem: () => ({}),
+    extractThinkingItems: () => [],
+    clickMenuItem(el) {
+      clickedItems.push(el);
+      if (el === proEl) selectedSlug = 'pro';
+      if (el === flashEl) selectedSlug = 'flash';
+    },
+    getControlledThinkingSubmenu: () => null,
+    isModeSwitcherMenuItem: () => false,
+    openModeMenu: async () => {
+      openMenuCalls.push(Date.now());
+      return modeMenu;
+    },
+    closeModeMenu: async () => {},
+    openThinkingSubmenu: async () => null,
+    createPeriodicPickerGuard: () => ({
+      syncDisablePeriodicAttr() {},
+      armPeriodicAudioMute() {},
+      dismissCompactPeriodicPickerIfOpen: () => false,
+      attachObserver() {},
+      teardownObserver() {},
+      attachListeners() {},
+      detachListeners() {}
+    })
+  };
+
+  env.context.window = env.context;
+  env.context.top = env.context;
+  env.context.addEventListener = () => {};
+  env.context.removeEventListener = () => {};
+  env.context.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  env.context.requestAnimationFrame = (cb) => {
+    cb();
+    return 1;
+  };
+  env.context.cancelAnimationFrame = () => {};
+  env.context.history = {
+    state: null,
+    replaceState(_state, _title, nextUrl) {
+      replacedUrls.push(String(nextUrl));
+      const u = new URL(String(nextUrl));
+      locationObj.href = u.href;
+      locationObj.pathname = u.pathname;
+      locationObj.search = u.search;
+    },
+    pushState() {}
+  };
+  env.context.GeminiModelDom = stubModelDom;
+
+  env.loadScript('src/content/model-switcher.js');
+  t.after(() => env.context.__gemModelSwitcherTeardown?.());
+
+  return {
+    env,
+    doc,
+    body,
+    topBarRight,
+    locationObj,
+    replacedUrls,
+    clickedItems,
+    openMenuCalls,
+    proEl
+  };
+}
+
+describe('model-switcher.js & model-pills.js flow', () => {
+  it('strips ?model= and ?thinking= from URL while preserving unrelated params and applies target model', async (t) => {
+    const { replacedUrls, clickedItems, proEl, locationObj } = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app?keep=1&model=pro&thinking=high',
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: '', showToast: false }
+        }
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 380));
+
+    assert.equal(replacedUrls.length, 1);
+    assert.equal(locationObj.search, '?keep=1');
+    assert.equal(clickedItems.length, 1);
+    assert.equal(clickedItems[0], proEl);
+  });
+
+  it('applies defaultModel on New Chat (/app) but never on existing conversations (/app/xyz)', async (t) => {
+    const defaultCfg = {
+      customizerSettings: {
+        schemaVersion: 13,
+        modules: { modelSwitcherEnabled: true },
+        modelSwitcher: { defaultModel: 'pro', showToast: false }
+      }
+    };
+
+    // New chat -> applies default model
+    const newChatEnv = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/u/1/app',
+      localStorage: defaultCfg
+    });
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(newChatEnv.clickedItems.length, 1);
+    assert.equal(newChatEnv.clickedItems[0], newChatEnv.proEl);
+
+    // Existing conversation -> must NOT switch models automatically
+    const existingConvEnv = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/u/1/app/conv987654',
+      localStorage: defaultCfg
+    });
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(existingConvEnv.openMenuCalls.length, 0);
+    assert.equal(existingConvEnv.clickedItems.length, 0);
+  });
+
+  it('skips defaultModel auto-apply when the user has already started typing in the prompt box', async (t) => {
+    const typedComposer = makeSimpleEl('div');
+    typedComposer.isContentEditable = true;
+    typedComposer.innerText = 'Already typing my prompt...';
+
+    const { openMenuCalls, clickedItems } = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app',
+      activeElement: typedComposer,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', showToast: false }
+        }
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(openMenuCalls.length, 0);
+    assert.equal(clickedItems.length, 0);
+  });
+
+  it('docks Quick Switcher Pills inside .top-bar-actions .right-section and falls back to body when absent', async (t) => {
+    const pillsCfg = {
+      customizerSettings: {
+        schemaVersion: 13,
+        modules: { modelSwitcherEnabled: true },
+        modelSwitcher: {
+          quickPillsEnabled: true,
+          quickPills: [
+            { id: 'p1', label: 'Flash', model: 'flash', thinkingLevel: '', color: '#3b82f6' },
+            { id: 'p2', label: 'Pro', model: 'pro', thinkingLevel: '', color: '#10b981' }
+          ]
+        }
+      }
+    };
+
+    // With .top-bar-actions .right-section present -> docks inside top bar
+    const docked = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app',
+      localStorage: pillsCfg,
+      hasTopBar: true
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const barDocked = docked.doc.getElementById('gem-quick-model-pills');
+    assert.ok(barDocked);
+    assert.equal(barDocked.parentElement, docked.topBarRight);
+    assert.equal(barDocked.classList.contains('is-topbar-docked'), true);
+    assert.equal(barDocked.children.length, 2);
+
+    // Without .top-bar-actions -> falls back to floating in document.body
+    const floating = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app',
+      localStorage: pillsCfg,
+      hasTopBar: false
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const barFloat = floating.doc.getElementById('gem-quick-model-pills');
+    assert.ok(barFloat);
+    assert.equal(barFloat.parentElement, floating.body);
+    assert.equal(barFloat.classList.contains('is-topbar-docked'), false);
+
+    // On /usage route -> pills must not render
+    const onUsage = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/u/0/usage',
+      localStorage: pillsCfg,
+      hasTopBar: true
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(onUsage.doc.getElementById('gem-quick-model-pills'), null);
+  });
+});
