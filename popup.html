@@ -336,6 +336,20 @@
           <option value="0">Disabled</option>
         </select>
       </div>
+
+      <div class="quota-overrides-section">
+        <div class="card-title-row" style="margin-bottom:4px;">
+          <span class="sub-controls-title" style="margin:0;">Per-model prompt overrides</span>
+          <button class="mini-icon-btn" id="quota-models-scan-btn" type="button" title="Scan available models from active Gemini tab">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
+            </svg>
+            <span>Scan</span>
+          </button>
+        </div>
+        <p class="card-subtitle" style="margin-bottom:6px;">Customize refresh cadence per model (weighted cumulative progress). Unset models use the default above.</p>
+        <div class="quota-overrides-list" id="quota-model-overrides-list"></div>
+      </div>
     </div>
 
     <div class="actions">
@@ -398,6 +412,52 @@
     </div>
 
     <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Quick Switcher Pills</span>
+        <label class="switch" title="Show floating model pills at the bottom-right of Gemini chats">
+          <input type="checkbox" id="quick-pills-enabled">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="card-subtitle">Pin up to 6 custom model pills to the bottom-right of Gemini chats for one-click switching.</p>
+
+      <div id="quick-pills-controls">
+        <div class="quick-pills-list" id="quick-pills-list"></div>
+
+        <div class="quick-pill-builder" id="quick-pill-builder">
+          <div class="quick-pill-builder-row">
+            <select class="full-select" id="quick-pill-model-select" aria-label="Pill model"></select>
+            <select class="compact-select" id="quick-pill-level-select" aria-label="Pill thinking level"></select>
+          </div>
+          <input
+            type="text"
+            class="text-input"
+            id="quick-pill-custom-model-input"
+            placeholder="Custom model query (e.g. neon, pro)…"
+            maxlength="120"
+            style="display:none;"
+          />
+          <div class="quick-pill-builder-row">
+            <input
+              type="text"
+              class="text-input"
+              id="quick-pill-label-input"
+              placeholder="Pill label (auto)"
+              maxlength="24"
+              aria-label="Pill display label"
+            />
+            <button class="mini-icon-btn quick-pill-add-btn" id="quick-pill-add-btn" type="button">+ Add</button>
+          </div>
+          <div class="quick-pill-color-row">
+            <span class="field-label">Color</span>
+            <div class="swatches" id="quick-pill-color-swatches"></div>
+            <input type="color" id="quick-pill-color-input" value="#3b82f6" title="Custom pill color" aria-label="Custom pill color">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-title-row" style="margin-bottom:4px;">
         <span class="card-title">URL Parameter Control</span>
       </div>
@@ -412,6 +472,12 @@
         <label class="checkbox-label">
           <input type="checkbox" id="models-show-toast" checked>
           <span>Show toast when model switches</span>
+        </label>
+      </div>
+      <div class="options-row">
+        <label class="checkbox-label" title="Prevents holding down the Gemini model selector button from opening the Periodic Table easter egg modal">
+          <input type="checkbox" id="models-disable-long-press" checked>
+          <span>Disable long-press Periodic Table on model picker</span>
         </label>
       </div>
     </div>

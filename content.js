@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 6;
+  const CONTENT_VERSION = 7;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -21,13 +21,27 @@
   const calculateElapsedPercentageWeekly = utils ? utils.calculateElapsedPercentageWeekly : () => null;
   const debounce = utils ? utils.debounce : (fn) => fn;
   const onSpaNavigate = utils ? utils.onSpaNavigate : () => () => {};
+  const normalizeModelKey =
+    utils && typeof utils.normalizeModelKey === 'function'
+      ? utils.normalizeModelKey
+      : (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const resolveModelPromptThreshold =
+    utils && typeof utils.resolveModelPromptThreshold === 'function'
+      ? utils.resolveModelPromptThreshold
+      : (_m, _map, g) => ({ threshold: parseInt(g, 10) || 3, isOverride: false, matchedKey: null });
+  const formatPromptProgressSummary =
+    utils && typeof utils.formatPromptProgressSummary === 'function'
+      ? utils.formatPromptProgressSummary
+      : (p, t) => (t <= 0 ? 'Disabled' : `${Math.round((p || 0) * t)} / ${t}`);
 
   let activeAccountIndex = getActiveAccountIndex();
   let latestUsageData = null;
   let isExtractionInProgress = false;
   let isPromptGenerating = false;
+  let promptStartModelInfo = null;
   let lastPromptCompletionTimestamp = 0;
   let isUsageTrackerEnabled = true;
+  let cachedModelPromptThresholds = {};
 
   let countdownIntervalId = null;
   let mountHealthIntervalId = null;
@@ -46,6 +60,8 @@
 
   let lastResetRefreshAttemptTime = 0;
   let resetRefreshRetryCount = 0;
+  let lastResetRetryWindowKey = null;
+  const RESET_RETRY_BACKOFF_MS = [15000, 30000, 60000, 120000, 180000];
 
   function synchronizeSidebarWidgetVisibility() {
     const sidebarBarWidget = document.getElementById('gem-usage-sidebar-widget');
@@ -122,7 +138,7 @@
     }
   }
 
-  function requestUsageRefresh({ force = false, isReset = false } = {}) {
+  function requestUsageRefresh({ force = false, isReset = false, trigger = '' } = {}) {
     if (isExtractionInProgress && !force) return;
     activeAccountIndex = getActiveAccountIndex();
 
@@ -138,7 +154,8 @@
           action: 'REQUEST_USAGE_REFRESH',
           accountIndex: activeAccountIndex,
           force,
-          isReset
+          isReset,
+          trigger: trigger || (force ? 'manual' : isReset ? 'content_reset' : 'content')
         },
         (response) => {
           if (chrome.runtime.lastError || !response || !response.started) {
@@ -470,7 +487,7 @@
     const promptSelectElement = modalBackdropElement.querySelector('#gem-modal-prompt-select');
 
     chrome.storage.local.get(
-      ['refreshInterval', 'promptRefreshThreshold', 'promptCounter'],
+      ['refreshInterval', 'promptRefreshThreshold', 'promptCounter', 'promptProgress', 'customizerSettings'],
       (storageResult) => {
         if (chrome.runtime.lastError) return;
         intervalSelectElement.value =
@@ -480,8 +497,10 @@
           storageResult.promptRefreshThreshold !== undefined
             ? parseInt(storageResult.promptRefreshThreshold, 10)
             : 3;
+        cachedModelPromptThresholds =
+          storageResult.customizerSettings?.quota?.modelPromptThresholds || {};
         promptSelectElement.value = String(threshold);
-        updateModalPromptProgress(storageResult.promptCounter || 0, threshold);
+        refreshModalPromptProgressFromStorage(storageResult);
       }
     );
 
@@ -498,9 +517,12 @@
         action: 'SET_PROMPT_THRESHOLD',
         threshold: thresholdVal
       });
-      chrome.storage.local.get(['promptCounter'], (res) => {
+      chrome.storage.local.get(['promptCounter', 'promptProgress', 'customizerSettings'], (res) => {
         if (!chrome.runtime.lastError) {
-          updateModalPromptProgress(res.promptCounter || 0, thresholdVal);
+          refreshModalPromptProgressFromStorage({
+            ...res,
+            promptRefreshThreshold: thresholdVal
+          });
         }
       });
     });
@@ -525,14 +547,80 @@
     }
   }
 
-  function updateModalPromptProgress(counter, threshold) {
+  function getActiveModelInfoForQuota() {
+    if (
+      window.GeminiModelSwitcher &&
+      typeof window.GeminiModelSwitcher.getActiveModelInfo === 'function'
+    ) {
+      try {
+        const info = window.GeminiModelSwitcher.getActiveModelInfo();
+        if (info && (info.modelSlug || info.buttonLabel || info.label)) {
+          return info;
+        }
+      } catch (_) {}
+    }
+    const modeBtn = document.querySelector(
+      'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
+        'button[data-test-id="bard-mode-menu-button"], ' +
+        'bard-mode-switcher button[aria-haspopup="menu"]'
+    );
+    const label = String(modeBtn?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!label) return null;
+    return {
+      modelSlug: normalizeModelKey(label),
+      label,
+      buttonLabel: label
+    };
+  }
+
+  function updateModalPromptProgress(progress, effectiveThreshold, options = {}) {
     const progressEl = document.getElementById('gem-modal-prompt-progress');
     if (!progressEl) return;
-    if (threshold <= 0) {
-      progressEl.textContent = 'Disabled';
+    const hasOverrides = Boolean(options.hasOverrides);
+    progressEl.textContent = formatPromptProgressSummary(progress, effectiveThreshold, hasOverrides);
+    if (options.isOverride && options.modelLabel) {
+      progressEl.title =
+        effectiveThreshold > 0
+          ? `Per-model rule for ${options.modelLabel}: every ${effectiveThreshold} prompt${effectiveThreshold === 1 ? '' : 's'} (weighted cumulative)`
+          : `Auto-refresh disabled for ${options.modelLabel}`;
+    } else if (hasOverrides) {
+      progressEl.title = 'Weighted cumulative progress across models';
     } else {
-      progressEl.textContent = `${counter} / ${threshold}`;
+      progressEl.title = '';
     }
+  }
+
+  function refreshModalPromptProgressFromStorage(storageResult) {
+    if (!storageResult) return;
+    const overrides =
+      storageResult.customizerSettings?.quota?.modelPromptThresholds ||
+      cachedModelPromptThresholds ||
+      {};
+    cachedModelPromptThresholds = overrides;
+    const rawGlobal =
+      storageResult.promptRefreshThreshold !== undefined
+        ? parseInt(storageResult.promptRefreshThreshold, 10)
+        : 3;
+    const globalThreshold = isNaN(rawGlobal) ? 3 : rawGlobal;
+    const activeModel = getActiveModelInfoForQuota();
+    const resolved = resolveModelPromptThreshold(activeModel, overrides, globalThreshold);
+    const hasOverrides = Object.keys(overrides).length > 0;
+    let progress = 0;
+    if (
+      typeof storageResult.promptProgress === 'number' &&
+      Number.isFinite(storageResult.promptProgress)
+    ) {
+      progress = storageResult.promptProgress;
+    } else if (storageResult.promptCounter > 0 && globalThreshold > 0) {
+      progress = Math.min(0.999999, storageResult.promptCounter / globalThreshold);
+    }
+    const modelLabel =
+      activeModel?.sublabel || activeModel?.label || activeModel?.buttonLabel || resolved.matchedKey || '';
+    updateModalPromptProgress(progress, resolved.threshold, {
+      hasOverrides,
+      isOverride: resolved.isOverride,
+      modelLabel
+    });
   }
 
   function openUsageDetailsModal() {
@@ -648,7 +736,7 @@
     }
 
     chrome.storage.local.get(
-      ['refreshInterval', 'promptCounter', 'promptRefreshThreshold'],
+      ['refreshInterval', 'promptCounter', 'promptProgress', 'promptRefreshThreshold', 'customizerSettings'],
       (res) => {
         if (chrome.runtime.lastError) return;
         const intervalVal = res.refreshInterval !== undefined ? parseInt(res.refreshInterval, 10) : 0;
@@ -658,7 +746,7 @@
           isNaN(intervalVal) ? 0 : intervalVal,
           isNaN(threshold) ? 3 : threshold
         );
-        updateModalPromptProgress(res.promptCounter || 0, isNaN(threshold) ? 3 : threshold);
+        refreshModalPromptProgressFromStorage(res);
       }
     );
   }
@@ -676,6 +764,9 @@
     );
 
     if (stopIcon) {
+      if (!isPromptGenerating) {
+        promptStartModelInfo = getActiveModelInfoForQuota();
+      }
       isPromptGenerating = true;
       return;
     }
@@ -687,10 +778,12 @@
 
       if (readyIcon) {
         isPromptGenerating = false;
+        const completedModelInfo = promptStartModelInfo || getActiveModelInfoForQuota();
+        promptStartModelInfo = null;
         const now = Date.now();
         if (now - lastPromptCompletionTimestamp > 2500) {
           lastPromptCompletionTimestamp = now;
-          onPromptSuccessfullyCompleted();
+          onPromptSuccessfullyCompleted(completedModelInfo);
         }
       }
     }
@@ -725,16 +818,33 @@
     });
   }
 
-  function onPromptSuccessfullyCompleted() {
+  function onPromptSuccessfullyCompleted(modelInfo = null) {
     if (!isUsageTrackerEnabled) return;
+    const resolvedModelInfo = modelInfo || getActiveModelInfoForQuota();
     chrome.runtime.sendMessage(
       {
         action: 'INCREMENT_PROMPT_COUNTER',
-        accountIndex: getActiveAccountIndex()
+        accountIndex: getActiveAccountIndex(),
+        modelInfo: resolvedModelInfo
       },
       (res) => {
         if (chrome.runtime.lastError || !res) return;
-        updateModalPromptProgress(res.counter || 0, res.threshold || 0);
+        const hasOverrides = Object.keys(cachedModelPromptThresholds || {}).length > 0;
+        const modelLabel =
+          resolvedModelInfo?.sublabel ||
+          resolvedModelInfo?.label ||
+          resolvedModelInfo?.buttonLabel ||
+          res.matchedKey ||
+          '';
+        updateModalPromptProgress(
+          typeof res.progress === 'number' ? res.progress : 0,
+          res.threshold || 0,
+          {
+            hasOverrides,
+            isOverride: Boolean(res.isOverride),
+            modelLabel
+          }
+        );
       }
     );
   }
@@ -802,7 +912,7 @@
       activeAccountIndex = detectedAccount;
       loadPersistedUsageData();
       if (isUsageTrackerEnabled) {
-        requestUsageRefresh({ force: false });
+        requestUsageRefresh({ force: false, trigger: 'account_switch' });
       }
     }
     scheduleSyncAndMount();
@@ -855,18 +965,28 @@
 
     if (!hasUsage) {
       resetRefreshRetryCount = 0;
+      lastResetRetryWindowKey = null;
       return;
     }
 
     const countdownText = formatRemainingTime(currentMetrics);
     if (countdownText !== 'Ready to reset') {
       resetRefreshRetryCount = 0;
+      lastResetRetryWindowKey = null;
       return;
     }
 
+    const windowKey = String(currentMetrics.resetsAtEpochMs || currentMetrics.resetTime || '');
+    if (windowKey !== lastResetRetryWindowKey) {
+      lastResetRetryWindowKey = windowKey;
+      resetRefreshRetryCount = 0;
+      lastResetRefreshAttemptTime = 0;
+    }
+
+    if (resetRefreshRetryCount >= RESET_RETRY_BACKOFF_MS.length) return;
+    const minDelayMs = RESET_RETRY_BACKOFF_MS[resetRefreshRetryCount];
     const now = Date.now();
-    if (now - lastResetRefreshAttemptTime < 15000) return;
-    if (resetRefreshRetryCount >= 3) return;
+    if (lastResetRefreshAttemptTime > 0 && now - lastResetRefreshAttemptTime < minDelayMs) return;
 
     lastResetRefreshAttemptTime = now;
     resetRefreshRetryCount++;
@@ -874,7 +994,7 @@
     if (resetRefreshTimeoutId) clearTimeout(resetRefreshTimeoutId);
     resetRefreshTimeoutId = setTimeout(() => {
       resetRefreshTimeoutId = null;
-      requestUsageRefresh({ force: false, isReset: true });
+      requestUsageRefresh({ force: false, isReset: true, trigger: 'content_reset' });
     }, 1500);
   }
 
@@ -884,6 +1004,8 @@
     const keys = [
       'promptRefreshThreshold',
       'promptCounter',
+      'promptProgress',
+      'customizerSettings',
       accountKey
     ];
 
@@ -913,11 +1035,7 @@
         renderUsageInterface();
       }
 
-      const threshold =
-        storageResult.promptRefreshThreshold !== undefined
-          ? parseInt(storageResult.promptRefreshThreshold, 10)
-          : 3;
-      updateModalPromptProgress(storageResult.promptCounter || 0, threshold);
+      refreshModalPromptProgressFromStorage(storageResult);
     });
   }
 
@@ -973,6 +1091,7 @@
 
     if (changes.customizerSettings) {
       const nextSettings = changes.customizerSettings.newValue;
+      cachedModelPromptThresholds = nextSettings?.quota?.modelPromptThresholds || {};
       const nextEnabled = nextSettings?.modules?.usageTrackerEnabled !== false;
       if (nextEnabled !== isUsageTrackerEnabled) {
         isUsageTrackerEnabled = nextEnabled;
@@ -991,9 +1110,21 @@
       loadPersistedUsageData();
     }
 
-    if (changes.refreshInterval || changes.promptCounter || changes.promptRefreshThreshold) {
+    if (
+      changes.refreshInterval ||
+      changes.promptCounter ||
+      changes.promptProgress ||
+      changes.promptRefreshThreshold ||
+      changes.customizerSettings
+    ) {
       chrome.storage.local.get(
-        ['refreshInterval', 'promptCounter', 'promptRefreshThreshold'],
+        [
+          'refreshInterval',
+          'promptCounter',
+          'promptProgress',
+          'promptRefreshThreshold',
+          'customizerSettings'
+        ],
         (res) => {
           if (tornDown || chrome.runtime.lastError) return;
           const intervalVal =
@@ -1006,7 +1137,7 @@
             isNaN(intervalVal) ? 0 : intervalVal,
             isNaN(threshold) ? 3 : threshold
           );
-          updateModalPromptProgress(res.promptCounter || 0, isNaN(threshold) ? 3 : threshold);
+          refreshModalPromptProgressFromStorage(res);
         }
       );
     }
@@ -1111,7 +1242,7 @@
           bootRefreshTimerId = setTimeout(() => {
             bootRefreshTimerId = null;
             if (!tornDown && isUsageTrackerEnabled) {
-              requestUsageRefresh({ force: false });
+              requestUsageRefresh({ force: false, trigger: 'boot' });
             }
           }, 3000);
         }

@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 13;
+  const FOLDERS_VERSION = 14;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -95,7 +95,8 @@
   let folderOrder = [];
   let foldersById = new Map(); // folderId -> { id, acc, name, color, collapsed, items: [{ id, title, path }] }
   let filedConvIds = new Set();
-  let collapsedByFolderId = {}; // device-local UI state stored in chrome.storage.local
+  let collapsedByFolderId = {}; // session-only UI state (folders always start collapsed on load)
+  let collapsedStateAccountKey = null;
 
   let sectionEl = null;
   let convHeadingEl = null;
@@ -516,19 +517,14 @@
     const safeAcc = sanitizeAccountKey(acc);
     const myGen = ++loadGeneration;
     const metaKey = getMetaKey(safeAcc);
-    const collapsedKey = getLocalCollapsedKey(safeAcc);
 
-    const [metaRes, localCollapsedRes] = await Promise.all([
-      storageGet([metaKey]),
-      commonStorageGet(chrome.storage.local, [collapsedKey])
-    ]);
+    const metaRes = await storageGet([metaKey]);
     if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccountKey) return;
 
-    const localCollapsed =
-      localCollapsedRes[collapsedKey] && typeof localCollapsedRes[collapsedKey] === 'object'
-        ? localCollapsedRes[collapsedKey]
-        : {};
-    collapsedByFolderId = { ...localCollapsed };
+    if (collapsedStateAccountKey !== safeAcc) {
+      collapsedStateAccountKey = safeAcc;
+      collapsedByFolderId = {};
+    }
 
     const meta = metaRes[metaKey];
     const order = Array.isArray(meta?.order) ? meta.order.filter((id) => typeof id === 'string') : [];
@@ -682,7 +678,6 @@
     folderOrder = folderOrder.filter((id) => id !== folderId);
     foldersById.delete(folderId);
     delete collapsedByFolderId[folderId];
-    persistLocalCollapsedState();
     await storageRemove([getItemKey(folderId)]);
     await persistMeta();
     rebuildFiledIndex();
@@ -697,8 +692,6 @@
     folder.collapsed = !folder.collapsed;
     collapsedByFolderId[folderId] = folder.collapsed;
     renderFoldersSection();
-    // Device-local only: zero chrome.storage.sync writes and zero bookmark reconciliations!
-    await persistLocalCollapsedState();
   }
 
   async function reorderFolder(sourceId, targetId, position = 'before') {
@@ -813,7 +806,6 @@
 
     folder.collapsed = false;
     collapsedByFolderId[folderId] = false;
-    persistLocalCollapsedState();
     folder.items = nextItems;
 
     if (moveFromFolderId && moveFromFolderId !== folderId) {
@@ -2349,7 +2341,7 @@
   };
 
   // --- Init ---
-  log('folders.js v13 initialized on', window.location.href);
+  log('folders.js v14 initialized on', window.location.href);
   chrome.storage.local.get([STORAGE_KEY], (res) => {
     if (tornDown) return;
     if (!chrome.runtime.lastError && res) {

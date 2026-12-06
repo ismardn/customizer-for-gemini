@@ -14,6 +14,7 @@ function deepClone(val) {
 function createEventEmitter() {
   const listeners = new Set();
   return {
+    _listeners: listeners,
     addListener(fn) {
       if (typeof fn === 'function') listeners.add(fn);
     },
@@ -357,23 +358,127 @@ function createBookmarksApi() {
 export function createChromeMock({
   localStorage = {},
   syncStorage = {},
+  sessionStorage = {},
   bookmarksPermissionGranted = true,
-  includeBookmarksApi = true
+  includeBookmarksApi = true,
+  manifest = { manifest_version: 3, name: 'Customizer for Gemini', version: '1.0.0' },
+  initialTabs = []
 } = {}) {
   const storageOnChanged = createEventEmitter();
   const permissionsOnAdded = createEventEmitter();
   const permissionsOnRemoved = createEventEmitter();
+  const runtimeOnInstalled = createEventEmitter();
+  const runtimeOnStartup = createEventEmitter();
+  const runtimeOnMessage = createEventEmitter();
+  const alarmsOnAlarm = createEventEmitter();
+  const tabsOnRemoved = createEventEmitter();
 
   const grantedPermissions = new Set(bookmarksPermissionGranted ? ['bookmarks'] : []);
 
+  const alarmsMap = new Map();
+  let nextTabId = 100;
+  const openTabs = initialTabs.map((t, i) => ({
+    id: t.id ?? i + 1,
+    url: t.url || 'https://gemini.google.com/u/0/app',
+    active: Boolean(t.active)
+  }));
+  const createdTabs = [];
+  const sentTabMessages = [];
+
+  const sessionArea = createStorageArea('session', sessionStorage, storageOnChanged);
+  sessionArea.setAccessLevel = () => Promise.resolve();
+
   const chrome = {
     runtime: {
-      lastError: null
+      lastError: null,
+      getManifest() {
+        return deepClone(manifest);
+      },
+      getURL(relPath) {
+        return `chrome-extension://test-ext-id/${String(relPath || '').replace(/^\/+/, '')}`;
+      },
+      onInstalled: runtimeOnInstalled,
+      onStartup: runtimeOnStartup,
+      onMessage: runtimeOnMessage,
+      sendMessage(message, sender = {}) {
+        return new Promise((resolve) => {
+          let responded = false;
+          const sendResponse = (resp) => {
+            if (!responded) {
+              responded = true;
+              resolve(resp);
+            }
+          };
+          let isAsync = false;
+          for (const fn of Array.from(runtimeOnMessage._listeners || [])) {
+            const ret = fn(message, sender, sendResponse);
+            if (ret === true) isAsync = true;
+          }
+          if (!isAsync && !responded) {
+            resolve(undefined);
+          }
+        });
+      }
     },
     storage: {
       local: createStorageArea('local', localStorage, storageOnChanged),
       sync: createStorageArea('sync', syncStorage, storageOnChanged),
+      session: sessionArea,
       onChanged: storageOnChanged
+    },
+    alarms: {
+      _alarms: alarmsMap,
+      onAlarm: alarmsOnAlarm,
+      create(name, info) {
+        alarmsMap.set(name, { name, ...deepClone(info || {}) });
+      },
+      clear(name, cb) {
+        const existed = alarmsMap.delete(name);
+        if (typeof cb === 'function') cb(existed);
+        return Promise.resolve(existed);
+      },
+      get(name, cb) {
+        const val = alarmsMap.has(name) ? deepClone(alarmsMap.get(name)) : undefined;
+        if (typeof cb === 'function') cb(val);
+        return Promise.resolve(val);
+      }
+    },
+    tabs: {
+      _openTabs: openTabs,
+      _createdTabs: createdTabs,
+      _sentMessages: sentTabMessages,
+      onRemoved: tabsOnRemoved,
+      query(queryInfo, cb) {
+        let matched = [...openTabs];
+        if (queryInfo?.active !== undefined) {
+          matched = matched.filter((t) => Boolean(t.active) === Boolean(queryInfo.active));
+        }
+        const out = deepClone(matched);
+        if (typeof cb === 'function') {
+          cb(out);
+          return;
+        }
+        return Promise.resolve(out);
+      },
+      async create(opts = {}) {
+        const tab = {
+          id: nextTabId++,
+          url: opts.url || '',
+          active: Boolean(opts.active)
+        };
+        openTabs.push(tab);
+        createdTabs.push(deepClone(tab));
+        return deepClone(tab);
+      },
+      async remove(tabId) {
+        const idx = openTabs.findIndex((t) => t.id === tabId);
+        if (idx !== -1) openTabs.splice(idx, 1);
+        tabsOnRemoved.emit(tabId);
+      },
+      sendMessage(tabId, payload) {
+        sentTabMessages.push({ tabId, payload: deepClone(payload) });
+        return Promise.resolve();
+      }
     },
     permissions: {
       contains(query, callback) {

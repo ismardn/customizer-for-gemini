@@ -171,4 +171,74 @@ describe('utils.js', () => {
     });
     assert.equal(withOneBar.getActiveAccountEmail(), 'alice@gmail.com');
   });
+
+  it('resolves per-model prompt thresholds with exact, token-boundary, and fallback matching', (t) => {
+    const { utils } = loadUtils(t);
+    const overrides = {
+      hydrogen: 5,
+      neon: 3,
+      pro: 2,
+      flash: 0
+    };
+
+    // Exact slug match
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(utils.resolveModelPromptThreshold({ modelSlug: 'hydrogen' }, overrides, 4))),
+      { threshold: 5, isOverride: true, matchedKey: 'hydrogen' }
+    );
+
+    // Token-boundary match from button label ("Gemini 4 Neon" -> "neon")
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(utils.resolveModelPromptThreshold({ buttonLabel: 'Gemini 4 Neon' }, overrides, 4))),
+      { threshold: 3, isOverride: true, matchedKey: 'neon' }
+    );
+
+    // Must not falsely match partial word ("prompt" must not match "pro")
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(utils.resolveModelPromptThreshold({ modelSlug: 'prompt_helper' }, overrides, 4))),
+      { threshold: 4, isOverride: false, matchedKey: null }
+    );
+
+    // Per-model disabled (0) overrides global threshold
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(utils.resolveModelPromptThreshold({ modelSlug: 'flash' }, overrides, 4))),
+      { threshold: 0, isOverride: true, matchedKey: 'flash' }
+    );
+  });
+
+  it('advances weighted cumulative prompt progress accurately across single and mixed models', (t) => {
+    const { utils } = loadUtils(t);
+
+    // 3 prompts on Neon (threshold 3) triggers on the 3rd without floating-point drift
+    let step = utils.advanceWeightedPromptProgress(0, 3);
+    assert.equal(step.triggered, false);
+    step = utils.advanceWeightedPromptProgress(step.progress, 3);
+    assert.equal(step.triggered, false);
+    step = utils.advanceWeightedPromptProgress(step.progress, 3);
+    assert.equal(step.triggered, true);
+    assert.equal(step.progress, 0);
+
+    // Mixed session: 2 Neon (2/3 ≈ 0.666667) + 1 Hydrogen (1/5 = 0.2) = 0.866667 (not yet),
+    // then 1 more Hydrogen (+0.2 = 1.066667 >= 1) => triggers!
+    step = utils.advanceWeightedPromptProgress(0, 3);
+    step = utils.advanceWeightedPromptProgress(step.progress, 3);
+    step = utils.advanceWeightedPromptProgress(step.progress, 5);
+    assert.equal(step.triggered, false);
+    assert.ok(step.progress > 0.86 && step.progress < 0.87);
+
+    // Disabled model (threshold 0) preserves progress without triggering
+    const paused = utils.advanceWeightedPromptProgress(step.progress, 0);
+    assert.equal(paused.triggered, false);
+    assert.equal(paused.progress, step.progress);
+
+    step = utils.advanceWeightedPromptProgress(paused.progress, 5);
+    assert.equal(step.triggered, true);
+    assert.equal(step.progress, 0);
+
+    // Progress summary formatting
+    assert.equal(utils.formatPromptProgressSummary(0.4, 5, false), '2 / 5');
+    assert.equal(utils.formatPromptProgressSummary(0.666667, 5, true), '67% (~2 left)');
+    assert.equal(utils.formatPromptProgressSummary(0.4, 0, false), 'Disabled');
+    assert.equal(utils.formatPromptProgressSummary(0.4, 0, true), 'Disabled (this model)');
+  });
 });

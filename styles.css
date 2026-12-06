@@ -1597,3 +1597,141 @@ conversations-list [data-test-id="conversation"]:hover .gem-recents-folder-btn,
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* ==========================================================================
+   Floating Quick Model Switcher Pills (Bottom-Right)
+   ========================================================================== */
+#gem-quick-model-pills {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 950;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--gem-tracker-modal-bg) 82%, transparent);
+  border: 1px solid var(--gem-tracker-modal-border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.gem-quick-pill {
+  --gem-pill-accent: #3b82f6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--gem-tracker-text-subtle);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.12s ease,
+    opacity 0.15s ease;
+}
+
+.gem-quick-pill:hover {
+  background: color-mix(in srgb, var(--gem-pill-accent) 13%, var(--gem-tracker-hover-bg));
+  color: var(--gem-tracker-text-main);
+}
+
+.gem-quick-pill:active {
+  transform: scale(0.96);
+}
+
+.gem-quick-pill:focus-visible {
+  outline: 2px solid var(--gem-pill-accent);
+  outline-offset: 1px;
+}
+
+.gem-quick-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gem-pill-accent);
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.gem-quick-pill.is-active {
+  background: color-mix(in srgb, var(--gem-pill-accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--gem-pill-accent) 52%, transparent);
+  color: color-mix(in srgb, var(--gem-pill-accent) 72%, #ffffff);
+}
+
+body.light-theme .gem-quick-pill.is-active,
+html[data-root-style="light"] .gem-quick-pill.is-active {
+  background: color-mix(in srgb, var(--gem-pill-accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--gem-pill-accent) 42%, transparent);
+  color: color-mix(in srgb, var(--gem-pill-accent) 76%, #000000);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-root-style="dark"]) .gem-quick-pill.is-active {
+    background: color-mix(in srgb, var(--gem-pill-accent) 14%, transparent);
+    border-color: color-mix(in srgb, var(--gem-pill-accent) 42%, transparent);
+    color: color-mix(in srgb, var(--gem-pill-accent) 76%, #000000);
+  }
+}
+
+.gem-quick-pill.is-active .gem-quick-pill-dot {
+  opacity: 1;
+  background: var(--gem-pill-accent);
+  box-shadow: 0 0 6px var(--gem-pill-accent);
+}
+
+.gem-quick-pill.is-loading {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.gem-quick-pill.is-loading .gem-quick-pill-dot {
+  opacity: 1;
+  animation: gem-pill-pulse 0.7s ease-in-out infinite;
+}
+
+@keyframes gem-pill-pulse {
+  0%, 100% {
+    transform: scale(0.85);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+}
+
+@media (max-width: 768px) {
+  #gem-quick-model-pills {
+    right: 10px;
+    bottom: 10px;
+    gap: 4px;
+    padding: 3px;
+  }
+  .gem-quick-pill {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+}

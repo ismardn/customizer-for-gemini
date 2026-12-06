@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 6;
+  const UTILS_VERSION = 7;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -340,7 +340,16 @@
     if (ms === null) {
       return formattedTime ? `Resets at ${formattedTime}` : '--';
     }
-    if (ms <= 0) return 'Ready to reset';
+    if (ms <= 0) {
+      if (
+        typeof currentUsageMetrics.percentage === 'number' &&
+        !isNaN(currentUsageMetrics.percentage) &&
+        currentUsageMetrics.percentage <= 0
+      ) {
+        return '--';
+      }
+      return 'Ready to reset';
+    }
 
     const totalMinutes = Math.floor(ms / 60000);
     const hours = Math.floor(totalMinutes / 60);
@@ -673,6 +682,172 @@
     }
   }
 
+  // --- Model Key & Weighted Prompt Quota Helpers ---
+  function normalizeModelKey(raw) {
+    return String(raw || '')
+      .replace(/\u00a0/g, ' ')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80);
+  }
+
+  function hasContiguousTokens(haystackTokens, needleTokens) {
+    if (!needleTokens.length || needleTokens.length > haystackTokens.length) return false;
+    for (let i = 0; i <= haystackTokens.length - needleTokens.length; i++) {
+      let ok = true;
+      for (let j = 0; j < needleTokens.length; j++) {
+        if (haystackTokens[i + j] !== needleTokens[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  function resolveModelPromptThreshold(modelInfo, modelPromptThresholds, globalThreshold = 3) {
+    const parsedGlobal = parseInt(globalThreshold, 10);
+    const fallback = !isNaN(parsedGlobal) && parsedGlobal >= 0 ? parsedGlobal : 3;
+
+    if (!modelPromptThresholds || typeof modelPromptThresholds !== 'object') {
+      return { threshold: fallback, isOverride: false, matchedKey: null };
+    }
+
+    const entries = [];
+    for (const [rawKey, rawVal] of Object.entries(modelPromptThresholds)) {
+      const normKey = normalizeModelKey(rawKey);
+      const val = typeof rawVal === 'number' ? rawVal : parseInt(String(rawVal), 10);
+      if (!normKey || !Number.isFinite(val) || isNaN(val) || val < 0 || val > 1000) continue;
+      entries.push([normKey, Math.round(val)]);
+    }
+    if (entries.length === 0) {
+      return { threshold: fallback, isOverride: false, matchedKey: null };
+    }
+
+    const rawCandidates = [];
+    if (typeof modelInfo === 'string') {
+      rawCandidates.push(modelInfo);
+    } else if (modelInfo && typeof modelInfo === 'object') {
+      rawCandidates.push(
+        modelInfo.modelSlug,
+        modelInfo.slug,
+        modelInfo.modeId,
+        modelInfo.shortBase,
+        modelInfo.sublabel,
+        modelInfo.label,
+        modelInfo.buttonLabel
+      );
+    }
+
+    const candidates = [];
+    const seen = new Set();
+    for (const raw of rawCandidates) {
+      const norm = normalizeModelKey(raw);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        candidates.push(norm);
+      }
+      const stripped = norm.replace(/^\d+(?:_\d+)?_/, '');
+      if (stripped && stripped !== norm && !seen.has(stripped)) {
+        seen.add(stripped);
+        candidates.push(stripped);
+      }
+    }
+
+    if (candidates.length === 0) {
+      return { threshold: fallback, isOverride: false, matchedKey: null };
+    }
+
+    const map = new Map(entries);
+
+    // 1. Exact match on any normalized candidate
+    for (const cand of candidates) {
+      if (map.has(cand)) {
+        return { threshold: map.get(cand), isOverride: true, matchedKey: cand };
+      }
+    }
+
+    // 2. Contiguous token-boundary match (e.g., override "neon" matches "gemini_4_neon")
+    let bestMatch = null;
+    for (const cand of candidates) {
+      const candTokens = cand.split('_').filter(Boolean);
+      for (const [overrideKey, val] of entries) {
+        const keyTokens = overrideKey.split('_').filter(Boolean);
+        if (
+          hasContiguousTokens(candTokens, keyTokens) ||
+          hasContiguousTokens(keyTokens, candTokens)
+        ) {
+          const score = Math.min(candTokens.length, keyTokens.length) * 100 + overrideKey.length;
+          if (!bestMatch || score > bestMatch.score) {
+            bestMatch = { threshold: val, matchedKey: overrideKey, score };
+          }
+        }
+      }
+    }
+
+    if (bestMatch) {
+      return { threshold: bestMatch.threshold, isOverride: true, matchedKey: bestMatch.matchedKey };
+    }
+
+    return { threshold: fallback, isOverride: false, matchedKey: null };
+  }
+
+  function advanceWeightedPromptProgress(currentProgress, threshold) {
+    const safeProgress =
+      typeof currentProgress === 'number' && Number.isFinite(currentProgress) && currentProgress > 0
+        ? Math.min(0.999999, currentProgress)
+        : 0;
+    const parsedThreshold = typeof threshold === 'number' ? threshold : parseInt(threshold, 10);
+    if (!Number.isFinite(parsedThreshold) || isNaN(parsedThreshold) || parsedThreshold <= 0) {
+      return {
+        progress: Math.round(safeProgress * 1e9) / 1e9,
+        triggered: false,
+        delta: 0
+      };
+    }
+
+    const delta = 1 / parsedThreshold;
+    const next = safeProgress + delta;
+    if (next >= 1 - 1e-6) {
+      return { progress: 0, triggered: true, delta };
+    }
+
+    return {
+      progress: Math.round(next * 1e9) / 1e9,
+      triggered: false,
+      delta
+    };
+  }
+
+  function formatPromptProgressSummary(progress, effectiveThreshold, hasOverrides = false) {
+    const safeProgress =
+      typeof progress === 'number' && Number.isFinite(progress) && progress > 0
+        ? Math.min(0.999999, progress)
+        : 0;
+    const parsedThreshold =
+      typeof effectiveThreshold === 'number'
+        ? effectiveThreshold
+        : parseInt(effectiveThreshold, 10);
+
+    if (!Number.isFinite(parsedThreshold) || isNaN(parsedThreshold) || parsedThreshold <= 0) {
+      return hasOverrides ? 'Disabled (this model)' : 'Disabled';
+    }
+
+    const scaled = safeProgress * parsedThreshold;
+    const roundedCount = Math.round(scaled);
+    if (!hasOverrides || Math.abs(scaled - roundedCount) < 1e-3) {
+      return `${roundedCount} / ${parsedThreshold}`;
+    }
+
+    const pct = Math.min(99, Math.round(safeProgress * 100));
+    const remaining = Math.max(1, Math.ceil((1 - safeProgress - 1e-6) * parsedThreshold));
+    return `${pct}% (~${remaining} left)`;
+  }
+
   globalRoot.GeminiCustomizerUtils = {
     version: UTILS_VERSION,
     DEBUG,
@@ -690,6 +865,10 @@
     formatRemainingTime,
     calculateElapsedPercentage5h,
     calculateElapsedPercentageWeekly,
+    normalizeModelKey,
+    resolveModelPromptThreshold,
+    advanceWeightedPromptProgress,
+    formatPromptProgressSummary,
     waitForCondition,
     onSpaNavigate,
     showToast,

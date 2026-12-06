@@ -869,4 +869,85 @@ describe('bookmarks-sync.js', () => {
     assert.ok(settingsNode, 'Config bookmark should be renamed to "Settings"');
     assert.equal(chrome.storage.local.dump().customizerSettings.chatWidth.percent, 75);
   });
+
+  it('round-trips quickPills and per-model quota prompt overrides through Settings bookmark sync', async (t) => {
+    const envA = createSyncEnv(t, { fixedNow: 1700003000000 });
+    const customSettings = makeDefaultSettings(envA.settingsLib, {
+      folders: { hideFiledInRecents: true, bookmarksSyncEnabled: true },
+      modelSwitcher: {
+        defaultModel: 'neon',
+        defaultThinkingLevel: 'high',
+        showToast: true,
+        quickPillsEnabled: true,
+        quickPills: [
+          { id: 'pill_hy', label: 'Hydrogen', model: 'hydrogen', thinkingLevel: '', color: '#10b981' },
+          { id: 'pill_ne', label: 'Neon High', model: 'neon', thinkingLevel: 'high', color: '#8b5cf6' }
+        ]
+      },
+      quota: {
+        modelPromptThresholds: {
+          hydrogen: 5,
+          neon: 3
+        }
+      }
+    });
+
+    await envA.chrome.storage.local.set({
+      customizerSettings: customSettings,
+      gem_settings_updated_at: 1700003000000,
+      gem_settings_user_edited: true
+    });
+
+    const pushRes = toHost(await envA.sync.runSync('push'));
+    assert.equal(pushRes.ok, true);
+
+    const root = await getSyncRootSubtree(envA.chrome);
+    const configBookmark = root.children.find((c) => c.title === 'Settings');
+    assert.ok(configBookmark, 'Settings bookmark should exist');
+
+    const decoded = decodeConfigPayloadFromUrl(configBookmark.url);
+    assert.equal(decoded.s.modelSwitcher.quickPillsEnabled, true);
+    assert.deepStrictEqual(decoded.s.modelSwitcher.quickPills, [
+      { id: 'pill_hy', label: 'Hydrogen', model: 'hydrogen', thinkingLevel: '', color: '#10b981' },
+      { id: 'pill_ne', label: 'Neon High', model: 'neon', thinkingLevel: 'high', color: '#8b5cf6' }
+    ]);
+    assert.deepStrictEqual(decoded.s.quota.modelPromptThresholds, {
+      hydrogen: 5,
+      neon: 3
+    });
+
+    // Pull on a fresh device B and confirm settings hydrate cleanly
+    const envB = createSyncEnv(t, {
+      fixedNow: 1700003100000,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          folders: { bookmarksSyncEnabled: true }
+        }
+      }
+    });
+    const remoteRoot = await envB.chrome.bookmarks.create({
+      parentId: '2',
+      title: 'Customizer for Gemini Sync'
+    });
+    await envB.chrome.bookmarks.create({
+      parentId: remoteRoot.id,
+      title: 'Settings',
+      url: configBookmark.url
+    });
+    const pullRes = toHost(await envB.sync.runSync('pull'));
+    assert.equal(pullRes.ok, true);
+    assert.equal(pullRes.settingsUpdated, true);
+
+    const pulled = envB.chrome.storage.local.dump().customizerSettings;
+    assert.equal(pulled.modelSwitcher.quickPillsEnabled, true);
+    assert.deepStrictEqual(pulled.modelSwitcher.quickPills, [
+      { id: 'pill_hy', label: 'Hydrogen', model: 'hydrogen', thinkingLevel: '', color: '#10b981' },
+      { id: 'pill_ne', label: 'Neon High', model: 'neon', thinkingLevel: 'high', color: '#8b5cf6' }
+    ]);
+    assert.deepStrictEqual(pulled.quota.modelPromptThresholds, {
+      hydrogen: 5,
+      neon: 3
+    });
+  });
 });

@@ -833,6 +833,248 @@ select.compact-select {
   color: var(--text-muted);
 }
 
+/* Quick Switcher Pills Builder */
+#quick-pills-controls.is-disabled {
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.quick-pills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.quick-pills-empty {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--card-bg-subtle);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.quick-pill-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: var(--card-bg-subtle);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.quick-pill-item-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.quick-pill-chip {
+  --pill-accent: #3b82f6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pill-accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pill-accent) 45%, transparent);
+  color: color-mix(in srgb, var(--pill-accent) 72%, #ffffff);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 126px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: filter 0.12s ease, border-color 0.12s ease;
+}
+
+.quick-pill-chip:hover {
+  filter: brightness(1.12);
+}
+
+.quick-pill-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pill-accent);
+  flex-shrink: 0;
+}
+
+.quick-pill-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-pill-color-row,
+.quick-pill-edit-colors {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.quick-pill-edit-colors {
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.quick-pill-color-row input[type="color"],
+.quick-pill-edit-colors input[type="color"] {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.quick-pill-meta {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-pill-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.quick-pill-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.quick-pill-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+
+.quick-pill-icon-btn.is-delete:hover {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.quick-pill-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.quick-pill-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.quick-pill-builder-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-pill-builder-row .full-select,
+.quick-pill-builder-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.quick-pill-builder-row .compact-select {
+  max-width: 112px;
+  padding: 6px 6px;
+  font-size: 11px;
+}
+
+.quick-pill-add-btn {
+  padding: 6px 10px;
+  font-size: 11px;
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.45);
+  color: #93c5fd;
+  flex-shrink: 0;
+}
+
+.quick-pill-add-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.32);
+  color: #ffffff;
+}
+
+.quick-pill-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Per-Model Quota Prompt Overrides */
+.quota-overrides-section {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.quota-overrides-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quota-override-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: var(--card-bg-subtle);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.quota-override-row.is-overridden {
+  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.quota-override-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quota-override-empty {
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--card-bg-subtle);
+}
+
 @keyframes spin {
   100% {
     transform: rotate(360deg);

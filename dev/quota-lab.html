@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Quota Lab — Customizer for Gemini (Dev)</title>
+  <link rel="stylesheet" href="quota-lab.css">
+</head>
+<body>
+  <div class="lab-shell">
+    <header class="lab-header">
+      <div class="lab-title-group">
+        <h1>Quota Lab <span class="dev-pill">LOCAL DEV ONLY</span></h1>
+        <p class="lab-subtitle">
+          Test quota limits, reset transitions, cooldowns, and weighted per-model prompts without hitting Google <code>/usage</code>.
+        </p>
+      </div>
+      <div class="lab-header-badges">
+        <span class="mode-badge is-live" id="lab-mode-badge">LIVE (GOOGLE)</span>
+        <span class="acc-badge" id="lab-acc-badge">u/0</span>
+      </div>
+    </header>
+
+    <div class="warning-banner" id="lab-prod-warning" style="display:none;">
+      Dev mode flag is not active. Create the gitignored file <code>dev/dev-mode.local.json</code> containing <code>{"enabled": true}</code> and reload the extension to unlock Quota Lab.
+    </div>
+
+    <!-- Dry-Run Master Toggle -->
+    <section class="card master-card">
+      <div class="master-row">
+        <div>
+          <div class="card-title">Dry-Run Simulator Mode (Zero Google Requests)</div>
+          <p class="card-subtitle">
+            Intercepts background <code>/usage</code> tab creation and feeds simulated responses into the real quota pipeline.
+            Your real quota snapshot is backed up when enabled and restored when turned off.
+          </p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="sim-enabled-toggle">
+          <span class="slider"></span>
+        </label>
+      </div>
+    </section>
+
+    <div class="lab-grid">
+      <!-- LEFT COLUMN: Simulator Controls & Scenarios -->
+      <div class="lab-col">
+        <section class="card">
+          <div class="card-title-row">
+            <span class="card-title">Live Quota Snapshot</span>
+            <span class="meta-text" id="live-updated-at">Updated: --</span>
+          </div>
+          <div class="live-bars">
+            <div class="live-bar-block">
+              <div class="bar-label-row">
+                <span>5h Window</span>
+                <strong id="live-5h-pct">--%</strong>
+              </div>
+              <div class="track"><div class="fill status-green" id="live-5h-fill"></div></div>
+              <div class="bar-sub-row">
+                <span id="live-5h-countdown">--</span>
+                <span id="live-5h-clock">--</span>
+              </div>
+            </div>
+            <div class="live-bar-block">
+              <div class="bar-label-row">
+                <span>Weekly Limit</span>
+                <strong id="live-week-pct">--%</strong>
+              </div>
+              <div class="track"><div class="fill status-green" id="live-week-fill"></div></div>
+              <div class="bar-sub-row">
+                <span id="live-week-reset">--</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-title">1-Click Scenarios</div>
+          <p class="card-subtitle">Enables dry-run mode automatically and injects the state into all open Gemini tabs + popup.</p>
+          <div class="scenario-grid">
+            <button type="button" class="btn btn-secondary" data-scenario="normal">65% · 2h left</button>
+            <button type="button" class="btn btn-secondary" data-scenario="near-reset">85% · Reset in 15s</button>
+            <button type="button" class="btn btn-secondary" data-scenario="limit-hit">100% · Limit (Reset 20s)</button>
+            <button type="button" class="btn btn-secondary" data-scenario="stale-reset">100% · Stale Google (2 lags)</button>
+            <button type="button" class="btn btn-secondary" data-scenario="expired-now">92% · Ready to reset now</button>
+            <button type="button" class="btn btn-secondary" data-scenario="fresh-zero">0% · Fresh window</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-title">Custom Simulator Parameters</div>
+          <div class="form-grid">
+            <label class="field">
+              <span>5h Usage (%)</span>
+              <input type="number" id="sim-5h-pct" min="0" max="100" value="45">
+            </label>
+            <label class="field">
+              <span>Weekly Usage (%)</span>
+              <input type="number" id="sim-week-pct" min="0" max="100" value="18">
+            </label>
+            <label class="field">
+              <span>Reset Window</span>
+              <select id="sim-reset-offset">
+                <option value="15">In 15 seconds</option>
+                <option value="60">In 1 minute</option>
+                <option value="300">In 5 minutes</option>
+                <option value="7200" selected>In 2 hours</option>
+                <option value="18000">In 5 hours</option>
+                <option value="-30">Already expired (-30s)</option>
+                <option value="none">No reset time</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Increment / refresh</span>
+              <select id="sim-increment">
+                <option value="0">+0% (static)</option>
+                <option value="5">+5%</option>
+                <option value="10" selected>+10%</option>
+                <option value="20">+20%</option>
+                <option value="35">+35%</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Stale reset lags</span>
+              <input type="number" id="sim-stale-count" min="0" max="10" value="0" title="Number of refreshes after expiry that still return the old expired reset time">
+            </label>
+            <label class="field">
+              <span>Simulated latency (ms)</span>
+              <input type="number" id="sim-latency" min="0" max="3000" step="50" value="200">
+            </label>
+          </div>
+          <div class="actions-row">
+            <button type="button" class="btn btn-primary" id="sim-apply-btn">Inject Snapshot</button>
+            <button type="button" class="btn btn-secondary" id="sim-refresh-normal-btn">Test Refresh (cooldown)</button>
+            <button type="button" class="btn btn-secondary" id="sim-refresh-force-btn">Force Refresh</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-title-row">
+            <span class="card-title">Weighted Prompt Simulator</span>
+            <strong class="meta-accent" id="prompt-progress-badge">0%</strong>
+          </div>
+          <p class="card-subtitle">Fire simulated prompt completions to test your per-model refresh cadence without messaging Gemini.</p>
+          <div class="prompt-sim-row">
+            <select id="sim-model-select" aria-label="Model to simulate"></select>
+            <input type="text" id="sim-model-custom" placeholder="Custom model slug (e.g. hydrogen, neon)" style="display:none;">
+            <button type="button" class="btn btn-primary" id="sim-prompt-1-btn">+1 Prompt</button>
+          </div>
+          <div class="prompt-rule-info" id="sim-model-rule-info">Rule: global default</div>
+        </section>
+      </div>
+
+      <!-- RIGHT COLUMN: Request Stats & Event Log -->
+      <div class="lab-col">
+        <section class="card">
+          <div class="card-title-row">
+            <span class="card-title">Extraction Request Stats</span>
+            <div class="inline-actions">
+              <button type="button" class="mini-btn" id="lab-clear-cooldown-btn">Clear Cooldown</button>
+              <button type="button" class="mini-btn" id="lab-reset-progress-btn">Reset Prompts</button>
+              <button type="button" class="mini-btn is-danger" id="lab-reset-stats-btn">Reset Stats</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <span class="kpi-label">Real /usage</span>
+              <strong class="kpi-val is-real" id="stat-real-count">0</strong>
+            </div>
+            <div class="kpi-box">
+              <span class="kpi-label">Simulated</span>
+              <strong class="kpi-val is-sim" id="stat-sim-count">0</strong>
+            </div>
+            <div class="kpi-box">
+              <span class="kpi-label">Blocked</span>
+              <strong class="kpi-val is-blocked" id="stat-blocked-count">0</strong>
+            </div>
+            <div class="kpi-box">
+              <span class="kpi-label">Lock / Cooldown</span>
+              <strong class="kpi-val kpi-small" id="stat-cooldown-status">Ready</strong>
+            </div>
+          </div>
+
+          <div class="breakdown-row">
+            <div>
+              <span class="breakdown-title">By trigger</span>
+              <div class="tag-list" id="stat-triggers-list"></div>
+            </div>
+            <div>
+              <span class="breakdown-title">Blocked reasons</span>
+              <div class="tag-list" id="stat-reasons-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card log-card">
+          <div class="card-title-row">
+            <span class="card-title">Recent Extraction Events (last 40)</span>
+            <button type="button" class="mini-btn" id="lab-refresh-state-btn">Refresh</button>
+          </div>
+          <div class="event-log" id="lab-event-log"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="../utils.js"></script>
+  <script src="quota-lab.js"></script>
+</body>
+</html>

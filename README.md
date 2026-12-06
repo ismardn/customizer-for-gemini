@@ -25,12 +25,13 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 
 ### 2. Usage Quota Tracker (`Quota` menu)
 - **Sidebar & Collapsed Header Integration**: Progress bar with elapsed-time pacing needle when the sidebar is open, or a compact circular gauge when collapsed.
-- **Detailed Modal & Auto-Refresh**: 5-hour rolling window, weekly limit, configurable interval & prompt-count triggers, and automatic reset refresh via a short-lived background tab (no security headers stripped).
+- **Detailed Modal & Auto-Refresh**: 5-hour rolling window, weekly limit, configurable interval & prompt-count triggers (with optional per-model prompt frequency overrides using weighted cumulative progress), and automatic reset refresh via a short-lived background tab (no security headers stripped).
 
 ### 3. Dynamic Model & Thinking Level Switcher (`Models` menu)
 - **URL GET Parameter (`?model=...`)**: Pass `?model=pro_high`, `?model=flash`, `?model=auto` (or `?model=pro&thinking=high`) in any Gemini link or bookmark to automatically select the matching model and thinking level on load — the parameter is then cleanly stripped from the address bar.
 - **Dynamic Discovery**: Reads live options directly from Gemini's `<bard-mode-switcher>` menu & thinking-level submenu (with multilingual level mapping like `low`/`Bas`, `medium`/`Moyen`, `high`/`Élevé`) so model renames continue working automatically.
 - **Default Model on Launch**: Optionally configure a saved default model & thinking level in the `Models` tab (applied on launch and on every New Chat, with live `Scan`, `Apply to current tab`, and 1-click bookmark URL copy).
+- **Quick Switcher Pills**: Optional toggleable floating bar pinned to the bottom-right of Gemini chats displaying up to 6 customizable model (+ thinking level) pills with live active-model highlighting and one-click switching.
 
 ### 4. Response Context Menu & Quick Fork (`Modules` menu)
 - **Right-Click Menu on Responses**: Right-click on a Gemini AI response (`model-response`) to open a minimal custom menu with **Copy** (plus **Copy selection** when text is highlighted), **Retry**, and **Fork from this response**. Native browser menus are preserved on links, images, media, inputs, and via `Shift + Right-Click`.

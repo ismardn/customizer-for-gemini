@@ -1,7 +1,9 @@
 (() => {
   'use strict';
 
-  const SETTINGS_SCHEMA_VERSION = 12;
+  const SETTINGS_SCHEMA_VERSION = 13;
+  const MAX_QUICK_PILLS = 6;
+  const MAX_MODEL_PROMPT_THRESHOLDS = 40;
   if (
     globalThis.GeminiCustomizerSettings &&
     globalThis.GeminiCustomizerSettings.version >= SETTINGS_SCHEMA_VERSION
@@ -38,7 +40,13 @@
     modelSwitcher: {
       defaultModel: '',
       defaultThinkingLevel: '',
-      showToast: true
+      showToast: true,
+      disableLongPressEasterEgg: true,
+      quickPillsEnabled: false,
+      quickPills: []
+    },
+    quota: {
+      modelPromptThresholds: {}
     },
     chatBg: {
       enabled: false,
@@ -149,6 +157,81 @@
     '#000000'
   ];
 
+  const QUICK_PILL_COLORS = [
+    '#3b82f6',
+    '#10b981',
+    '#8b5cf6',
+    '#f59e0b',
+    '#ef4444',
+    '#ec4899',
+    '#06b6d4',
+    '#94a3b8'
+  ];
+
+  function normalizeModelKey(raw) {
+    return String(raw || '')
+      .replace(/\u00a0/g, ' ')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80);
+  }
+
+  function sanitizeQuickPills(rawPills) {
+    if (!Array.isArray(rawPills)) return [];
+    const seenIds = new Set();
+    const out = [];
+    for (let i = 0; i < rawPills.length && out.length < MAX_QUICK_PILLS; i++) {
+      const item = rawPills[i];
+      if (!item || typeof item !== 'object') continue;
+      const model = typeof item.model === 'string' ? item.model.trim().slice(0, 120) : '';
+      if (!model) continue;
+      const thinkingLevel =
+        typeof item.thinkingLevel === 'string' ? item.thinkingLevel.trim().slice(0, 60) : '';
+      let label = typeof item.label === 'string' ? item.label.trim().replace(/\s+/g, ' ').slice(0, 24) : '';
+      if (!label) {
+        label = (thinkingLevel ? `${model} ${thinkingLevel}` : model).slice(0, 24);
+      }
+      const color =
+        typeof item.color === 'string' && /^#[0-9a-f]{6}$/i.test(item.color.trim())
+          ? item.color.trim().toLowerCase()
+          : '';
+      let id =
+        typeof item.id === 'string'
+          ? item.id.trim().replace(/[^a-zA-Z0-9_-]+/g, '').slice(0, 40)
+          : '';
+      if (!id || seenIds.has(id)) {
+        id = `pill_${out.length + 1}`;
+        while (seenIds.has(id)) {
+          id = `${id}_x`;
+        }
+      }
+      seenIds.add(id);
+      out.push({ id, label, model, thinkingLevel, color });
+    }
+    return out;
+  }
+
+  function sanitizeModelPromptThresholds(rawMap) {
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+    const out = {};
+    let count = 0;
+    for (const [rawKey, rawVal] of Object.entries(rawMap)) {
+      if (count >= MAX_MODEL_PROMPT_THRESHOLDS) break;
+      const key = normalizeModelKey(rawKey);
+      if (!key) continue;
+      const parsed = typeof rawVal === 'number' ? rawVal : parseInt(String(rawVal), 10);
+      if (!Number.isFinite(parsed) || isNaN(parsed)) continue;
+      const clamped = Math.round(parsed);
+      if (clamped < 0 || clamped > 1000) continue;
+      out[key] = clamped;
+      count++;
+    }
+    return out;
+  }
+
   function cloneDefaults() {
     return JSON.parse(JSON.stringify(DEFAULT_CUSTOMIZER_SETTINGS));
   }
@@ -220,6 +303,23 @@
       }
       if (typeof raw.modelSwitcher.showToast === 'boolean') {
         base.modelSwitcher.showToast = raw.modelSwitcher.showToast;
+      }
+      if (typeof raw.modelSwitcher.disableLongPressEasterEgg === 'boolean') {
+        base.modelSwitcher.disableLongPressEasterEgg = raw.modelSwitcher.disableLongPressEasterEgg;
+      }
+      if (typeof raw.modelSwitcher.quickPillsEnabled === 'boolean') {
+        base.modelSwitcher.quickPillsEnabled = raw.modelSwitcher.quickPillsEnabled;
+      }
+      if (Array.isArray(raw.modelSwitcher.quickPills)) {
+        base.modelSwitcher.quickPills = sanitizeQuickPills(raw.modelSwitcher.quickPills);
+      }
+    }
+
+    if (raw.quota && typeof raw.quota === 'object') {
+      if (raw.quota.modelPromptThresholds && typeof raw.quota.modelPromptThresholds === 'object') {
+        base.quota.modelPromptThresholds = sanitizeModelPromptThresholds(
+          raw.quota.modelPromptThresholds
+        );
       }
     }
 
@@ -332,11 +432,17 @@
   globalThis.GeminiCustomizerSettings = {
     version: SETTINGS_SCHEMA_VERSION,
     STORAGE_KEY,
+    MAX_QUICK_PILLS,
+    MAX_MODEL_PROMPT_THRESHOLDS,
     DEFAULT_CUSTOMIZER_SETTINGS,
     BUBBLE_PRESETS,
     COLOR_SWATCHES,
     CHAT_BG_SWATCHES,
     TEXT_COLOR_SWATCHES,
+    QUICK_PILL_COLORS,
+    normalizeModelKey,
+    sanitizeQuickPills,
+    sanitizeModelPromptThresholds,
     cloneDefaults,
     mergeSettings,
     parseHexRgb,

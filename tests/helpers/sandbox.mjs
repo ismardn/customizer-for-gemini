@@ -55,6 +55,7 @@ export function createExtensionSandbox({
   chromeOptions = {},
   location = undefined,
   document = undefined,
+  fetch = undefined,
   fixedNow = null
 } = {}) {
   const chrome = createChromeMock(chromeOptions);
@@ -111,6 +112,9 @@ export function createExtensionSandbox({
   if (document !== undefined) {
     sandbox.document = document;
   }
+  if (fetch !== undefined) {
+    sandbox.fetch = fetch;
+  }
 
   sandbox.globalThis = sandbox;
   sandbox.self = sandbox;
@@ -129,6 +133,12 @@ export function createExtensionSandbox({
     const code = fs.readFileSync(fullPath, 'utf8');
     vm.runInContext(code, context, { filename: fullPath });
   }
+
+  context.importScripts = (...paths) => {
+    for (const p of paths) {
+      loadScript(p);
+    }
+  };
 
   for (const scriptPath of scripts) {
     loadScript(scriptPath);

@@ -140,6 +140,12 @@ describe('settings.js', () => {
     assert.equal(merged.modelSwitcher.defaultModel.length, 120);
     assert.equal(merged.modelSwitcher.defaultThinkingLevel.length, 60);
     assert.equal(merged.modelSwitcher.showToast, false);
+    assert.equal(merged.modelSwitcher.disableLongPressEasterEgg, true);
+    assert.equal(
+      settingsLib.mergeSettings({ modelSwitcher: { disableLongPressEasterEgg: false } })
+        .modelSwitcher.disableLongPressEasterEgg,
+      false
+    );
     assert.equal(merged.ui.activePopupTab, 'quota');
     assert.equal(merged.ui.previewTheme, 'light');
 
@@ -231,5 +237,56 @@ describe('settings.js', () => {
       }),
       '#0f172a'
     );
+  });
+
+  it('mergeSettings() sanitizes quickPills and quota.modelPromptThresholds', (t) => {
+    const settingsLib = loadSettings(t);
+
+    const merged = toHost(
+      settingsLib.mergeSettings({
+        modelSwitcher: {
+          quickPillsEnabled: true,
+          quickPills: [
+            { id: 'dup', label: '  Hydrogen  ', model: 'hydrogen', thinkingLevel: '', color: '#10B981' },
+            { id: 'dup', label: '', model: 'neon', thinkingLevel: 'high', color: 'not-a-color' },
+            { id: 'skip-empty', label: 'No model', model: '   ', thinkingLevel: 'low' },
+            { id: 'p3', label: 'VeryLongLabelThatExceeds24CharsLimit', model: 'pro', thinkingLevel: 'medium' },
+            { id: 'p4', label: 'P4', model: 'm4' },
+            { id: 'p5', label: 'P5', model: 'm5' },
+            { id: 'p6', label: 'P6', model: 'm6' },
+            { id: 'p7-overflow', label: 'P7', model: 'm7' }
+          ]
+        },
+        quota: {
+          modelPromptThresholds: {
+            'Hydrogen': 5,
+            'Gemini 4 Neon': '3',
+            'flash': 0,
+            'negative': -2,
+            'tooHigh': 9999,
+            'notNum': 'abc',
+            '   ': 4
+          }
+        }
+      })
+    );
+
+    assert.equal(merged.modelSwitcher.quickPillsEnabled, true);
+    assert.equal(merged.modelSwitcher.quickPills.length, 6);
+    assert.equal(merged.modelSwitcher.quickPills[0].label, 'Hydrogen');
+    assert.equal(merged.modelSwitcher.quickPills[0].color, '#10b981');
+    assert.equal(merged.modelSwitcher.quickPills[1].color, '');
+    assert.notEqual(
+      merged.modelSwitcher.quickPills[0].id,
+      merged.modelSwitcher.quickPills[1].id,
+      'Duplicate pill IDs should be deduplicated'
+    );
+    assert.equal(merged.modelSwitcher.quickPills[1].label, 'neon high');
+    assert.equal(merged.modelSwitcher.quickPills[2].label.length, 24);
+    assert.deepStrictEqual(merged.quota.modelPromptThresholds, {
+      hydrogen: 5,
+      gemini_4_neon: 3,
+      flash: 0
+    });
   });
 });

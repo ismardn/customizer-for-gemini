@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 11;
+  const MODEL_SWITCHER_VERSION = 16;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -39,7 +39,10 @@
     enabled: true,
     defaultModel: '',
     defaultThinkingLevel: '',
-    showToast: true
+    showToast: true,
+    disableLongPressEasterEgg: true,
+    quickPillsEnabled: false,
+    quickPills: []
   };
 
   let activeModelState = {
@@ -64,6 +67,11 @@
   let userSwitchVerifyTimer = null;
   let newChatApplyTimer = null;
   let bootTimeoutId = null;
+  let quickPillsSyncTimer = null;
+  let quickPillsHealthIntervalId = null;
+  let modeButtonObserver = null;
+  let observedModeButton = null;
+  let switchingPillId = null;
   let tornDown = false;
 
   function beginOperationLock() {
@@ -297,57 +305,6 @@
       return true;
     }
     return false;
-  }
-
-  /**
-   * Simulates a clean, instantaneous short tap (pointerdown -> mousedown -> pointerup -> mouseup -> click).
-   * Required when Gemini's model picker button uses a long-press listener (e.g., periodic table easter egg):
-   * - Cancels any long-press timer immediately via pointerup/mouseup
-   * - Satisfies handlers that expect a short pointerdown+pointerup sequence before click
-   */
-  function dispatchShortPress(el) {
-    if (!el || !el.isConnected) return;
-    const rect = el.getBoundingClientRect();
-    const clientX = rect.left + rect.width / 2;
-    const clientY = rect.top + rect.height / 2;
-    const commonMouseOpts = {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: window,
-      button: 0,
-      clientX,
-      clientY
-    };
-
-    try {
-      if (typeof PointerEvent === 'function') {
-        el.dispatchEvent(
-          new PointerEvent('pointerdown', {
-            ...commonMouseOpts,
-            buttons: 1,
-            pointerId: 1,
-            pointerType: 'mouse',
-            isPrimary: true
-          })
-        );
-      }
-      el.dispatchEvent(new MouseEvent('mousedown', { ...commonMouseOpts, buttons: 1 }));
-      if (typeof PointerEvent === 'function') {
-        el.dispatchEvent(
-          new PointerEvent('pointerup', {
-            ...commonMouseOpts,
-            buttons: 0,
-            pointerId: 1,
-            pointerType: 'mouse',
-            isPrimary: true
-          })
-        );
-      }
-      el.dispatchEvent(new MouseEvent('mouseup', { ...commonMouseOpts, buttons: 0 }));
-    } catch (_) {}
-
-    el.click();
   }
 
   function extractSpacedText(rootEl) {
@@ -608,7 +565,7 @@
       itemEl.querySelector('button') ||
       itemEl.querySelector('gem-menu-item-content') ||
       itemEl;
-    dispatchShortPress(target);
+    target.click();
   }
 
   async function openModeMenu(modeBtn) {
@@ -623,9 +580,10 @@
       attributeFilter: ['data-visible', 'aria-expanded']
     };
 
-    // Attempt 1: clean short tap (never triggers long-press easter egg)
-    dispatchShortPress(modeBtn);
-    let menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 950, 35, waitOpts);
+    // Attempt 1: direct click (never dispatches pointerdown/mousedown, so the Periodic Table
+    // long-press listener & sound effect are never triggered)
+    modeBtn.click();
+    let menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 900, 16, waitOpts);
     if (menu) return menu;
 
     // If a stray dialog (e.g. easter egg) somehow opened, dismiss it before retrying
@@ -633,18 +591,18 @@
       document.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
       );
-      await sleep(160);
+      await sleep(120);
     }
 
     // Attempt 2: retry after short settle delay in case Angular was still hydrating / closing previous menu
     if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
-      await sleep(120);
-      dispatchShortPress(modeBtn);
-      menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 1200, 40, waitOpts);
+      await sleep(80);
+      modeBtn.click();
+      menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 1000, 20, waitOpts);
       if (menu) return menu;
     }
 
-    // Attempt 3: keyboard activation fallback (completely bypasses pointer long-press handlers)
+    // Attempt 3: keyboard activation fallback (also bypasses pointer long-press handlers)
     if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
       try {
         modeBtn.focus({ preventScroll: true });
@@ -655,7 +613,7 @@
       modeBtn.dispatchEvent(
         new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
       );
-      menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 1000, 45, waitOpts);
+      menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 900, 20, waitOpts);
     }
 
     return menu;
@@ -668,21 +626,27 @@
 
     if (!isStillOpen()) return;
 
+    const closeWaitOpts = {
+      root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
+      attributes: true,
+      attributeFilter: ['data-visible', 'aria-expanded']
+    };
+
     // Prefer click-shield or Escape first so we don't re-trigger long-press listeners on modeBtn
     const shield = document.querySelector('bard-mode-switcher .popover-click-shield');
     if (shield) {
       shield.click();
-      await sleep(70);
+      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
     }
     if (isStillOpen()) {
       document.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
       );
-      await sleep(70);
+      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
     }
     if (isStillOpen()) {
-      dispatchShortPress(modeBtn);
-      await sleep(70);
+      modeBtn.click();
+      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
     }
   }
 
@@ -693,6 +657,12 @@
 
     const inner = thinkingTrigger.querySelector('gem-menu-item-content') || thinkingTrigger;
     const subRoot = modeMenu || getOverlayWaitRoot();
+    const subWaitOpts = {
+      root: subRoot,
+      attributes: true,
+      attributeFilter: ['data-visible', 'aria-expanded']
+    };
+
     for (const evtName of ['pointerenter', 'pointerover', 'mouseenter', 'mouseover']) {
       const EventCtor =
         evtName.startsWith('pointer') && typeof PointerEvent === 'function'
@@ -704,20 +674,20 @@
 
     let submenu = await waitForCondition(
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      260,
-      35,
-      { root: subRoot, attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
+      55,
+      16,
+      subWaitOpts
     );
     if (submenu) return submenu;
 
-    // Fallback: focus + click / ArrowRight
+    // Fast fallback: focus + click / ArrowRight
     thinkingTrigger.focus();
     inner.click();
     submenu = await waitForCondition(
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      600,
-      40,
-      { root: subRoot, attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
+      450,
+      16,
+      subWaitOpts
     );
     if (submenu) return submenu;
 
@@ -726,9 +696,9 @@
     );
     submenu = await waitForCondition(
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      600,
-      40,
-      { root: subRoot, attributes: true, attributeFilter: ['data-visible', 'aria-expanded'] }
+      450,
+      16,
+      subWaitOpts
     );
     if (submenu) return submenu;
 
@@ -1126,15 +1096,17 @@
             () =>
               !findOpenModeMenu(modeBtn) ||
               getCurrentButtonLabel(modeBtn) !== prevBtnLabel,
-            1200,
-            40,
+            900,
+            16,
             {
               root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
               attributes: true,
               attributeFilter: ['data-visible', 'aria-expanded']
             }
           );
-          await sleep(180);
+          if (resolvedLevelQuery) {
+            await sleep(50);
+          }
         }
       } else {
         chosenModel = modelOptions.find((m) => m.selected && !m.isLocked) || null;
@@ -1156,8 +1128,8 @@
         if (modeMenu) {
           let thinkingTrigger = await waitForCondition(
             () => findThinkingTrigger(modeMenu),
-            500,
-            35,
+            350,
+            16,
             { root: modeMenu }
           );
 
@@ -1167,26 +1139,39 @@
               modelOptions = extractModeItems(modeMenu);
               thinkingTrigger = await waitForCondition(
                 () => findThinkingTrigger(modeMenu),
-                500,
-                35,
+                350,
+                16,
                 { root: modeMenu }
               );
             }
           }
           if (thinkingTrigger) {
-            const submenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
-            if (submenu) {
-              discoveredLevels = extractThinkingItems(submenu);
-              const levelMatch = findBestThinkingLevel(resolvedLevelQuery, discoveredLevels);
-              if (levelMatch) {
-                chosenLevel = levelMatch.option;
-                if (!chosenLevel.selected) {
-                  clickMenuItem(chosenLevel.el);
-                  levelChanged = true;
-                  await sleep(180);
+            // Fast path: if the thinking trigger already shows the requested level, skip opening submenu
+            const currentTriggerLevel = readThinkingLevelFromTrigger(thinkingTrigger);
+            if (
+              currentTriggerLevel &&
+              scoreThinkingLevelMatch(resolvedLevelQuery, currentTriggerLevel) >= 900
+            ) {
+              chosenLevel = currentTriggerLevel;
+            } else {
+              const submenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
+              if (submenu) {
+                discoveredLevels = extractThinkingItems(submenu);
+                const levelMatch = findBestThinkingLevel(resolvedLevelQuery, discoveredLevels);
+                if (levelMatch) {
+                  chosenLevel = levelMatch.option;
+                  if (!chosenLevel.selected) {
+                    clickMenuItem(chosenLevel.el);
+                    levelChanged = true;
+                    await waitForCondition(() => !findOpenModeMenu(modeBtn), 240, 16, {
+                      root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
+                      attributes: true,
+                      attributeFilter: ['data-visible', 'aria-expanded']
+                    });
+                  }
+                } else if (source === 'url' || source === 'manual') {
+                  showToast(`Thinking level “${resolvedLevelQuery}” not found`, 'error', 2800);
                 }
-              } else if (source === 'url' || source === 'manual') {
-                showToast(`Thinking level “${resolvedLevelQuery}” not found`, 'error', 2800);
               }
             }
           }
@@ -1218,6 +1203,7 @@
           buttonLabel: btnLabel
         });
       }
+      updateQuickPillsActiveState();
 
       if (modelChanged || levelChanged || source === 'manual') {
         const modelLabel = chosenModel
@@ -1340,6 +1326,7 @@
           levelOpt: clickedLevel,
           buttonLabel: btnLabel
         });
+        updateQuickPillsActiveState();
         if (cachedCatalog && Array.isArray(cachedCatalog.thinkingLevels)) {
           cachedCatalog.thinkingLevels.forEach((t) => {
             t.selected = t.slug === clickedLevel.slug || t.label === clickedLevel.label;
@@ -1376,6 +1363,7 @@
       levelOpt: optimisticLevel,
       buttonLabel: ''
     });
+    updateQuickPillsActiveState();
 
     // Update cached catalog selected state in a single write once Gemini updates the button label
     allModels.forEach((m) => {
@@ -1392,6 +1380,7 @@
         activeModelState.buttonLabel = latestLabel;
       }
       saveCatalogToStorage(allModels, cachedCatalog?.thinkingLevels || [], latestLabel);
+      updateQuickPillsActiveState();
     }, 360);
   }
 
@@ -1514,10 +1503,352 @@
     scheduleNewChatDefaultApply(300);
   }
 
+  // --- Active Model Resolution & Floating Quick Switcher Pills ---
+  function getCatalogModelOptions() {
+    if (!cachedCatalog || !Array.isArray(cachedCatalog.models)) return [];
+    return cachedCatalog.models.map((m) => {
+      const labelNorm = normalizeText(m.label || '');
+      const subNorm = normalizeText(m.sublabel || '');
+      const shortBase = stripLeadingNumber(subNorm) || labelNorm;
+      return {
+        ...m,
+        labelNorm,
+        subNorm,
+        shortBase,
+        isLocked: false
+      };
+    });
+  }
+
+  function getActiveModelInfo() {
+    const modeBtn = findModeSwitcherButton();
+    const liveBtnLabel = getCurrentButtonLabel(modeBtn);
+    const catalogOpts = getCatalogModelOptions();
+
+    if (liveBtnLabel) {
+      const matchedFromLive = matchButtonLabelToCatalog(liveBtnLabel);
+      if (matchedFromLive) {
+        const sameAsCurrent =
+          activeModelState.modelSlug &&
+          (matchedFromLive.slug === activeModelState.modelSlug ||
+            (matchedFromLive.modeId && matchedFromLive.modeId === activeModelState.modelModeId));
+        if (!sameAsCurrent) {
+          const fallbackSelectedLevel =
+            matchedFromLive.slug === 'auto'
+              ? null
+              : cachedCatalog?.thinkingLevels?.find((t) => t.selected) || null;
+          updateActiveModelState({
+            modelOpt: matchedFromLive,
+            levelOpt: fallbackSelectedLevel,
+            buttonLabel: liveBtnLabel
+          });
+        } else {
+          activeModelState.buttonLabel = liveBtnLabel;
+        }
+      } else if (
+        !activeModelState.modelSlug ||
+        (activeModelState.buttonLabel &&
+          normalizeText(activeModelState.buttonLabel) !== normalizeText(liveBtnLabel))
+      ) {
+        activeModelState.buttonLabel = liveBtnLabel;
+        activeModelState.modelSlug = slugify(stripLeadingNumber(normalizeText(liveBtnLabel)) || liveBtnLabel);
+        activeModelState.modelLabel = liveBtnLabel;
+        activeModelState.modelSublabel = '';
+        activeModelState.modelModeId = '';
+        activeModelState.levelSlug = '';
+        activeModelState.levelLabel = '';
+      }
+    } else if (!activeModelState.modelSlug && catalogOpts.length > 0) {
+      const selectedModel = catalogOpts.find((m) => m.selected);
+      if (selectedModel) {
+        const selectedLevel =
+          selectedModel.slug === 'auto'
+            ? null
+            : cachedCatalog?.thinkingLevels?.find((t) => t.selected) || null;
+        updateActiveModelState({
+          modelOpt: selectedModel,
+          levelOpt: selectedLevel,
+          buttonLabel: cachedCatalog?.currentButtonLabel || ''
+        });
+      }
+    }
+
+    return {
+      modelSlug: activeModelState.modelSlug || '',
+      modelModeId: activeModelState.modelModeId || '',
+      label: activeModelState.modelLabel || '',
+      sublabel: activeModelState.modelSublabel || '',
+      levelSlug: activeModelState.levelSlug || '',
+      levelLabel: activeModelState.levelLabel || '',
+      buttonLabel: liveBtnLabel || activeModelState.buttonLabel || ''
+    };
+  }
+
+  function resolvePillTargetModel(pill, catalogOpts) {
+    if (!pill || !pill.model) return null;
+    if (catalogOpts.length > 0) {
+      const match = findBestModel(pill.model, catalogOpts);
+      if (match && match.score >= 420) return match.option;
+    }
+    return null;
+  }
+
+  function doesPillMatchModel(pill, activeInfo, catalogOpts) {
+    if (!pill || !pill.model || !activeInfo) return false;
+    const pillCatalogOpt = resolvePillTargetModel(pill, catalogOpts);
+
+    if (pillCatalogOpt) {
+      if (
+        activeInfo.modelModeId &&
+        pillCatalogOpt.modeId &&
+        activeInfo.modelModeId.toLowerCase() === pillCatalogOpt.modeId.toLowerCase()
+      ) {
+        return true;
+      }
+      if (
+        activeInfo.modelSlug &&
+        pillCatalogOpt.slug &&
+        activeInfo.modelSlug.toLowerCase() === pillCatalogOpt.slug.toLowerCase()
+      ) {
+        return true;
+      }
+    }
+
+    const activeOption = {
+      modeId: activeInfo.modelModeId || '',
+      label: activeInfo.label || '',
+      sublabel: activeInfo.sublabel || '',
+      labelNorm: normalizeText(activeInfo.label || activeInfo.buttonLabel || ''),
+      subNorm: normalizeText(activeInfo.sublabel || ''),
+      shortBase: stripLeadingNumber(normalizeText(activeInfo.sublabel || activeInfo.buttonLabel || '')),
+      slug: activeInfo.modelSlug || slugify(activeInfo.buttonLabel || ''),
+      isLocked: false
+    };
+
+    return scoreModelMatch(pill.model, activeOption) >= 600;
+  }
+
+  function doesPillMatchLevel(pill, activeInfo) {
+    if (!pill.thinkingLevel) return true;
+    const activeLevelRaw = activeInfo.levelSlug || activeInfo.levelLabel || '';
+    if (!activeLevelRaw) return false;
+
+    const pillCanonical = getCanonicalLevelKey(pill.thinkingLevel);
+    const activeCanonical = getCanonicalLevelKey(activeLevelRaw);
+    if (pillCanonical && activeCanonical) {
+      return pillCanonical === activeCanonical;
+    }
+    return slugify(pill.thinkingLevel) === slugify(activeLevelRaw);
+  }
+
+  function shouldShowQuickPills() {
+    return (
+      !tornDown &&
+      switcherSettings.enabled &&
+      switcherSettings.quickPillsEnabled &&
+      Array.isArray(switcherSettings.quickPills) &&
+      switcherSettings.quickPills.length > 0 &&
+      isChatRoutePathname(window.location.pathname)
+    );
+  }
+
+  function teardownQuickPillsObservers() {
+    if (quickPillsSyncTimer) {
+      clearTimeout(quickPillsSyncTimer);
+      quickPillsSyncTimer = null;
+    }
+    if (quickPillsHealthIntervalId) {
+      clearInterval(quickPillsHealthIntervalId);
+      quickPillsHealthIntervalId = null;
+    }
+    if (modeButtonObserver) {
+      modeButtonObserver.disconnect();
+      modeButtonObserver = null;
+      observedModeButton = null;
+    }
+  }
+
+  function removeQuickPillsBar() {
+    teardownQuickPillsObservers();
+    const existing = document.getElementById('gem-quick-model-pills');
+    if (existing) existing.remove();
+  }
+
+  function attachModeButtonObserver() {
+    if (!shouldShowQuickPills()) return;
+    const modeBtn = findModeSwitcherButton();
+    if (!modeBtn) return;
+    if (observedModeButton === modeBtn && modeButtonObserver) return;
+
+    if (modeButtonObserver) {
+      modeButtonObserver.disconnect();
+      modeButtonObserver = null;
+    }
+
+    observedModeButton = modeBtn;
+    modeButtonObserver = new MutationObserver(() => {
+      scheduleQuickPillsActiveSync(80);
+    });
+    modeButtonObserver.observe(modeBtn, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+
+  function scheduleQuickPillsActiveSync(delayMs = 120) {
+    if (!shouldShowQuickPills()) return;
+    if (quickPillsSyncTimer) clearTimeout(quickPillsSyncTimer);
+    quickPillsSyncTimer = setTimeout(() => {
+      quickPillsSyncTimer = null;
+      if (!shouldShowQuickPills()) return;
+      attachModeButtonObserver();
+      updateQuickPillsActiveState();
+    }, delayMs);
+  }
+
+  function updateQuickPillsActiveState() {
+    const bar = document.getElementById('gem-quick-model-pills');
+    if (!bar) return;
+
+    const pills = switcherSettings.quickPills || [];
+    const activeInfo = getActiveModelInfo();
+    const catalogOpts = getCatalogModelOptions();
+
+    const matchedWithLevel = new Set();
+    const matchedModelOnly = new Set();
+
+    for (const pill of pills) {
+      if (!doesPillMatchModel(pill, activeInfo, catalogOpts)) continue;
+      if (pill.thinkingLevel) {
+        if (doesPillMatchLevel(pill, activeInfo)) {
+          matchedWithLevel.add(pill.id);
+        }
+      } else {
+        matchedModelOnly.add(pill.id);
+      }
+    }
+
+    // Prefer specific (model + level) match over generic model-only pill when both exist
+    const activeIds =
+      switchingPillId !== null
+        ? new Set([switchingPillId])
+        : matchedWithLevel.size > 0
+          ? matchedWithLevel
+          : matchedModelOnly;
+
+    bar.querySelectorAll('.gem-quick-pill').forEach((btn) => {
+      const id = btn.getAttribute('data-pill-id');
+      const isActive = activeIds.has(id);
+      const isLoading = switchingPillId !== null && switchingPillId === id;
+      btn.classList.toggle('is-active', isActive);
+      btn.classList.toggle('is-loading', isLoading);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+  }
+
+  async function onQuickPillClick(pill) {
+    if (!pill || !pill.model || isOperationRunning) return;
+    switchingPillId = pill.id;
+    updateQuickPillsActiveState();
+    try {
+      await applyTargetModel({
+        modelQuery: pill.model,
+        levelQuery: pill.thinkingLevel || '',
+        source: 'quick-pill'
+      });
+    } finally {
+      switchingPillId = null;
+      updateQuickPillsActiveState();
+    }
+  }
+
+  function renderQuickPillsBar() {
+    if (!shouldShowQuickPills()) {
+      removeQuickPillsBar();
+      return;
+    }
+
+    if (!document.body) {
+      document.addEventListener('DOMContentLoaded', () => {
+        if (!tornDown) renderQuickPillsBar();
+      }, { once: true });
+      return;
+    }
+
+    let bar = document.getElementById('gem-quick-model-pills');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'gem-quick-model-pills';
+      bar.setAttribute('role', 'group');
+      bar.setAttribute('aria-label', 'Quick model switcher');
+      document.body.appendChild(bar);
+    }
+
+    const catalogOpts = getCatalogModelOptions();
+    const pills = switcherSettings.quickPills || [];
+    bar.textContent = '';
+
+    for (const pill of pills) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gem-quick-pill';
+      btn.setAttribute('data-pill-id', pill.id);
+      btn.setAttribute('aria-pressed', 'false');
+      if (pill.color && /^#[0-9a-f]{6}$/i.test(pill.color)) {
+        btn.style.setProperty('--gem-pill-accent', pill.color);
+      }
+
+      const resolvedOpt = resolvePillTargetModel(pill, catalogOpts);
+      const modelDisplay = resolvedOpt?.displayName || resolvedOpt?.label || pill.model;
+      const levelDisplay = pill.thinkingLevel ? ` • ${pill.thinkingLevel}` : '';
+      btn.title = `Switch to ${modelDisplay}${levelDisplay}`;
+
+      const dot = document.createElement('span');
+      dot.className = 'gem-quick-pill-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      btn.appendChild(dot);
+
+      const textSpan = document.createElement('span');
+      textSpan.className = 'gem-quick-pill-label';
+      textSpan.textContent = pill.label;
+      btn.appendChild(textSpan);
+
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onQuickPillClick(pill);
+      });
+
+      bar.appendChild(btn);
+    }
+
+    attachModeButtonObserver();
+    updateQuickPillsActiveState();
+
+    if (!quickPillsHealthIntervalId) {
+      quickPillsHealthIntervalId = setInterval(() => {
+        if (document.hidden || !shouldShowQuickPills()) return;
+        if (!document.getElementById('gem-quick-model-pills')) {
+          renderQuickPillsBar();
+        } else {
+          attachModeButtonObserver();
+          updateQuickPillsActiveState();
+        }
+      }, 3500);
+    }
+  }
+
+  window.GeminiModelSwitcher = {
+    getActiveModelInfo
+  };
+
   function handleSpaNavigation({ href, pathname, prevPathname }) {
     if (!initialBootComplete) return;
     lastObservedHref = href;
     lastObservedPathname = pathname;
+    renderQuickPillsBar();
+    scheduleQuickPillsActiveSync(450);
 
     // If user navigated from a conversation to a fresh /app chat, allow re-applying default after Angular settles
     if (isNewChatPathname(pathname) && prevPathname !== pathname) {
@@ -1550,6 +1881,46 @@
     }
   }
 
+  // --- Block Long-Press Periodic Table Easter Egg on <bard-mode-switcher> ---
+  function isModeSwitcherTriggerTarget(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    if (target.closest('gem-menu, [role="menu"], [role="menuitemradio"], .popover-click-shield')) {
+      return false;
+    }
+    return Boolean(
+      target.closest(
+        'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
+          'button[data-test-id="bard-mode-menu-button"], ' +
+          'bard-mode-switcher button[aria-haspopup="menu"], ' +
+          'bard-mode-switcher button[aria-controls], ' +
+          'bard-mode-switcher'
+      )
+    );
+  }
+
+  function onModeSwitcherLongPressGuard(e) {
+    if (!switcherSettings.enabled || !switcherSettings.disableLongPressEasterEgg) return;
+    if (e.type !== 'touchstart' && e.button !== 0) return;
+    if (!isModeSwitcherTriggerTarget(e.target)) return;
+    // Stop pointerdown/mousedown/touchstart before Angular's long-press timer & audio start,
+    // while keeping native click generation intact so normal clicking still opens the menu.
+    e.stopPropagation();
+  }
+
+  function onModeSwitcherKeydownGuard(e) {
+    if (!switcherSettings.enabled || !switcherSettings.disableLongPressEasterEgg) return;
+    if (!e.isTrusted || !e.repeat) return;
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (!isModeSwitcherTriggerTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  window.addEventListener('pointerdown', onModeSwitcherLongPressGuard, true);
+  window.addEventListener('mousedown', onModeSwitcherLongPressGuard, true);
+  window.addEventListener('touchstart', onModeSwitcherLongPressGuard, true);
+  window.addEventListener('keydown', onModeSwitcherKeydownGuard, true);
+
   document.addEventListener('click', onUserModeMenuClick, true);
   document.addEventListener('click', onNewChatSameTabClick, true);
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -1566,12 +1937,26 @@
       switcherSettings.defaultModel = merged.modelSwitcher?.defaultModel || '';
       switcherSettings.defaultThinkingLevel = merged.modelSwitcher?.defaultThinkingLevel || '';
       switcherSettings.showToast = merged.modelSwitcher?.showToast !== false;
+      switcherSettings.disableLongPressEasterEgg =
+        merged.modelSwitcher?.disableLongPressEasterEgg !== false;
+      switcherSettings.quickPillsEnabled = Boolean(merged.modelSwitcher?.quickPillsEnabled);
+      switcherSettings.quickPills = Array.isArray(merged.modelSwitcher?.quickPills)
+        ? merged.modelSwitcher.quickPills
+        : [];
     } else if (raw && typeof raw === 'object') {
       switcherSettings.enabled = raw.modules?.modelSwitcherEnabled !== false;
       switcherSettings.defaultModel = raw.modelSwitcher?.defaultModel || '';
       switcherSettings.defaultThinkingLevel = raw.modelSwitcher?.defaultThinkingLevel || '';
       switcherSettings.showToast = raw.modelSwitcher?.showToast !== false;
+      switcherSettings.disableLongPressEasterEgg =
+        raw.modelSwitcher?.disableLongPressEasterEgg !== false;
+      switcherSettings.quickPillsEnabled = Boolean(raw.modelSwitcher?.quickPillsEnabled);
+      switcherSettings.quickPills = Array.isArray(raw.modelSwitcher?.quickPills)
+        ? raw.modelSwitcher.quickPills
+        : [];
     }
+
+    renderQuickPillsBar();
   }
 
   function onRuntimeMessage(message, sender, sendResponse) {
@@ -1601,6 +1986,10 @@
 
   function onStorageChanged(changes, areaName) {
     if (areaName !== 'local') return;
+    if (changes[CATALOG_STORAGE_KEY]) {
+      cachedCatalog = changes[CATALOG_STORAGE_KEY].newValue || null;
+      updateQuickPillsActiveState();
+    }
     if (changes[STORAGE_KEY]) {
       applySettings(changes[STORAGE_KEY].newValue);
     }
@@ -1611,10 +2000,15 @@
 
   window.__gemModelSwitcherTeardown = () => {
     tornDown = true;
+    removeQuickPillsBar();
     if (unsubscribeSpaNav) unsubscribeSpaNav();
     if (bootTimeoutId) clearTimeout(bootTimeoutId);
     if (userSwitchVerifyTimer) clearTimeout(userSwitchVerifyTimer);
     if (newChatApplyTimer) clearTimeout(newChatApplyTimer);
+    window.removeEventListener('pointerdown', onModeSwitcherLongPressGuard, true);
+    window.removeEventListener('mousedown', onModeSwitcherLongPressGuard, true);
+    window.removeEventListener('touchstart', onModeSwitcherLongPressGuard, true);
+    window.removeEventListener('keydown', onModeSwitcherKeydownGuard, true);
     document.removeEventListener('click', onUserModeMenuClick, true);
     document.removeEventListener('click', onNewChatSameTabClick, true);
     document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1623,7 +2017,7 @@
   };
 
   // --- Init ---
-  log('model-switcher.js v11 initialized on', window.location.href);
+  log('model-switcher.js v16 initialized on', window.location.href);
 
   chrome.storage.local.get([STORAGE_KEY, CATALOG_STORAGE_KEY], (res) => {
     if (tornDown) return;
@@ -1643,6 +2037,8 @@
           initialBootComplete = true;
           lastObservedHref = window.location.href;
           lastObservedPathname = window.location.pathname;
+          renderQuickPillsBar();
+          scheduleQuickPillsActiveSync(500);
           startRouteWatcher();
         }
       }
