@@ -60,6 +60,7 @@
     }
     if (normalized.ui && typeof normalized.ui === 'object') {
       delete normalized.ui.activePopupTab;
+      delete normalized.ui.activeAppearanceSubtab;
     }
     return normalized;
   }

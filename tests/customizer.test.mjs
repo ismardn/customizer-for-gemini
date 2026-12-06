@@ -238,4 +238,57 @@ describe('customizer.js', () => {
     });
     assert.equal(rootEl.getAttribute('data-gem-hide-disclaimer'), 'false');
   });
+
+  it('applies ambient background pattern attributes, auto/custom accent RGB, intensity, and clears when disabled', (t) => {
+    const { rootEl, chrome } = loadCustomizer(t, {
+      schemaVersion: 13,
+      modules: { bubbleStylingEnabled: true },
+      bubbles: {
+        user: { enabled: true, bgColor: '#10b981' }
+      },
+      chatBg: {
+        enabled: false,
+        pattern: 'aurora',
+        patternColorMode: 'auto',
+        patternIntensity: 60,
+        patternAnimate: true
+      }
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-bg-pattern'), 'aurora');
+    assert.equal(rootEl.getAttribute('data-gem-bg-pattern-animate'), 'true');
+    assert.equal(rootEl.style.getPropertyValue('--gem-bg-accent-rgb'), '16, 185, 129');
+    assert.equal(rootEl.style.getPropertyValue('--gem-bg-intensity'), '0.6');
+
+    // Switching to custom accent overrides auto bubble color
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 13,
+        modules: { bubbleStylingEnabled: true },
+        chatBg: {
+          enabled: false,
+          pattern: 'horizon',
+          patternColorMode: 'custom',
+          patternColor: '#3b82f6',
+          patternIntensity: 35,
+          patternAnimate: false
+        }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-bg-pattern'), 'horizon');
+    assert.equal(rootEl.getAttribute('data-gem-bg-pattern-animate'), 'false');
+    assert.equal(rootEl.style.getPropertyValue('--gem-bg-accent-rgb'), '59, 130, 246');
+    assert.equal(rootEl.style.getPropertyValue('--gem-bg-intensity'), '0.35');
+
+    // Disabling styling master clears ambient pattern cleanly
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 13,
+        modules: { bubbleStylingEnabled: false },
+        chatBg: { pattern: 'horizon', patternIntensity: 50 }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-bg-pattern'), 'none');
+    assert.equal(rootEl.style.getPropertyValue('--gem-bg-accent-rgb'), '');
+  });
 });

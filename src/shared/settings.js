@@ -12,6 +12,7 @@
   }
 
   const STORAGE_KEY = 'customizerSettings';
+  const BG_PATTERNS = ['none', 'aurora', 'dots', 'grid', 'horizon', 'stars', 'diagonal', 'grain'];
 
   const DEFAULT_CUSTOMIZER_SETTINGS = {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
@@ -51,7 +52,12 @@
     },
     chatBg: {
       enabled: false,
-      color: '#0f0f0f'
+      color: '#0f0f0f',
+      pattern: 'none',
+      patternColorMode: 'auto',
+      patternColor: '#60a5fa',
+      patternIntensity: 45,
+      patternAnimate: false
     },
     chatWidth: {
       enabled: false,
@@ -82,6 +88,7 @@
     },
     ui: {
       activePopupTab: 'appearance',
+      activeAppearanceSubtab: 'bubbles',
       previewTheme: 'dark'
     }
   };
@@ -300,6 +307,27 @@
       if (typeof raw.chatBg.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.chatBg.color)) {
         base.chatBg.color = raw.chatBg.color.toLowerCase();
       }
+      if (typeof raw.chatBg.pattern === 'string' && BG_PATTERNS.includes(raw.chatBg.pattern)) {
+        base.chatBg.pattern = raw.chatBg.pattern;
+      }
+      if (raw.chatBg.patternColorMode === 'auto' || raw.chatBg.patternColorMode === 'custom') {
+        base.chatBg.patternColorMode = raw.chatBg.patternColorMode;
+      }
+      if (
+        typeof raw.chatBg.patternColor === 'string' &&
+        /^#[0-9a-f]{6}$/i.test(raw.chatBg.patternColor)
+      ) {
+        base.chatBg.patternColor = raw.chatBg.patternColor.toLowerCase();
+      }
+      if (typeof raw.chatBg.patternIntensity === 'number' && !isNaN(raw.chatBg.patternIntensity)) {
+        base.chatBg.patternIntensity = Math.min(
+          100,
+          Math.max(5, Math.round(raw.chatBg.patternIntensity))
+        );
+      }
+      if (typeof raw.chatBg.patternAnimate === 'boolean') {
+        base.chatBg.patternAnimate = raw.chatBg.patternAnimate;
+      }
     }
 
     if (raw.chatWidth && typeof raw.chatWidth === 'object') {
@@ -349,6 +377,9 @@
     if (raw.ui && typeof raw.ui === 'object') {
       if (['appearance', 'quota', 'models', 'modules'].includes(raw.ui.activePopupTab)) {
         base.ui.activePopupTab = raw.ui.activePopupTab;
+      }
+      if (['bubbles', 'background', 'layout'].includes(raw.ui.activeAppearanceSubtab)) {
+        base.ui.activeAppearanceSubtab = raw.ui.activeAppearanceSubtab;
       }
       if (raw.ui.previewTheme === 'dark' || raw.ui.previewTheme === 'light') {
         base.ui.previewTheme = raw.ui.previewTheme;
@@ -401,6 +432,7 @@
   globalThis.GeminiCustomizerSettings = {
     version: SETTINGS_SCHEMA_VERSION,
     STORAGE_KEY,
+    BG_PATTERNS,
     MAX_QUICK_PILLS,
     MAX_MODEL_PROMPT_THRESHOLDS,
     DEFAULT_CUSTOMIZER_SETTINGS,

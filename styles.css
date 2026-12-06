@@ -630,6 +630,125 @@ html[data-gem-custom-chat-bg="true"] .input-gradient {
   background: linear-gradient(180deg, transparent 0%, var(--gem-chat-bg) 55%) !important;
 }
 
+/* --- Ambient Chat Background Patterns (Pure CSS, 0% Idle CPU) --- */
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) bard-sidenav-content {
+  position: relative !important;
+  isolation: isolate !important;
+}
+
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) main,
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) chat-window,
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) chat-window-content,
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) #chat-history,
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) infinite-scroller.chat-history,
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) input-container,
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) input-container .bottom-container {
+  background-color: transparent !important;
+}
+
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) input-container::before,
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) .input-gradient {
+  background: transparent !important;
+}
+
+html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) bard-sidenav-content::before {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: -1 !important;
+  pointer-events: none !important;
+  opacity: var(--gem-bg-intensity, 0.45) !important;
+}
+
+html[data-gem-bg-pattern="aurora"] bard-sidenav-content::before {
+  background-image:
+    radial-gradient(62% 52% at 14% 12%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.34) 0%, transparent 72%),
+    radial-gradient(56% 48% at 88% 84%, rgba(var(--gem-bg-accent-alt-rgb, 139, 92, 246), 0.28) 0%, transparent 72%),
+    radial-gradient(45% 40% at 52% 48%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.09) 0%, transparent 75%);
+}
+
+html[data-gem-bg-pattern="dots"] bard-sidenav-content::before {
+  background-image: radial-gradient(
+    circle,
+    rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.46) 1.15px,
+    transparent 1.15px
+  );
+  background-size: 24px 24px;
+  -webkit-mask-image: radial-gradient(ellipse 88% 84% at 50% 48%, #000 50%, transparent 100%);
+  mask-image: radial-gradient(ellipse 88% 84% at 50% 48%, #000 50%, transparent 100%);
+}
+
+html[data-gem-bg-pattern="grid"] bard-sidenav-content::before {
+  background-image:
+    linear-gradient(to right, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.18) 1px, transparent 1px);
+  background-size: 32px 32px;
+  -webkit-mask-image: radial-gradient(ellipse 86% 82% at 50% 48%, #000 45%, transparent 100%);
+  mask-image: radial-gradient(ellipse 86% 82% at 50% 48%, #000 45%, transparent 100%);
+}
+
+html[data-gem-bg-pattern="horizon"] bard-sidenav-content::before {
+  background-image:
+    radial-gradient(
+      76% 40% at 50% 102%,
+      rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.4) 0%,
+      rgba(var(--gem-bg-accent-alt-rgb, 139, 92, 246), 0.16) 44%,
+      transparent 74%
+    ),
+    radial-gradient(
+      50% 24% at 50% 0%,
+      rgba(var(--gem-bg-accent-alt-rgb, 139, 92, 246), 0.14) 0%,
+      transparent 70%
+    );
+}
+
+html[data-gem-bg-pattern="stars"] bard-sidenav-content::before {
+  background-image:
+    radial-gradient(1.25px 1.25px at 18% 24%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.78) 50%, transparent 100%),
+    radial-gradient(1px 1px at 76% 18%, rgba(var(--gem-bg-accent-alt-rgb, 167, 139, 250), 0.7) 50%, transparent 100%),
+    radial-gradient(1.35px 1.35px at 42% 62%, rgba(255, 255, 255, 0.58) 50%, transparent 100%),
+    radial-gradient(1px 1px at 86% 74%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.65) 50%, transparent 100%),
+    radial-gradient(1.2px 1.2px at 26% 84%, rgba(255, 255, 255, 0.48) 50%, transparent 100%),
+    radial-gradient(50% 42% at 78% 18%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.14) 0%, transparent 72%);
+  background-size: 260px 260px, 340px 340px, 210px 210px, 290px 290px, 380px 380px, 100% 100%;
+}
+
+html[data-gem-bg-pattern="diagonal"] bard-sidenav-content::before {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.16) 0px,
+    rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.16) 1px,
+    transparent 1px,
+    transparent 18px
+  );
+  -webkit-mask-image: radial-gradient(ellipse 92% 88% at 50% 50%, #000 40%, transparent 100%);
+  mask-image: radial-gradient(ellipse 92% 88% at 50% 50%, #000 40%, transparent 100%);
+}
+
+html[data-gem-bg-pattern="grain"] bard-sidenav-content::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+  opacity: calc(var(--gem-bg-intensity, 0.45) * 0.24) !important;
+}
+
+@keyframes gem-bg-ambient-drift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(-1.5%, 1.2%, 0) scale(1.05);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-gem-bg-pattern="aurora"][data-gem-bg-pattern-animate="true"] bard-sidenav-content::before,
+  html[data-gem-bg-pattern="horizon"][data-gem-bg-pattern-animate="true"] bard-sidenav-content::before,
+  html[data-gem-bg-pattern="stars"][data-gem-bg-pattern-animate="true"] bard-sidenav-content::before {
+    will-change: transform;
+    animation: gem-bg-ambient-drift 18s ease-in-out infinite alternate;
+  }
+}
+
 /* --- Custom Chat Width Expansion --- */
 
 html[data-gem-custom-chat-width="true"] chat-window-content,

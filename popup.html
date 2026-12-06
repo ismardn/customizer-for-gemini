@@ -31,7 +31,7 @@
         <circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
         <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>
       </svg>
-      <span>Bubbles</span>
+      <span>Style</span>
     </button>
     <button class="menu-tab-btn" data-tab="quota" role="tab" aria-selected="false" type="button">
       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -88,56 +88,15 @@
       </div>
     </div>
 
-    <div class="presets-row" id="presets-row"></div>
-
-    <div class="card">
-      <div class="card-title-row">
-        <span class="card-title">Chat Background</span>
-        <label class="switch" title="Enable custom chat background color">
-          <input type="checkbox" id="chat-bg-enabled">
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="bubble-controls" id="chat-bg-controls">
-        <div class="control-row" style="margin-top:0;">
-          <div class="color-picker-group">
-            <input type="color" id="chat-bg-color" value="#0f0f0f" aria-label="Chat background color">
-            <input type="text" class="hex-input" id="chat-bg-hex" value="#0F0F0F" maxlength="9" spellcheck="false" autocomplete="off" aria-label="Chat background hex color">
-          </div>
-          <div class="swatches" id="chat-bg-swatches"></div>
-        </div>
-      </div>
+    <div class="subtab-bar" role="tablist" aria-label="Style categories">
+      <button type="button" class="subtab-btn active" data-subtab="bubbles" role="tab" aria-selected="true">Bubbles</button>
+      <button type="button" class="subtab-btn" data-subtab="background" role="tab" aria-selected="false">Background</button>
+      <button type="button" class="subtab-btn" data-subtab="layout" role="tab" aria-selected="false">Layout</button>
     </div>
 
-    <div class="card">
-      <div class="card-title-row">
-        <span class="card-title">Chat Width</span>
-        <label class="switch" title="Customize chat conversation width">
-          <input type="checkbox" id="chat-width-enabled">
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="bubble-controls" id="chat-width-controls">
-        <div class="control-row" style="margin-top:0;">
-          <span class="range-label">Width</span>
-          <input type="range" id="chat-width-percent" min="25" max="100" step="1" value="85" aria-label="Chat width percentage">
-          <span class="range-val" id="chat-width-percent-val">85%</span>
-        </div>
-        <div class="width-presets-row" id="chat-width-presets">
-          <button type="button" class="width-preset-btn" data-width="40">40%</button>
-          <button type="button" class="width-preset-btn" data-width="55">55%</button>
-          <button type="button" class="width-preset-btn" data-width="70">70%</button>
-          <button type="button" class="width-preset-btn" data-width="85">85%</button>
-          <button type="button" class="width-preset-btn" data-width="100">100%</button>
-        </div>
-        <div class="options-row">
-          <label class="checkbox-label">
-            <input type="checkbox" id="chat-width-input" checked>
-            <span>Also adjust prompt input bar</span>
-          </label>
-        </div>
-      </div>
-    </div>
+    <!-- SUBPANEL: BUBBLES -->
+    <div class="subpanel active" id="subpanel-bubbles">
+      <div class="presets-row" id="presets-row"></div>
 
     <div class="card">
       <div class="card-title-row">
@@ -266,6 +225,135 @@
               <input type="text" class="hex-input" id="model-text-hex" value="#F1F5F9" maxlength="9" spellcheck="false" autocomplete="off" aria-label="Gemini response text hex color">
             </div>
             <div class="swatches" id="model-text-swatches"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    </div>
+
+    <!-- SUBPANEL: BACKGROUND -->
+    <div class="subpanel" id="subpanel-background">
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">Ambient Background</span>
+          <span class="meta-pill">Pure CSS · 0% CPU</span>
+        </div>
+        <p class="card-subtitle">Subtle background textures and glows that layer cleanly behind conversations without affecting readability.</p>
+        <div class="bg-pattern-grid" id="bg-pattern-grid">
+          <button type="button" class="bg-pattern-tile active" data-pattern="none">
+            <span class="bg-tile-thumb" data-thumb="none"></span>
+            <span class="bg-tile-label">None</span>
+          </button>
+          <button type="button" class="bg-pattern-tile" data-pattern="aurora">
+            <span class="bg-tile-thumb" data-thumb="aurora"></span>
+            <span class="bg-tile-label">Aurora</span>
+          </button>
+          <button type="button" class="bg-pattern-tile" data-pattern="dots">
+            <span class="bg-tile-thumb" data-thumb="dots"></span>
+            <span class="bg-tile-label">Dots</span>
+          </button>
+          <button type="button" class="bg-pattern-tile" data-pattern="grid">
+            <span class="bg-tile-thumb" data-thumb="grid"></span>
+            <span class="bg-tile-label">Grid</span>
+          </button>
+          <button type="button" class="bg-pattern-tile" data-pattern="horizon">
+            <span class="bg-tile-thumb" data-thumb="horizon"></span>
+            <span class="bg-tile-label">Horizon</span>
+          </button>
+          <button type="button" class="bg-pattern-tile" data-pattern="stars">
+            <span class="bg-tile-thumb" data-thumb="stars"></span>
+            <span class="bg-tile-label">Stars</span>
+          </button>
+          <button type="button" class="bg-pattern-tile" data-pattern="diagonal">
+            <span class="bg-tile-thumb" data-thumb="diagonal"></span>
+            <span class="bg-tile-label">Silk</span>
+          </button>
+          <button type="button" class="bg-pattern-tile" data-pattern="grain">
+            <span class="bg-tile-thumb" data-thumb="grain"></span>
+            <span class="bg-tile-label">Grain</span>
+          </button>
+        </div>
+
+        <div class="bubble-controls" id="bg-pattern-options">
+          <div class="control-row">
+            <span class="range-label">Intensity</span>
+            <input type="range" id="bg-pattern-intensity" min="5" max="100" step="1" value="45" aria-label="Ambient background intensity">
+            <span class="range-val" id="bg-pattern-intensity-val">45%</span>
+          </div>
+          <div class="options-row" id="bg-pattern-accent-row">
+            <div class="border-mode-group">
+              <span>Accent:</span>
+              <select class="compact-select" id="bg-pattern-color-mode" aria-label="Ambient pattern accent mode">
+                <option value="auto">Auto (Bubble)</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+            <label class="checkbox-label" id="bg-pattern-animate-wrap" title="Ultra-slow 18s ambient drift (respects Reduced Motion)">
+              <input type="checkbox" id="bg-pattern-animate">
+              <span>Slow drift</span>
+            </label>
+          </div>
+          <div class="sub-controls" id="bg-pattern-color-controls" style="display:none;">
+            <div class="control-row" style="margin-top:0;">
+              <div class="color-picker-group">
+                <input type="color" id="bg-pattern-color" value="#60a5fa" aria-label="Ambient background accent color">
+                <input type="text" class="hex-input" id="bg-pattern-hex" value="#60A5FA" maxlength="9" spellcheck="false" autocomplete="off" aria-label="Ambient background accent hex">
+              </div>
+              <div class="swatches" id="bg-pattern-swatches"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">Solid Base Color</span>
+          <label class="switch" title="Override Gemini's default canvas color">
+            <input type="checkbox" id="chat-bg-enabled">
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="bubble-controls" id="chat-bg-controls">
+          <div class="control-row" style="margin-top:0;">
+            <div class="color-picker-group">
+              <input type="color" id="chat-bg-color" value="#0f0f0f" aria-label="Chat background color">
+              <input type="text" class="hex-input" id="chat-bg-hex" value="#0F0F0F" maxlength="9" spellcheck="false" autocomplete="off" aria-label="Chat background hex color">
+            </div>
+            <div class="swatches" id="chat-bg-swatches"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SUBPANEL: LAYOUT -->
+    <div class="subpanel" id="subpanel-layout">
+      <div class="card">
+        <div class="card-title-row">
+          <span class="card-title">Chat Width</span>
+          <label class="switch" title="Customize chat conversation width">
+            <input type="checkbox" id="chat-width-enabled">
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="card-subtitle">Expand or narrow the conversation column on wide screens (automatically adapts on half-screen windows).</p>
+        <div class="bubble-controls" id="chat-width-controls">
+          <div class="control-row" style="margin-top:0;">
+            <span class="range-label">Width</span>
+            <input type="range" id="chat-width-percent" min="25" max="100" step="1" value="85" aria-label="Chat width percentage">
+            <span class="range-val" id="chat-width-percent-val">85%</span>
+          </div>
+          <div class="width-presets-row" id="chat-width-presets">
+            <button type="button" class="width-preset-btn" data-width="40">40%</button>
+            <button type="button" class="width-preset-btn" data-width="55">55%</button>
+            <button type="button" class="width-preset-btn" data-width="70">70%</button>
+            <button type="button" class="width-preset-btn" data-width="85">85%</button>
+            <button type="button" class="width-preset-btn" data-width="100">100%</button>
+          </div>
+          <div class="options-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chat-width-input" checked>
+              <span>Also adjust prompt input bar</span>
+            </label>
           </div>
         </div>
       </div>

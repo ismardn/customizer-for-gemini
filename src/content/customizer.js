@@ -49,6 +49,36 @@
     return { color: chatBgConfig.color || '#0f0f0f' };
   }
 
+  function computeCompanionRgb(r, g, b) {
+    // Rotate hue subtly toward an analogous companion accent for dual-tone glows (aurora / horizon)
+    const ar = Math.min(255, Math.round(r * 0.45 + b * 0.55 + 32));
+    const ag = Math.min(255, Math.round(g * 0.5 + r * 0.25 + 24));
+    const ab = Math.min(255, Math.round(b * 0.65 + g * 0.35 + 48));
+    return `${ar}, ${ag}, ${ab}`;
+  }
+
+  function computeBgPatternStyle(settings, masterEnabled) {
+    const chatBg = settings?.chatBg;
+    if (!masterEnabled || !chatBg || !chatBg.pattern || chatBg.pattern === 'none') {
+      return null;
+    }
+    const accentHex =
+      chatBg.patternColorMode === 'custom'
+        ? chatBg.patternColor || '#60a5fa'
+        : settings.bubbles?.user?.enabled
+          ? settings.bubbles.user.bgColor
+          : '#60a5fa';
+    const { r, g, b } = settingsLib.parseHexRgb(accentHex);
+    const intensityPct = Math.min(100, Math.max(5, Math.round(Number(chatBg.patternIntensity) || 45)));
+    return {
+      pattern: chatBg.pattern,
+      accentRgb: `${r}, ${g}, ${b}`,
+      accentAltRgb: computeCompanionRgb(r, g, b),
+      intensity: +(intensityPct / 100).toFixed(2),
+      animate: Boolean(chatBg.patternAnimate)
+    };
+  }
+
   function computeChatWidthStyle(chatWidthConfig) {
     if (!chatWidthConfig || !chatWidthConfig.enabled) {
       return null;
@@ -569,6 +599,22 @@
       root.style.removeProperty('--gem-chat-bg');
     }
 
+    const bgPattern = computed.bgPattern;
+    root.setAttribute('data-gem-bg-pattern', bgPattern ? bgPattern.pattern : 'none');
+    root.setAttribute(
+      'data-gem-bg-pattern-animate',
+      bgPattern && bgPattern.animate ? 'true' : 'false'
+    );
+    if (bgPattern) {
+      root.style.setProperty('--gem-bg-accent-rgb', bgPattern.accentRgb);
+      root.style.setProperty('--gem-bg-accent-alt-rgb', bgPattern.accentAltRgb);
+      root.style.setProperty('--gem-bg-intensity', String(bgPattern.intensity));
+    } else {
+      root.style.removeProperty('--gem-bg-accent-rgb');
+      root.style.removeProperty('--gem-bg-accent-alt-rgb');
+      root.style.removeProperty('--gem-bg-intensity');
+    }
+
     const isChatWidthActive = Boolean(computed.chatWidth);
     const isChatWidthInputActive = Boolean(computed.chatWidth && computed.chatWidth.widenInput);
     root.setAttribute('data-gem-custom-chat-width', isChatWidthActive ? 'true' : 'false');
@@ -647,6 +693,7 @@
 
     const computed = {
       chatBg: computeChatBgStyle(settings.chatBg, bubblesMaster),
+      bgPattern: computeBgPatternStyle(settings, bubblesMaster),
       chatWidth: computeChatWidthStyle(settings.chatWidth),
       user: computeRoleStyle(settings.bubbles.user, bubblesMaster),
       model: computeRoleStyle(settings.bubbles.model, bubblesMaster)

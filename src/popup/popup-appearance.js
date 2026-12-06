@@ -21,6 +21,29 @@
     const chatBgHexEl = document.getElementById('chat-bg-hex');
     const chatBgSwatchesEl = document.getElementById('chat-bg-swatches');
 
+    const subtabButtons = document.querySelectorAll('.subtab-btn');
+    const subpanels = {
+      bubbles: document.getElementById('subpanel-bubbles'),
+      background: document.getElementById('subpanel-background'),
+      layout: document.getElementById('subpanel-layout')
+    };
+
+    const bgPatternTiles = document.querySelectorAll('#bg-pattern-grid .bg-pattern-tile');
+    const bgPatternOptionsEl = document.getElementById('bg-pattern-options');
+    const bgPatternIntensityEl = document.getElementById('bg-pattern-intensity');
+    const bgPatternIntensityValEl = document.getElementById('bg-pattern-intensity-val');
+    const bgPatternAccentRow = document.getElementById('bg-pattern-accent-row');
+    const bgPatternColorModeEl = document.getElementById('bg-pattern-color-mode');
+    const bgPatternColorControlsEl = document.getElementById('bg-pattern-color-controls');
+    const bgPatternColorEl = document.getElementById('bg-pattern-color');
+    const bgPatternHexEl = document.getElementById('bg-pattern-hex');
+    const bgPatternSwatchesEl = document.getElementById('bg-pattern-swatches');
+    const bgPatternAnimateWrap = document.getElementById('bg-pattern-animate-wrap');
+    const bgPatternAnimateEl = document.getElementById('bg-pattern-animate');
+
+    const ANIMATABLE_PATTERNS = new Set(['aurora', 'horizon', 'stars']);
+    const bgPatternSwatchButtons = [];
+
     const chatWidthEnabledEl = document.getElementById('chat-width-enabled');
     const chatWidthControlsEl = document.getElementById('chat-width-controls');
     const chatWidthPercentEl = document.getElementById('chat-width-percent');
@@ -103,6 +126,29 @@
         previewThemeToggle.title = customChatBgActive
           ? 'Custom Chat Background overrides the Dark/Light canvas'
           : 'Preview Gemini Dark or Light theme';
+      }
+
+      const bgPattern = masterEnabled ? s.chatBg?.pattern || 'none' : 'none';
+      previewStage.setAttribute('data-bg-pattern', bgPattern);
+      if (bgPattern !== 'none') {
+        const accentHex =
+          s.chatBg?.patternColorMode === 'custom'
+            ? s.chatBg?.patternColor || '#60a5fa'
+            : s.bubbles?.user?.enabled
+              ? s.bubbles.user.bgColor
+              : '#60a5fa';
+        const { r, g, b } = settingsLib.parseHexRgb(accentHex);
+        const ar = Math.min(255, Math.round(r * 0.45 + b * 0.55 + 32));
+        const ag = Math.min(255, Math.round(g * 0.5 + r * 0.25 + 24));
+        const ab = Math.min(255, Math.round(b * 0.65 + g * 0.35 + 48));
+        const intensity = Math.min(100, Math.max(5, Number(s.chatBg?.patternIntensity) || 45)) / 100;
+        previewStage.style.setProperty('--gem-bg-accent-rgb', `${r}, ${g}, ${b}`);
+        previewStage.style.setProperty('--gem-bg-accent-alt-rgb', `${ar}, ${ag}, ${ab}`);
+        previewStage.style.setProperty('--gem-bg-intensity', intensity.toFixed(2));
+      } else {
+        previewStage.style.removeProperty('--gem-bg-accent-rgb');
+        previewStage.style.removeProperty('--gem-bg-accent-alt-rgb');
+        previewStage.style.removeProperty('--gem-bg-intensity');
       }
 
       applyPreviewBubble(previewUserBubble, s.bubbles.user, masterEnabled);
@@ -387,10 +433,90 @@
       renderRoleSwatches(role);
     }
 
+    function renderAppearanceSubtabs() {
+      const activeSubtab = ['bubbles', 'background', 'layout'].includes(
+        ctx.currentSettings.ui?.activeAppearanceSubtab
+      )
+        ? ctx.currentSettings.ui.activeAppearanceSubtab
+        : 'bubbles';
+      subtabButtons.forEach((btn) => {
+        const isActive = btn.dataset.subtab === activeSubtab;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      });
+      for (const [key, panel] of Object.entries(subpanels)) {
+        if (panel) panel.classList.toggle('active', key === activeSubtab);
+      }
+    }
+
+    function initBgPatternSwatches() {
+      createSwatchRow(
+        bgPatternSwatchesEl,
+        settingsLib.COLOR_SWATCHES,
+        'Select ambient accent',
+        bgPatternSwatchButtons,
+        (hexLower) => {
+          ctx.currentSettings.modules.bubbleStylingEnabled = true;
+          ctx.currentSettings.chatBg.patternColorMode = 'custom';
+          ctx.currentSettings.chatBg.patternColor = hexLower;
+          renderAppearanceUI();
+          saveSettings(true);
+        }
+      );
+    }
+
+    function renderBgPatternControls() {
+      initBgPatternSwatches();
+      const cfg = ctx.currentSettings.chatBg || {};
+      const pattern = cfg.pattern || 'none';
+      const hasPattern = pattern !== 'none';
+      const intensity = Math.min(100, Math.max(5, Number(cfg.patternIntensity) || 45));
+      const colorMode = cfg.patternColorMode === 'custom' ? 'custom' : 'auto';
+      const colorHex = (cfg.patternColor || '#60a5fa').toLowerCase();
+
+      bgPatternTiles.forEach((tile) => {
+        tile.classList.toggle('active', tile.dataset.pattern === pattern);
+      });
+
+      if (bgPatternOptionsEl) {
+        bgPatternOptionsEl.classList.toggle('is-disabled', !hasPattern);
+      }
+      if (bgPatternIntensityEl && bgPatternIntensityEl.value !== String(intensity)) {
+        bgPatternIntensityEl.value = String(intensity);
+      }
+      if (bgPatternIntensityValEl) bgPatternIntensityValEl.textContent = `${intensity}%`;
+
+      if (bgPatternAccentRow) {
+        bgPatternAccentRow.style.display = pattern === 'grain' ? 'none' : 'flex';
+      }
+      if (bgPatternColorModeEl) bgPatternColorModeEl.value = colorMode;
+      if (bgPatternColorControlsEl) {
+        bgPatternColorControlsEl.style.display =
+          hasPattern && colorMode === 'custom' && pattern !== 'grain' ? 'block' : 'none';
+      }
+      if (bgPatternColorEl && bgPatternColorEl.value.toLowerCase() !== colorHex) {
+        bgPatternColorEl.value = colorHex;
+      }
+      if (bgPatternHexEl) syncHexInput(bgPatternHexEl, colorHex);
+
+      for (const { dot, hexLower } of bgPatternSwatchButtons) {
+        dot.classList.toggle('active', colorMode === 'custom' && colorHex === hexLower);
+      }
+
+      if (bgPatternAnimateWrap) {
+        bgPatternAnimateWrap.style.display = ANIMATABLE_PATTERNS.has(pattern) ? 'inline-flex' : 'none';
+      }
+      if (bgPatternAnimateEl) {
+        bgPatternAnimateEl.checked = Boolean(cfg.patternAnimate);
+      }
+    }
+
     function renderAppearanceUI() {
       ctx.modules.modulesTab?.renderModuleStates();
+      renderAppearanceSubtabs();
       renderPreview();
       renderPresets();
+      renderBgPatternControls();
       renderChatBgControls();
       renderChatWidthControls();
       renderRoleControls('user');
@@ -407,6 +533,82 @@
     previewLightBtn.addEventListener('click', () => {
       ctx.currentSettings.ui.previewTheme = 'light';
       renderPreview();
+      saveSettings(true);
+    });
+
+    subtabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextSubtab = btn.dataset.subtab;
+        if (!['bubbles', 'background', 'layout'].includes(nextSubtab)) return;
+        if (!ctx.currentSettings.ui) {
+          ctx.currentSettings.ui = {
+            activePopupTab: 'appearance',
+            activeAppearanceSubtab: nextSubtab,
+            previewTheme: 'dark'
+          };
+        } else {
+          ctx.currentSettings.ui.activeAppearanceSubtab = nextSubtab;
+        }
+        renderAppearanceSubtabs();
+        saveSettings(true, { isDeviceLocalOnly: true });
+      });
+    });
+
+    bgPatternTiles.forEach((tile) => {
+      tile.addEventListener('click', () => {
+        const nextPattern = tile.dataset.pattern || 'none';
+        ctx.currentSettings.chatBg.pattern = nextPattern;
+        if (nextPattern !== 'none') {
+          ctx.currentSettings.modules.bubbleStylingEnabled = true;
+        }
+        renderAppearanceUI();
+        saveSettings(true);
+      });
+    });
+
+    if (bgPatternIntensityEl) {
+      const onPatternIntensity = (immediate) => {
+        ctx.currentSettings.chatBg.patternIntensity = Math.min(
+          100,
+          Math.max(5, parseInt(bgPatternIntensityEl.value, 10) || 45)
+        );
+        renderPreview();
+        renderBgPatternControls();
+        saveSettings(immediate);
+      };
+      bgPatternIntensityEl.addEventListener('input', () => onPatternIntensity(false));
+      bgPatternIntensityEl.addEventListener('change', () => onPatternIntensity(true));
+    }
+
+    bgPatternColorModeEl?.addEventListener('change', () => {
+      ctx.currentSettings.chatBg.patternColorMode =
+        bgPatternColorModeEl.value === 'custom' ? 'custom' : 'auto';
+      renderPreview();
+      renderBgPatternControls();
+      saveSettings(true);
+    });
+
+    if (bgPatternColorEl && bgPatternHexEl) {
+      const onPatternColor = (hex, immediate) => {
+        ctx.currentSettings.modules.bubbleStylingEnabled = true;
+        ctx.currentSettings.chatBg.patternColorMode = 'custom';
+        ctx.currentSettings.chatBg.patternColor = hex.toLowerCase();
+        renderPreview();
+        renderBgPatternControls();
+        saveSettings(immediate);
+      };
+      bgPatternColorEl.addEventListener('input', () => onPatternColor(bgPatternColorEl.value, false));
+      bgPatternColorEl.addEventListener('change', () => onPatternColor(bgPatternColorEl.value, true));
+      bindHexInput(
+        bgPatternHexEl,
+        () => ctx.currentSettings.chatBg.patternColor || '#60a5fa',
+        (hex, immediate) => onPatternColor(hex, immediate)
+      );
+    }
+
+    bgPatternAnimateEl?.addEventListener('change', () => {
+      ctx.currentSettings.chatBg.patternAnimate = bgPatternAnimateEl.checked;
+      renderBgPatternControls();
       saveSettings(true);
     });
 
