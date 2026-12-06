@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const DOM_HELPER_VERSION = 1;
+  const DOM_HELPER_VERSION = 2;
   if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
     return;
   }
@@ -457,34 +457,187 @@
     return menu;
   }
 
-  async function closeModeMenu(modeBtn) {
-    if (!modeBtn) return;
-    const isStillOpen = () =>
-      modeBtn.getAttribute('aria-expanded') === 'true' || Boolean(findOpenModeMenu(modeBtn));
-
-    if (!isStillOpen()) return;
-
-    const closeWaitOpts = {
-      root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
-      attributes: true,
-      attributeFilter: ['data-visible', 'aria-expanded']
-    };
-
-    const shield = document.querySelector('bard-mode-switcher .popover-click-shield');
-    if (shield) {
-      shield.click();
-      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+  function dispatchPointerEvents(el, eventNames) {
+    if (!el || typeof el.dispatchEvent !== 'function') return;
+    for (const evtName of eventNames) {
+      const EventCtor =
+        evtName.startsWith('pointer') && typeof PointerEvent === 'function'
+          ? PointerEvent
+          : MouseEvent;
+      const bubbles = !evtName.endsWith('enter') && !evtName.endsWith('leave');
+      try {
+        el.dispatchEvent(new EventCtor(evtName, { bubbles, cancelable: true }));
+      } catch (_) {}
     }
-    if (isStillOpen()) {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })
+  }
+
+  function dispatchFullClick(el) {
+    if (!el) return;
+    for (const evtName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      const EventCtor =
+        evtName.startsWith('pointer') && typeof PointerEvent === 'function'
+          ? PointerEvent
+          : MouseEvent;
+      try {
+        el.dispatchEvent(
+          new EventCtor(evtName, { bubbles: true, cancelable: true, button: 0, buttons: evtName.endsWith('down') ? 1 : 0 })
+        );
+      } catch (_) {}
+    }
+    try {
+      el.click();
+    } catch (_) {}
+  }
+
+  function resetSubmenuHoverState(thinkingTrigger, submenu = null) {
+    const leaveEvents = ['pointerout', 'mouseout', 'pointerleave', 'mouseleave'];
+    if (submenu) {
+      dispatchPointerEvents(submenu, leaveEvents);
+    }
+    if (thinkingTrigger) {
+      const inner = thinkingTrigger.querySelector('gem-menu-item-content');
+      if (inner) dispatchPointerEvents(inner, leaveEvents);
+      dispatchPointerEvents(thinkingTrigger, leaveEvents);
+    }
+  }
+
+  function findAnyOpenThinkingSubmenu(modeBtn, thinkingTrigger = null, modeMenu = null) {
+    const resolvedMenu = modeMenu || findOpenModeMenu(modeBtn);
+    const resolvedTrigger = thinkingTrigger || findThinkingTrigger(resolvedMenu);
+    if (resolvedTrigger) {
+      const direct = findOpenThinkingSubmenu(resolvedTrigger, resolvedMenu, true);
+      if (direct) return direct;
+    }
+    const visibleSub = document.querySelector(
+      'bard-mode-switcher .submenu-container gem-menu[data-visible="true"], ' +
+        'gem-menu[data-test-id="gem-mode-menu"] .submenu-container gem-menu[data-visible="true"]'
+    );
+    if (visibleSub) return visibleSub;
+    try {
+      const popoverSub = document.querySelector(
+        'bard-mode-switcher .submenu-container gem-menu:popover-open, ' +
+          'gem-menu[data-test-id="gem-mode-menu"] .submenu-container gem-menu:popover-open'
       );
-      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+      if (popoverSub) return popoverSub;
+    } catch (_) {}
+    return null;
+  }
+
+  function hideOpenPopoversInSwitcher(modeBtn, thinkingTrigger = null, modeMenu = null, submenu = null) {
+    const candidates = new Set();
+    if (submenu) candidates.add(submenu);
+    if (modeMenu) candidates.add(modeMenu);
+    const modeControlledId = modeBtn?.getAttribute('aria-controls');
+    if (modeControlledId) {
+      const el = document.getElementById(modeControlledId);
+      if (el) candidates.add(el);
     }
+    const subControlledId = thinkingTrigger?.getAttribute('aria-controls');
+    if (subControlledId) {
+      const el = document.getElementById(subControlledId);
+      if (el) candidates.add(el);
+    }
+    try {
+      document
+        .querySelectorAll('bard-mode-switcher gem-menu:popover-open, gem-menu[data-test-id="gem-mode-menu"]:popover-open')
+        .forEach((el) => candidates.add(el));
+    } catch (_) {}
+
+    for (const el of candidates) {
+      try {
+        if (
+          typeof el.hidePopover === 'function' &&
+          typeof el.matches === 'function' &&
+          el.matches(':popover-open')
+        ) {
+          el.hidePopover();
+        }
+      } catch (_) {}
+    }
+  }
+
+  function blurFocusInsideSwitcher() {
+    try {
+      const active = document.activeElement;
+      if (
+        active &&
+        typeof active.blur === 'function' &&
+        active.closest?.('bard-mode-switcher, gem-menu, .cdk-overlay-popover')
+      ) {
+        active.blur();
+      }
+    } catch (_) {}
+  }
+
+  async function closeModeMenu(modeBtn, options = {}) {
+    if (!modeBtn) return;
+    const { thinkingTrigger = null, modeMenu = null, submenu = null } = options || {};
+    const resolvedMenu = modeMenu || findOpenModeMenu(modeBtn);
+    const resolvedTrigger = thinkingTrigger || findThinkingTrigger(resolvedMenu);
+    const resolvedSubmenu = submenu || findAnyOpenThinkingSubmenu(modeBtn, resolvedTrigger, resolvedMenu);
+
+    // Always clear synthetic hover state so no delayed Angular hover timer fires after close.
+    resetSubmenuHoverState(resolvedTrigger, resolvedSubmenu);
+
+    const isSubmenuStillOpen = () =>
+      Boolean(findAnyOpenThinkingSubmenu(modeBtn, resolvedTrigger, resolvedMenu)) ||
+      resolvedTrigger?.getAttribute('aria-expanded') === 'true';
+
+    const isStillOpen = () =>
+      modeBtn.getAttribute('aria-expanded') === 'true' ||
+      Boolean(findOpenModeMenu(modeBtn)) ||
+      isSubmenuStillOpen();
+
     if (isStillOpen()) {
-      modeBtn.click();
-      await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+      const closeWaitOpts = {
+        root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
+        attributes: true,
+        attributeFilter: ['data-visible', 'aria-expanded']
+      };
+
+      // Close any lingering thinking-level submenu first so its internal state resets cleanly.
+      const openSub = findAnyOpenThinkingSubmenu(modeBtn, resolvedTrigger, resolvedMenu);
+      if (openSub || resolvedTrigger?.getAttribute('aria-expanded') === 'true') {
+        const subTarget = openSub || resolvedTrigger;
+        try {
+          subTarget.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+          );
+        } catch (_) {}
+        await waitForCondition(() => !isSubmenuStillOpen(), 120, 16, closeWaitOpts);
+      }
+
+      if (isStillOpen()) {
+        const shield = document.querySelector('bard-mode-switcher .popover-click-shield');
+        if (shield) {
+          dispatchFullClick(shield);
+          await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+        }
+      }
+
+      if (isStillOpen()) {
+        const escTarget = findOpenModeMenu(modeBtn) || resolvedMenu || modeBtn || document;
+        try {
+          escTarget.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+          );
+        } catch (_) {}
+        await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+      }
+
+      if (isStillOpen() && document.body) {
+        dispatchFullClick(document.body);
+        await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+      }
+
+      if (isStillOpen()) {
+        modeBtn.click();
+        await waitForCondition(() => !isStillOpen(), 160, 16, closeWaitOpts);
+      }
     }
+
+    hideOpenPopoversInSwitcher(modeBtn, resolvedTrigger, resolvedMenu, resolvedSubmenu);
+    blurFocusInsideSwitcher();
   }
 
   async function openThinkingSubmenu(thinkingTrigger, modeMenu) {
@@ -500,39 +653,48 @@
       attributeFilter: ['data-visible', 'aria-expanded']
     };
 
-    for (const evtName of ['pointerenter', 'pointerover', 'mouseenter', 'mouseover']) {
-      const EventCtor =
-        evtName.startsWith('pointer') && typeof PointerEvent === 'function'
-          ? PointerEvent
-          : MouseEvent;
-      thinkingTrigger.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
-      inner.dispatchEvent(new EventCtor(evtName, { bubbles: true }));
-    }
-
+    // Prefer click first: avoids arming Gemini's delayed hover-open timer, which can otherwise
+    // collide with click/close and leave the thinking-level submenu stuck on the next manual open.
+    inner.click();
     let submenu = await waitForCondition(
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      55,
+      220,
       16,
       subWaitOpts
     );
     if (submenu) return submenu;
 
-    thinkingTrigger.focus();
-    inner.click();
+    // Fallback 1: spec-compliant hover events (enter/leave do not bubble; over/out bubble).
+    dispatchPointerEvents(thinkingTrigger, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter']);
+    if (inner !== thinkingTrigger) {
+      dispatchPointerEvents(inner, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter']);
+    }
+
     submenu = await waitForCondition(
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      450,
+      260,
       16,
       subWaitOpts
     );
     if (submenu) return submenu;
 
+    // Clear hover state before keyboard fallback so no hover timer lingers.
+    resetSubmenuHoverState(thinkingTrigger, null);
+
+    // Fallback 2: keyboard ArrowRight on focused trigger.
+    try {
+      thinkingTrigger.focus({ preventScroll: true });
+    } catch (_) {
+      try {
+        thinkingTrigger.focus();
+      } catch (_) {}
+    }
     thinkingTrigger.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true })
+      new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true })
     );
     submenu = await waitForCondition(
       () => findOpenThinkingSubmenu(thinkingTrigger, modeMenu, true),
-      450,
+      260,
       16,
       subWaitOpts
     );

@@ -560,7 +560,11 @@
             <span>Hide folder chats from Conversations</span>
           </label>
         </div>
-        <div class="options-row">
+        <div class="options-row" id="folders-bookmarks-perm-row">
+          <span class="perm-gate-label" title="Grant optional Bookmarks permission to unlock syncing folders &amp; settings across devices via Other Bookmarks">Sync folders &amp; settings via Bookmarks</span>
+          <button class="mini-icon-btn mini-icon-btn-accent" id="folders-grant-bookmarks-btn" type="button" title="Grant optional Bookmarks permission to unlock sync">Grant access</button>
+        </div>
+        <div class="options-row" id="folders-bookmarks-sync-row" style="display:none;">
           <label class="checkbox-label" title="Mirror folders &amp; extension settings inside a “Customizer for Gemini Sync” folder in Other Bookmarks so Brave Sync / Chrome Sync keeps everything in sync across devices">
             <input type="checkbox" id="folders-bookmarks-sync">
             <span>Sync folders &amp; settings via Other Bookmarks</span>

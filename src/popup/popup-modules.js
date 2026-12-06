@@ -33,8 +33,13 @@
     const modFoldersEnabledInput = document.getElementById('mod-folders-enabled');
     const foldersOptionsRow = document.getElementById('folders-options-row');
     const foldersHideFiledInput = document.getElementById('folders-hide-filed');
+    const foldersBookmarksPermRow = document.getElementById('folders-bookmarks-perm-row');
+    const foldersGrantBookmarksBtn = document.getElementById('folders-grant-bookmarks-btn');
+    const foldersBookmarksSyncRow = document.getElementById('folders-bookmarks-sync-row');
     const foldersBookmarksSyncInput = document.getElementById('folders-bookmarks-sync');
     const foldersSyncNowBtn = document.getElementById('folders-sync-now-btn');
+
+    let hasBookmarksPermission = false;
     const foldersExportBtn = document.getElementById('folders-export-btn');
     const foldersImportBtn = document.getElementById('folders-import-btn');
     const foldersImportFile = document.getElementById('folders-import-file');
@@ -99,13 +104,22 @@
         foldersHideFiledInput.checked = hideFiledInRecents;
         foldersHideFiledInput.disabled = !foldersEnabled;
       }
+      if (foldersBookmarksPermRow) {
+        foldersBookmarksPermRow.style.display = hasBookmarksPermission ? 'none' : 'flex';
+      }
+      if (foldersGrantBookmarksBtn) {
+        foldersGrantBookmarksBtn.disabled = !foldersEnabled;
+      }
+      if (foldersBookmarksSyncRow) {
+        foldersBookmarksSyncRow.style.display = hasBookmarksPermission ? 'flex' : 'none';
+      }
       if (foldersBookmarksSyncInput) {
-        foldersBookmarksSyncInput.checked = bookmarksSyncEnabled;
-        foldersBookmarksSyncInput.disabled = !foldersEnabled;
+        foldersBookmarksSyncInput.checked = hasBookmarksPermission && bookmarksSyncEnabled;
+        foldersBookmarksSyncInput.disabled = !foldersEnabled || !hasBookmarksPermission;
       }
       if (foldersSyncNowBtn) {
         foldersSyncNowBtn.style.display =
-          foldersEnabled && bookmarksSyncEnabled ? 'inline-flex' : 'none';
+          foldersEnabled && hasBookmarksPermission && bookmarksSyncEnabled ? 'inline-flex' : 'none';
       }
       if (foldersOptionsRow) {
         foldersOptionsRow.style.opacity = foldersEnabled ? '1' : '0.48';
@@ -205,23 +219,51 @@
     }
 
     function checkInitialBookmarksPermission() {
-      if (ctx.currentSettings.folders?.bookmarksSyncEnabled && chrome.permissions?.contains) {
-        chrome.permissions.contains({ permissions: ['bookmarks'] }, (granted) => {
-          if (!chrome.runtime.lastError && !granted) {
-            ctx.currentSettings.folders.bookmarksSyncEnabled = false;
-            renderModuleStates();
-            saveSettings(true, { isDeviceLocalOnly: true });
-            refreshFoldersBackupSummary();
-            return;
-          }
-          refreshFoldersBackupSummary();
-          if (!chrome.runtime.lastError && granted) {
-            triggerBookmarksSync('merge', { silent: true });
-          }
-        });
-      } else {
+      if (!chrome.permissions?.contains) {
+        hasBookmarksPermission = Boolean(chrome.bookmarks);
+        renderModuleStates();
         refreshFoldersBackupSummary();
+        return;
       }
+      chrome.permissions.contains({ permissions: ['bookmarks'] }, (granted) => {
+        const isGranted = Boolean(!chrome.runtime.lastError && granted);
+        hasBookmarksPermission = isGranted;
+        if (!isGranted && ctx.currentSettings.folders?.bookmarksSyncEnabled) {
+          ctx.currentSettings.folders.bookmarksSyncEnabled = false;
+          renderModuleStates();
+          saveSettings(true, { isDeviceLocalOnly: true });
+          refreshFoldersBackupSummary();
+          return;
+        }
+        renderModuleStates();
+        refreshFoldersBackupSummary();
+        if (isGranted && ctx.currentSettings.folders?.bookmarksSyncEnabled) {
+          triggerBookmarksSync('merge', { silent: true });
+        }
+      });
+    }
+
+    if (chrome.permissions?.onAdded) {
+      chrome.permissions.onAdded.addListener((permissions) => {
+        if (permissions?.permissions?.includes('bookmarks')) {
+          hasBookmarksPermission = true;
+          renderModuleStates();
+        }
+      });
+    }
+
+    if (chrome.permissions?.onRemoved) {
+      chrome.permissions.onRemoved.addListener((permissions) => {
+        if (permissions?.permissions?.includes('bookmarks')) {
+          hasBookmarksPermission = false;
+          if (ctx.currentSettings.folders?.bookmarksSyncEnabled) {
+            ctx.currentSettings.folders.bookmarksSyncEnabled = false;
+            saveSettings(true, { isDeviceLocalOnly: true });
+          }
+          renderModuleStates();
+          refreshFoldersBackupSummary();
+        }
+      });
     }
 
     // --- Event Listeners ---
@@ -297,6 +339,31 @@
       saveSettings(true);
     });
 
+    foldersGrantBookmarksBtn?.addEventListener('click', () => {
+      if (!chrome.permissions || !chrome.permissions.request) {
+        if (foldersBackupMeta) foldersBackupMeta.textContent = 'Bookmarks API unavailable.';
+        return;
+      }
+
+      chrome.permissions.request({ permissions: ['bookmarks'] }, (granted) => {
+        if (chrome.runtime.lastError || !granted) {
+          hasBookmarksPermission = false;
+          renderModuleStates();
+          if (foldersBackupMeta) {
+            foldersBackupMeta.textContent = 'Bookmarks permission not granted.';
+          }
+          return;
+        }
+
+        hasBookmarksPermission = true;
+        renderModuleStates();
+        if (foldersBackupMeta) {
+          foldersBackupMeta.textContent = 'Bookmarks access granted — you can now enable sync.';
+          setTimeout(refreshFoldersBackupSummary, 2400);
+        }
+      });
+    });
+
     foldersBookmarksSyncInput?.addEventListener('change', () => {
       const wantsEnable = foldersBookmarksSyncInput.checked;
       if (!wantsEnable) {
@@ -307,24 +374,8 @@
         return;
       }
 
-      if (!chrome.permissions || !chrome.permissions.request) {
-        foldersBookmarksSyncInput.checked = false;
-        if (foldersBackupMeta) foldersBackupMeta.textContent = 'Bookmarks API unavailable.';
-        return;
-      }
-
-      chrome.permissions.request({ permissions: ['bookmarks'] }, (granted) => {
-        if (chrome.runtime.lastError || !granted) {
-          foldersBookmarksSyncInput.checked = false;
-          ensureFoldersSettings().bookmarksSyncEnabled = false;
-          renderModuleStates();
-          saveSettings(true, { isDeviceLocalOnly: true });
-          if (foldersBackupMeta) {
-            foldersBackupMeta.textContent = 'Bookmarks permission not granted.';
-          }
-          return;
-        }
-
+      const enableSyncNow = () => {
+        hasBookmarksPermission = true;
         ensureFoldersSettings().bookmarksSyncEnabled = true;
         renderModuleStates();
         ctx.currentSettings.schemaVersion = settingsLib.version;
@@ -333,7 +384,32 @@
           void chrome.runtime.lastError;
           triggerBookmarksSync('merge');
         });
-      });
+      };
+
+      if (hasBookmarksPermission) {
+        if (chrome.permissions?.contains) {
+          chrome.permissions.contains({ permissions: ['bookmarks'] }, (granted) => {
+            if (!chrome.runtime.lastError && granted) {
+              enableSyncNow();
+              return;
+            }
+            hasBookmarksPermission = false;
+            foldersBookmarksSyncInput.checked = false;
+            ensureFoldersSettings().bookmarksSyncEnabled = false;
+            renderModuleStates();
+            saveSettings(true, { isDeviceLocalOnly: true });
+            if (foldersBackupMeta) {
+              foldersBackupMeta.textContent = 'Bookmarks permission required — click Grant access.';
+            }
+          });
+        } else {
+          enableSyncNow();
+        }
+        return;
+      }
+
+      foldersBookmarksSyncInput.checked = false;
+      renderModuleStates();
     });
 
     foldersSyncNowBtn?.addEventListener('click', () => {

@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 19;
+  const MODEL_SWITCHER_VERSION = 20;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -381,6 +381,7 @@
       let selectedLevel = null;
 
       const thinkingTrigger = findThinkingTrigger(modeMenu);
+      let openedSubmenu = null;
       if (thinkingTrigger) {
         const triggerLevel = readThinkingLevelFromTrigger(thinkingTrigger);
         if (silent && triggerLevel && cachedCatalog?.thinkingLevels?.length > 0) {
@@ -392,9 +393,9 @@
               t.slug === triggerLevel.slug
           }));
         } else {
-          const submenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
-          if (submenu) {
-            thinkingLevels = extractThinkingItems(submenu);
+          openedSubmenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
+          if (openedSubmenu) {
+            thinkingLevels = extractThinkingItems(openedSubmenu);
             selectedLevel = thinkingLevels.find((t) => t.selected) || triggerLevel || null;
           } else if (triggerLevel) {
             selectedLevel = triggerLevel;
@@ -404,7 +405,7 @@
 
       const btnLabel = getCurrentButtonLabel(modeBtn);
       const catalog = saveCatalogToStorage(models, thinkingLevels, btnLabel);
-      await closeModeMenu(modeBtn);
+      await closeModeMenu(modeBtn, { thinkingTrigger, modeMenu, submenu: openedSubmenu });
 
       const selectedModel = models.find((m) => m.selected && !m.isLocked) || null;
       if (selectedModel) {
@@ -521,6 +522,8 @@
       let chosenLevel = null;
       let levelChanged = false;
       let discoveredLevels = [];
+      let thinkingTrigger = null;
+      let openedSubmenu = null;
 
       if (resolvedLevelQuery) {
         modeMenu = findOpenModeMenu(modeBtn);
@@ -532,7 +535,7 @@
         }
 
         if (modeMenu) {
-          let thinkingTrigger = await waitForCondition(
+          thinkingTrigger = await waitForCondition(
             () => findThinkingTrigger(modeMenu),
             350,
             16,
@@ -559,9 +562,9 @@
             ) {
               chosenLevel = currentTriggerLevel;
             } else {
-              const submenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
-              if (submenu) {
-                discoveredLevels = extractThinkingItems(submenu);
+              openedSubmenu = await openThinkingSubmenu(thinkingTrigger, modeMenu);
+              if (openedSubmenu) {
+                discoveredLevels = extractThinkingItems(openedSubmenu);
                 const levelMatch = findBestThinkingLevel(resolvedLevelQuery, discoveredLevels);
                 if (levelMatch) {
                   chosenLevel = levelMatch.option;
@@ -583,7 +586,8 @@
         }
       }
 
-      await closeModeMenu(modeBtn);
+      periodicGuard.dismissCompactPeriodicPickerIfOpen();
+      await closeModeMenu(modeBtn, { thinkingTrigger, modeMenu, submenu: openedSubmenu });
 
       if (chosenModel) {
         modelOptions.forEach((m) => {
