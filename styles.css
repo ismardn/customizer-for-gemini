@@ -645,7 +645,17 @@ html[data-gem-custom-chat-width="true"] user-query .query-content {
   box-sizing: border-box !important;
 }
 
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container {
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container,
+html[data-gem-custom-chat-width="true"] user-query .query-bubble-anchor {
+  flex: 0 1 auto !important;
+  width: auto !important;
+  max-width: 82% !important;
+  min-width: 0 !important;
+  margin-inline-start: auto !important;
+  box-sizing: border-box !important;
+}
+
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background {
   flex: 0 1 auto !important;
   width: auto !important;
   max-width: 82% !important;
@@ -653,13 +663,15 @@ html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container 
   box-sizing: border-box !important;
 }
 
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background {
-  max-width: 82% !important;
-  min-width: 0 !important;
-  box-sizing: border-box !important;
-}
-
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container .user-query-bubble-with-background {
+/* Whichever bubble wrapper is nested inside another must not re-apply max-width: 82%
+   (otherwise short prompts shrink to 82% of their own intrinsic width and wrap to 2 lines). */
+html[data-gem-custom-chat-width="true"] user-query .query-bubble-anchor .user-query-bubble-with-background,
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container .user-query-bubble-with-background,
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background .user-query-bubble-container,
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background .horizontal-container,
+html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background .query-content {
+  flex: 0 1 auto !important;
+  width: auto !important;
   max-width: 100% !important;
 }
 
