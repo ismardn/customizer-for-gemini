@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 16;
+  const MODEL_SWITCHER_VERSION = 17;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -71,6 +71,11 @@
   let quickPillsHealthIntervalId = null;
   let modeButtonObserver = null;
   let observedModeButton = null;
+  let periodicPickerObserver = null;
+  let observedPeriodicRoots = [];
+  let lastPeriodicDismissTs = 0;
+  let lastUserMenuItemClickTs = 0;
+  let periodicAutoCloseTimer = null;
   let switchingPillId = null;
   let tornDown = false;
 
@@ -568,8 +573,124 @@
     target.click();
   }
 
+  function isPeriodicGuardEnabled() {
+    return Boolean(switcherSettings.enabled && switcherSettings.disableLongPressEasterEgg);
+  }
+
+  function syncDisablePeriodicAttr() {
+    const root = document.documentElement;
+    if (!root) return;
+    const enabled = isPeriodicGuardEnabled();
+    root.setAttribute('data-gem-disable-periodic', enabled ? 'true' : 'false');
+    if (!enabled) {
+      root.removeAttribute('data-gem-audio-mute-until');
+    }
+  }
+
+  function armPeriodicAudioMute(durationMs = 1800) {
+    if (!isPeriodicGuardEnabled()) return;
+    const root = document.documentElement;
+    if (!root) return;
+    const nextUntil = Date.now() + durationMs;
+    const prevUntil = Number(root.getAttribute('data-gem-audio-mute-until') || 0);
+    if (!Number.isFinite(prevUntil) || nextUntil > prevUntil) {
+      root.setAttribute('data-gem-audio-mute-until', String(nextUntil));
+    }
+  }
+
+  function dismissCompactPeriodicPickerIfOpen() {
+    if (!isPeriodicGuardEnabled()) return false;
+    const picker = document.querySelector(
+      'compact-periodic-picker, .periodic-compact-container, .popover-menu.periodic-compact'
+    );
+    if (!picker) return false;
+
+    armPeriodicAudioMute(1800);
+
+    const now = Date.now();
+    if (now - lastPeriodicDismissTs < 120) return true;
+
+    const listViewBtn = document.querySelector(
+      'compact-periodic-picker button.list-view-btn, .periodic-compact-container button.list-view-btn'
+    );
+    if (listViewBtn) {
+      lastPeriodicDismissTs = now;
+      listViewBtn.click();
+
+      // If Gemini popped open the Periodic Table right after a manual model/thinking-level click,
+      // switching back to List View can leave the normal menu open; close it cleanly.
+      if (!isOperationRunning && now - lastUserMenuItemClickTs < 900) {
+        if (periodicAutoCloseTimer) clearTimeout(periodicAutoCloseTimer);
+        periodicAutoCloseTimer = setTimeout(() => {
+          periodicAutoCloseTimer = null;
+          if (tornDown || isOperationRunning) return;
+          const modeBtn = findModeSwitcherButton();
+          if (modeBtn && findOpenModeMenu(modeBtn)) {
+            closeModeMenu(modeBtn);
+          }
+        }, 50);
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  function teardownPeriodicPickerObserver() {
+    if (periodicPickerObserver) {
+      periodicPickerObserver.disconnect();
+      periodicPickerObserver = null;
+    }
+    observedPeriodicRoots = [];
+    if (periodicAutoCloseTimer) {
+      clearTimeout(periodicAutoCloseTimer);
+      periodicAutoCloseTimer = null;
+    }
+  }
+
+  function attachPeriodicPickerObserver() {
+    if (tornDown || !isPeriodicGuardEnabled()) {
+      teardownPeriodicPickerObserver();
+      return;
+    }
+
+    const targets = [];
+    const switcher = document.querySelector('bard-mode-switcher');
+    const overlay = document.querySelector('.cdk-overlay-container');
+    if (switcher) targets.push(switcher);
+    if (overlay && (!switcher || !switcher.contains(overlay))) targets.push(overlay);
+
+    if (targets.length === 0) return;
+
+    const sameTargets =
+      periodicPickerObserver &&
+      observedPeriodicRoots.length === targets.length &&
+      targets.every((el, idx) => observedPeriodicRoots[idx] === el);
+    if (sameTargets) return;
+
+    if (periodicPickerObserver) {
+      periodicPickerObserver.disconnect();
+    }
+
+    observedPeriodicRoots = targets;
+    periodicPickerObserver = new MutationObserver(() => {
+      dismissCompactPeriodicPickerIfOpen();
+    });
+
+    for (const rootEl of targets) {
+      periodicPickerObserver.observe(rootEl, {
+        childList: true,
+        subtree: true
+      });
+    }
+
+    dismissCompactPeriodicPickerIfOpen();
+  }
+
   async function openModeMenu(modeBtn) {
     if (!modeBtn) return null;
+    armPeriodicAudioMute(1800);
+    dismissCompactPeriodicPickerIfOpen();
     const already = findOpenModeMenu(modeBtn);
     if (already) return already;
 
@@ -579,11 +700,15 @@
       attributes: true,
       attributeFilter: ['data-visible', 'aria-expanded']
     };
+    const findMenuOrDismissPeriodic = () => {
+      dismissCompactPeriodicPickerIfOpen();
+      return findOpenModeMenu(modeBtn);
+    };
 
     // Attempt 1: direct click (never dispatches pointerdown/mousedown, so the Periodic Table
     // long-press listener & sound effect are never triggered)
     modeBtn.click();
-    let menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 900, 16, waitOpts);
+    let menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 16, waitOpts);
     if (menu) return menu;
 
     // If a stray dialog (e.g. easter egg) somehow opened, dismiss it before retrying
@@ -597,8 +722,9 @@
     // Attempt 2: retry after short settle delay in case Angular was still hydrating / closing previous menu
     if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
       await sleep(80);
+      armPeriodicAudioMute(1800);
       modeBtn.click();
-      menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 1000, 20, waitOpts);
+      menu = await waitForCondition(findMenuOrDismissPeriodic, 1000, 20, waitOpts);
       if (menu) return menu;
     }
 
@@ -607,13 +733,14 @@
       try {
         modeBtn.focus({ preventScroll: true });
       } catch (_) {}
+      armPeriodicAudioMute(1800);
       modeBtn.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
       );
       modeBtn.dispatchEvent(
         new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
       );
-      menu = await waitForCondition(() => findOpenModeMenu(modeBtn), 900, 20, waitOpts);
+      menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 20, waitOpts);
     }
 
     return menu;
@@ -962,6 +1089,8 @@
 
     const prevFocus = restoreFocus ? captureEditableFocus() : null;
     beginOperationLock();
+    armPeriodicAudioMute(2000);
+    attachPeriodicPickerObserver();
     document.documentElement.classList.add('gem-model-hide-overlays');
     try {
       const modeMenu = await openModeMenu(modeBtn);
@@ -1057,6 +1186,8 @@
     }
 
     beginOperationLock();
+    armPeriodicAudioMute(2400);
+    attachPeriodicPickerObserver();
     document.documentElement.classList.add('gem-model-hide-overlays');
 
     try {
@@ -1234,6 +1365,8 @@
       console.error('[Customizer for Gemini] Failed to apply model:', err);
       return { ok: false, error: 'Failed to switch model.' };
     } finally {
+      armPeriodicAudioMute(1200);
+      dismissCompactPeriodicPickerIfOpen();
       document.documentElement.classList.remove('gem-model-hide-overlays');
       endOperationLock();
       if (prevFocus) {
@@ -1291,6 +1424,10 @@
         menuItem.querySelector('mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock"]')
       );
     if (isLocked) return;
+
+    armPeriodicAudioMute(1800);
+    lastUserMenuItemClickTs = Date.now();
+    attachPeriodicPickerObserver();
 
     const modeBtn = findModeSwitcherButton();
     const btnLabel = getCurrentButtonLabel(modeBtn);
@@ -1848,6 +1985,7 @@
     lastObservedHref = href;
     lastObservedPathname = pathname;
     renderQuickPillsBar();
+    attachPeriodicPickerObserver();
     scheduleQuickPillsActiveSync(450);
 
     // If user navigated from a conversation to a fresh /app chat, allow re-applying default after Angular settles
@@ -1899,9 +2037,20 @@
   }
 
   function onModeSwitcherLongPressGuard(e) {
-    if (!switcherSettings.enabled || !switcherSettings.disableLongPressEasterEgg) return;
+    if (!isPeriodicGuardEnabled()) return;
     if (e.type !== 'touchstart' && e.button !== 0) return;
+
+    // Pre-arm audio mute before Angular handles pointerdown on any mode-switcher menu item
+    const menuItem = e.target?.closest?.('gem-menu-item[role="menuitemradio"]');
+    if (menuItem && isModeSwitcherMenuItem(menuItem)) {
+      armPeriodicAudioMute(1800);
+      attachPeriodicPickerObserver();
+      return;
+    }
+
     if (!isModeSwitcherTriggerTarget(e.target)) return;
+    armPeriodicAudioMute(1800);
+    attachPeriodicPickerObserver();
     // Stop pointerdown/mousedown/touchstart before Angular's long-press timer & audio start,
     // while keeping native click generation intact so normal clicking still opens the menu.
     e.stopPropagation();
@@ -1956,6 +2105,8 @@
         : [];
     }
 
+    syncDisablePeriodicAttr();
+    attachPeriodicPickerObserver();
     renderQuickPillsBar();
   }
 
@@ -2000,6 +2151,7 @@
 
   window.__gemModelSwitcherTeardown = () => {
     tornDown = true;
+    teardownPeriodicPickerObserver();
     removeQuickPillsBar();
     if (unsubscribeSpaNav) unsubscribeSpaNav();
     if (bootTimeoutId) clearTimeout(bootTimeoutId);
@@ -2017,7 +2169,7 @@
   };
 
   // --- Init ---
-  log('model-switcher.js v16 initialized on', window.location.href);
+  log('model-switcher.js v17 initialized on', window.location.href);
 
   chrome.storage.local.get([STORAGE_KEY, CATALOG_STORAGE_KEY], (res) => {
     if (tornDown) return;
@@ -2038,6 +2190,7 @@
           lastObservedHref = window.location.href;
           lastObservedPathname = window.location.pathname;
           renderQuickPillsBar();
+          attachPeriodicPickerObserver();
           scheduleQuickPillsActiveSync(500);
           startRouteWatcher();
         }

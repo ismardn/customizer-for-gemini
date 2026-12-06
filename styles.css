@@ -1598,6 +1598,14 @@ conversations-list [data-test-id="conversation"]:hover .gem-recents-folder-btn,
   cursor: not-allowed;
 }
 
+/* Suppress Gemini's Periodic Table of Elements easter egg picker when enabled */
+html[data-gem-disable-periodic="true"] .popover-menu.periodic-compact,
+html[data-gem-disable-periodic="true"] .periodic-compact-container,
+html[data-gem-disable-periodic="true"] compact-periodic-picker {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
 /* ==========================================================================
    Floating Quick Model Switcher Pills (Bottom-Right)
    ========================================================================== */

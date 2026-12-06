@@ -594,6 +594,13 @@ async function injectCustomizerIntoOpenTabs() {
           files: ['styles.css']
         });
       }
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          world: 'MAIN',
+          files: ['periodic-guard.js']
+        });
+      } catch (_) {}
       await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         files: [

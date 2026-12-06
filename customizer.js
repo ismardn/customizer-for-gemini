@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CUSTOMIZER_VERSION = 13;
+  const CUSTOMIZER_VERSION = 14;
   if (window.__gemCustomizerVersion >= CUSTOMIZER_VERSION) return;
   if (typeof window.__gemCustomizerTeardown === 'function') {
     try {
@@ -550,6 +550,13 @@
     root.setAttribute(
       'data-gem-hide-response-actions',
       settings.modules.quickForkEnabled !== false && Boolean(settings.fork?.hideResponseActions)
+        ? 'true'
+        : 'false'
+    );
+    root.setAttribute(
+      'data-gem-disable-periodic',
+      settings.modules.modelSwitcherEnabled !== false &&
+        settings.modelSwitcher?.disableLongPressEasterEgg !== false
         ? 'true'
         : 'false'
     );

@@ -186,4 +186,32 @@ describe('customizer.js', () => {
     assert.equal(rootEl.getAttribute('data-gem-custom-user-bg'), 'false');
     assert.equal(rootEl.style.getPropertyValue('--gem-user-bg'), '');
   });
+
+  it('syncs data-gem-disable-periodic from modelSwitcherEnabled and disableLongPressEasterEgg', (t) => {
+    const { rootEl, chrome } = loadCustomizer(t, {
+      schemaVersion: 12,
+      modules: { modelSwitcherEnabled: true },
+      modelSwitcher: { disableLongPressEasterEgg: true }
+    });
+
+    assert.equal(rootEl.getAttribute('data-gem-disable-periodic'), 'true');
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        modules: { modelSwitcherEnabled: true },
+        modelSwitcher: { disableLongPressEasterEgg: false }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-disable-periodic'), 'false');
+
+    chrome.storage.local.set({
+      customizerSettings: {
+        schemaVersion: 12,
+        modules: { modelSwitcherEnabled: false },
+        modelSwitcher: { disableLongPressEasterEgg: true }
+      }
+    });
+    assert.equal(rootEl.getAttribute('data-gem-disable-periodic'), 'false');
+  });
 });

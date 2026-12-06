@@ -40,6 +40,17 @@
         "https://gemini.google.com/usage*",
         "https://gemini.google.com/*/usage*"
       ],
+      "js": ["periodic-guard.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "exclude_matches": [
+        "https://gemini.google.com/usage*",
+        "https://gemini.google.com/*/usage*"
+      ],
       "js": ["utils.js", "settings.js", "customizer.js"],
       "css": ["styles.css"],
       "run_at": "document_start",
