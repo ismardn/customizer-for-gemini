@@ -421,7 +421,11 @@ describe('quota-flow (background.js + utils.js)', () => {
     assert.equal(simRefresh2.simulated, true);
     assert.equal(chrome.tabs._createdTabs.length, 0);
     assert.equal(chrome.storage.local.dump().usage_0.current.percentage, 0);
-    assert.equal(chrome.storage.local.dump().usage_0.current.resetsAtEpochMs, null);
+    assert.equal(
+      chrome.storage.local.dump().usage_0.current.resetsAtEpochMs,
+      t0 - 10000 + 5 * 3600 * 1000,
+      'next 5h window should start exactly when the previous window ended (prevReset + 5h)'
+    );
 
     // Stats recorded simulated requests and zero real requests
     const labState = toHost(await chrome.runtime.sendMessage({ action: 'DEV_QUOTA_LAB_GET_STATE' }));
@@ -981,5 +985,242 @@ describe('quota-flow (background.js + utils.js)', () => {
     localSnap = chrome.storage.local.dump();
     assert.equal(localSnap.gem_dev_quota_stats.realRequests, 0);
     assert.equal(localSnap.gem_dev_quota_stats.events.length, 0);
+  });
+
+  it('fetches immediately on the 1st prompt after a 5h window reset (0% / no resetTime) to discover the new window clock', async (t) => {
+    const t0 = new Date(2026, 5, 15, 18, 0, 0, 0).getTime();
+    const tResetDone = t0;
+    const tFirstPrompt = t0 + 3 * 1000; // Only 3s after reset-to-0% -> must NOT be blocked by reset cooldown!
+    const nextWindowIso = new Date(tFirstPrompt + 5 * 3600 * 1000).toISOString();
+
+    let returnStillZero = false;
+    const { env, chrome, usageFetches } = createBackgroundEnv(t, {
+      fixedNow: tFirstPrompt,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        promptRefreshThreshold: 5,
+        promptCounter: 0,
+        promptProgress: 0,
+        last_updated: tResetDone,
+        last_updated_by_account: { 0: tResetDone },
+        usage_0: {
+          timestamp: tResetDone,
+          accountIndex: '0',
+          current: { percentage: 0, resetTime: '', resetsAtEpochMs: null },
+          weekly: { percentage: 18, resetTime: 'Jun 22 at 09:00' }
+        },
+        customizerSettings: { modules: { usageTrackerEnabled: true } }
+      },
+      usageFetchHandler: async (url) => ({
+        ok: true,
+        status: 200,
+        url,
+        async text() {
+          return buildMockUsageHtml(
+            returnStillZero
+              ? {
+                  fiveHourlyPct: null,
+                  fiveHourlyResetIso: '',
+                  weeklyPct: 0.19,
+                  weeklyResetIso: '2026-06-22T09:00:00.000Z'
+                }
+              : {
+                  fiveHourlyPct: 0.05,
+                  fiveHourlyResetIso: nextWindowIso,
+                  weeklyPct: 0.19,
+                  weeklyResetIso: '2026-06-22T09:00:00.000Z'
+                }
+          );
+        }
+      })
+    });
+
+    // 1st prompt (even 3s after reset, with threshold=5) immediately triggers new_window fetch and populates the new 5h reset time!
+    const p1 = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: '0'
+      })
+    );
+    assert.equal(p1.triggered, true);
+    assert.equal(p1.newWindowRefresh, true);
+    assert.equal(p1.progress, 0);
+    assert.equal(usageFetches.length, 1);
+
+    const updatedUsage = chrome.storage.local.dump().usage_0;
+    assert.equal(updatedUsage.current.percentage, 5);
+    assert.equal(updatedUsage.current.resetsAtEpochMs, Date.parse(nextWindowIso));
+    assert.ok(chrome.alarms._alarms.has('check_gemini_reset:0'));
+
+    // 2nd prompt (now inside an active 5h window) returns to normal threshold=5 cadence (no fetch!)
+    env.setNow(tFirstPrompt + 90 * 1000);
+    const p2 = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: '0'
+      })
+    );
+    assert.equal(p2.triggered, false);
+    assert.equal(usageFetches.length, 1);
+
+    // Anti-spam: if a new_window probe still gets 0% (e.g. free prompt), a second probe 10s later IS throttled for 60s
+    returnStillZero = true;
+    await chrome.storage.local.set({
+      usage_0: {
+        timestamp: tFirstPrompt + 90 * 1000,
+        accountIndex: '0',
+        current: { percentage: 0, resetTime: '', resetsAtEpochMs: null },
+        weekly: { percentage: 19, resetTime: 'Jun 22 at 09:00' }
+      }
+    });
+    const pProbe1 = toHost(
+      await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' })
+    );
+    assert.equal(pProbe1.triggered, true);
+    assert.equal(usageFetches.length, 2);
+
+    env.setNow(tFirstPrompt + 100 * 1000); // only 10s later -> blocked by 60s new_window anti-spam
+    const pProbe2 = toHost(
+      await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' })
+    );
+    assert.equal(pProbe2.triggered, false);
+    assert.equal(usageFetches.length, 2);
+
+    // If prompt auto-refresh is explicitly disabled (threshold=0), 1st prompt after reset must NOT fetch
+    await chrome.storage.local.set({
+      promptRefreshThreshold: 0,
+      usage_0: {
+        timestamp: tFirstPrompt + 180 * 1000,
+        accountIndex: '0',
+        current: { percentage: 0, resetTime: '', resetsAtEpochMs: null },
+        weekly: { percentage: 19, resetTime: 'Jun 22 at 09:00' }
+      }
+    });
+    env.setNow(tFirstPrompt + 180 * 1000);
+    const pDisabled = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: '0'
+      })
+    );
+    assert.equal(pDisabled.triggered, false);
+    assert.equal(usageFetches.length, 2);
+  });
+
+  it('auto-refreshes immediately on first post-expiry reset even if a refresh happened 8s earlier, and schedules retry alarm on stale expired responses', async (t) => {
+    const tReset = new Date(2026, 5, 15, 19, 0, 0, 0).getTime();
+    const tBefore = tReset - 8 * 1000; // 8s before expiry (< 15s cooldown)
+    const tAfter = tReset + 2 * 1000; // 2s after expiry
+
+    let staleResponsesLeft = 1;
+    const { env, chrome, quotaEngine, usageFetches } = createBackgroundEnv(t, {
+      fixedNow: tBefore,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        customizerSettings: { modules: { usageTrackerEnabled: true } }
+      },
+      usageFetchHandler: async (url) => ({
+        ok: true,
+        status: 200,
+        url,
+        async text() {
+          if (staleResponsesLeft > 0) {
+            staleResponsesLeft--;
+            return buildMockUsageHtml({
+              fiveHourlyPct: 0.9,
+              fiveHourlyResetIso: new Date(tReset).toISOString(),
+              weeklyPct: 0.2,
+              weeklyResetIso: '2026-06-22T09:00:00.000Z'
+            });
+          }
+          return buildMockUsageHtml({
+            fiveHourlyPct: null,
+            fiveHourlyResetIso: '',
+            weeklyPct: 0.2,
+            weeklyResetIso: '2026-06-22T09:00:00.000Z'
+          });
+        }
+      })
+    });
+
+    // 1. Refresh 8s before expiry -> caches 90% with reset at tReset
+    const pre = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'FORCE_REFRESH',
+        accountIndex: '0'
+      })
+    );
+    assert.equal(pre.started, true);
+    assert.equal(usageFetches.length, 1);
+
+    // 2. Move clock to 2s after expiry (only 10s since last refresh) -> reset_alarm MUST NOT be blocked by 15s cooldown!
+    env.setNow(tAfter);
+    const post = toHost(await quotaEngine.handleResetAlarmTriggered('0'));
+    assert.equal(post.started, true, 'first post-expiry reset check must bypass pre-expiry cooldown');
+    assert.equal(usageFetches.length, 2);
+    assert.equal(chrome.storage.local.dump().usage_0.current.percentage, 0);
+
+    // 3. When commitUsageData receives an ALREADY-expired snapshot with usage > 0 (stale Google), it must schedule a retry alarm
+    await quotaEngine.commitUsageData(
+      {
+        timestamp: tAfter,
+        accountIndex: '0',
+        current: { percentage: 100, resetTime: '19:00', resetsAtEpochMs: tReset },
+        weekly: { percentage: 20, resetTime: 'Jun 22 at 09:00' }
+      },
+      '0'
+    );
+    assert.ok(
+      chrome.alarms._alarms.has('check_gemini_reset:0'),
+      'stale expired usage must schedule an automatic retry alarm'
+    );
+  });
+
+  it('schedules a single deferred trailing refresh when prompts reach 3/3 during 60s cooldown, then resets progress to 0/3 when cooldown expires', async (t) => {
+    const t0 = new Date(2026, 5, 15, 19, 0, 0, 0).getTime();
+    const { env, chrome, quotaEngine, usageFetches } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        promptRefreshThreshold: 3,
+        promptCounter: 0,
+        promptProgress: 0,
+        last_updated: t0,
+        last_updated_by_account: { 0: t0 },
+        usage_0: {
+          timestamp: t0,
+          accountIndex: '0',
+          current: { percentage: 0, resetTime: '00:00', resetsAtEpochMs: t0 + 5 * 3600 * 1000 },
+          weekly: { percentage: 20, resetTime: 'Jun 22 at 09:00' }
+        },
+        customizerSettings: { modules: { usageTrackerEnabled: true } }
+      }
+    });
+
+    // Send 3 fast prompts within 30s of t0 -> hits 3/3 during 60s cooldown
+    env.setNow(t0 + 10000);
+    await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' });
+    env.setNow(t0 + 20000);
+    await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' });
+    env.setNow(t0 + 30000);
+    const p3 = toHost(
+      await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' })
+    );
+    assert.equal(p3.triggered, false);
+    assert.equal(p3.reason, 'cooldown');
+    assert.equal(p3.deferred, true);
+    assert.equal(usageFetches.length, 0);
+    assert.ok(
+      chrome.alarms._alarms.has('check_gemini_prompt_deferred:0'),
+      'deferred prompt refresh alarm must be scheduled for end of cooldown'
+    );
+
+    // Once the 60s cooldown expires (+61s), the deferred refresh fires once and resets promptProgress to 0!
+    env.setNow(t0 + 61000);
+    const deferredRes = toHost(await quotaEngine.handleDeferredPromptRefresh('0'));
+    assert.equal(deferredRes.started, true);
+    assert.equal(usageFetches.length, 1);
+    assert.equal(chrome.storage.local.dump().promptProgress, 0);
+    assert.equal(chrome.storage.local.dump().promptCounter, 0);
   });
 });

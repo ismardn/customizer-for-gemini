@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 10;
+  const CONTENT_VERSION = 12;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -19,6 +19,7 @@
     isNavigationSidebarOpen,
     getQuotaStatusClass,
     formatToEnglishDateString,
+    calculateResetEpochMs,
     formatRemainingTime,
     calculateElapsedPercentage5h,
     debounce,
@@ -43,6 +44,7 @@
   let promptEvalTimer = null;
   let mountDebounceTimer = null;
   let resetRefreshTimeoutId = null;
+  let exactResetTimerId = null;
   let sidebarSpinTimer = null;
   let unsubscribeSpaNav = null;
   let sidebarSyncRafId = null;
@@ -53,6 +55,7 @@
   let resetRefreshRetryCount = 0;
   let lastResetRetryWindowKey = null;
   const RESET_RETRY_BACKOFF_MS = [15000, 30000, 60000, 120000, 180000];
+  const STALE_AUTO_REFRESH_MS = 60 * 60 * 1000;
 
   function isMessageForActiveAccount(incomingMessage) {
     const rawAcc =
@@ -658,6 +661,31 @@
     }, 1500);
   }
 
+  function scheduleExactResetCheck(usageData) {
+    if (exactResetTimerId) {
+      clearTimeout(exactResetTimerId);
+      exactResetTimerId = null;
+    }
+    if (!isUsageTrackerEnabled || tornDown) return;
+    const cur = usageData?.current;
+    if (!cur || typeof cur.percentage !== 'number' || cur.percentage <= 0) return;
+    const epochMs = typeof calculateResetEpochMs === 'function' ? calculateResetEpochMs(cur) : null;
+    if (!epochMs) return;
+    const diffMs = epochMs - Date.now();
+    if (diffMs <= 0) {
+      checkIfResetRefreshNeeded();
+      return;
+    }
+    if (diffMs <= 120000) {
+      exactResetTimerId = setTimeout(() => {
+        exactResetTimerId = null;
+        if (tornDown || !isUsageTrackerEnabled) return;
+        renderUsageInterface();
+        checkIfResetRefreshNeeded();
+      }, diffMs + 1500);
+    }
+  }
+
   function loadPersistedUsageData() {
     activeAccountIndex = getActiveAccountIndex();
     const accountKey = `usage_${activeAccountIndex}`;
@@ -688,7 +716,7 @@
         }
         latestUsageData = savedData;
         renderUsageInterface();
-        checkIfResetRefreshNeeded();
+        scheduleExactResetCheck(savedData);
       } else {
         latestUsageData = null;
         renderUsageInterface();
@@ -750,6 +778,10 @@
       clearTimeout(resetRefreshTimeoutId);
       resetRefreshTimeoutId = null;
     }
+    if (exactResetTimerId) {
+      clearTimeout(exactResetTimerId);
+      exactResetTimerId = null;
+    }
     if (sidebarSpinTimer) {
       clearTimeout(sidebarSpinTimer);
       sidebarSpinTimer = null;
@@ -779,7 +811,16 @@
       const ageMs = savedTs ? Date.now() - savedTs : Infinity;
       const refreshIntervalMin = parseInt(res.refreshInterval, 10) || 0;
       const intervalStaleMs =
-        refreshIntervalMin > 0 ? refreshIntervalMin * 60 * 1000 : 5 * 3600 * 1000;
+        refreshIntervalMin > 0
+          ? Math.min(refreshIntervalMin * 60 * 1000, STALE_AUTO_REFRESH_MS)
+          : STALE_AUTO_REFRESH_MS;
+
+      const isAlreadyReadyToReset = Boolean(
+        savedAccountUsage?.current &&
+          savedAccountUsage.current.percentage > 0 &&
+          formatRemainingTime(savedAccountUsage.current) === 'Ready to reset'
+      );
+      if (isAlreadyReadyToReset) return;
 
       if (!savedAccountUsage || ageMs >= intervalStaleMs) {
         if (bootRefreshTimerId) {
@@ -852,6 +893,7 @@
       setSidebarRefreshSpinning(false);
       usageModal.setRefreshSpinning(false);
       renderUsageInterface();
+      scheduleExactResetCheck(latestUsageData);
       return;
     }
 
@@ -872,9 +914,24 @@
   }
 
   function onVisibilityChange() {
-    if (!document.hidden && isUsageTrackerEnabled && latestUsageData) {
+    if (document.hidden || !isUsageTrackerEnabled || tornDown) return;
+    if (latestUsageData) {
       renderUsageInterface();
-      checkIfResetRefreshNeeded();
+      const isReadyToReset = Boolean(
+        latestUsageData.current &&
+          latestUsageData.current.percentage > 0 &&
+          formatRemainingTime(latestUsageData.current) === 'Ready to reset'
+      );
+      if (isReadyToReset) {
+        checkIfResetRefreshNeeded();
+        return;
+      }
+      const ageMs = latestUsageData.timestamp ? Date.now() - latestUsageData.timestamp : Infinity;
+      if (!isExtractionInProgress && ageMs >= STALE_AUTO_REFRESH_MS) {
+        requestUsageRefresh({ force: false, trigger: 'stale_focus' });
+      }
+    } else if (!isExtractionInProgress) {
+      scheduleInitialOrStaleRefresh(null, 500);
     }
   }
 

@@ -186,7 +186,7 @@
     });
   }
 
-  function scheduleResetAlarm(currentMetrics, accountIndex = '0') {
+  function scheduleResetAlarm(currentMetrics, accountIndex = '0', overrideWhenMs = null) {
     const safeAccount = /^\d+$/.test(String(accountIndex ?? '')) ? String(accountIndex) : '0';
     const alarmName = `check_gemini_reset:${safeAccount}`;
     // Clear legacy unscoped alarm if present
@@ -194,12 +194,16 @@
       void chrome.runtime.lastError;
     });
     chrome.alarms.clear(alarmName, () => {
+      const now = Date.now();
+      if (typeof overrideWhenMs === 'number' && Number.isFinite(overrideWhenMs) && overrideWhenMs > now) {
+        chrome.alarms.create(alarmName, { when: overrideWhenMs });
+        return;
+      }
       if (!currentMetrics) return;
       const epochMs = calculateResetEpochMs(currentMetrics);
-      const now = Date.now();
       if (epochMs && epochMs > now) {
         chrome.alarms.create(alarmName, {
-          when: epochMs + 2000
+          when: epochMs + 1500
         });
       }
     });

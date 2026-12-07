@@ -13,11 +13,13 @@
     setSessionState,
     getLocalStorage,
     setLocalStorage,
+    queryGeminiTabs,
     resolveTargetAccountIndex,
     scheduleResetAlarm,
     broadcastToChatTabs
   } = bg;
 
+  const calculateResetEpochMs = utils.calculateResetEpochMs;
   const resolveModelPromptThreshold = utils.resolveModelPromptThreshold;
   const advanceWeightedPromptProgress = utils.advanceWeightedPromptProgress;
 
@@ -25,6 +27,8 @@
   const RESET_REFRESH_COOLDOWN_MS = 15000;
   const EXTRACTION_LOCK_TTL_MS = 20000;
   const SILENT_FETCH_TIMEOUT_MS = 12000;
+  const SW_SHORT_RESET_TIMER_MAX_MS = 60000;
+  const STALE_RESET_RETRY_DELAYS_MS = [15000, 30000, 60000, 120000];
 
   const SHORT_MONTHS_EN = [
     'Jan',
@@ -309,6 +313,167 @@
 
   let promptCounterQueue = Promise.resolve();
   let extractionDispatchInFlight = false;
+  const lastNewWindowAttemptByAccount = {};
+  const pendingResetTimers = new Map();
+  const staleResetRetryState = new Map();
+  const pendingDeferredPromptTimers = new Map();
+
+  function clearPendingDeferredPromptTimer(accountIndex) {
+    const existing = pendingDeferredPromptTimers.get(accountIndex);
+    if (existing) {
+      clearTimeout(existing);
+      pendingDeferredPromptTimers.delete(accountIndex);
+    }
+    if (chrome.alarms?.clear) {
+      chrome.alarms.clear(`check_gemini_prompt_deferred:${accountIndex}`, () => {
+        void chrome.runtime.lastError;
+      });
+    }
+  }
+
+  function scheduleDeferredPromptRefresh(accountIndex, delayMs) {
+    const safeAccount = /^\d+$/.test(String(accountIndex ?? '')) ? String(accountIndex) : '0';
+    if (pendingDeferredPromptTimers.has(safeAccount)) return;
+    const safeDelay = Math.max(1000, Math.min(EXTRACTION_COOLDOWN_MS + 5000, Math.round(delayMs)));
+    if (chrome.alarms?.create) {
+      chrome.alarms.create(`check_gemini_prompt_deferred:${safeAccount}`, {
+        when: Date.now() + safeDelay
+      });
+    }
+    const id = setTimeout(() => {
+      pendingDeferredPromptTimers.delete(safeAccount);
+      handleDeferredPromptRefresh(safeAccount);
+    }, safeDelay);
+    pendingDeferredPromptTimers.set(safeAccount, id);
+  }
+
+  async function handleDeferredPromptRefresh(accountIndex = null) {
+    const targetAccount = await resolveTargetAccountIndex(accountIndex);
+    clearPendingDeferredPromptTimer(targetAccount);
+
+    const local = await getLocalStorage(['promptProgress', 'customizerSettings']);
+    const isUsageEnabled = local.customizerSettings?.modules?.usageTrackerEnabled !== false;
+    if (!isUsageEnabled) return { started: false, reason: 'disabled', accountIndex: targetAccount };
+    if (typeof local.promptProgress !== 'number' || local.promptProgress < 0.999) {
+      return { started: false, reason: 'already_synced', accountIndex: targetAccount };
+    }
+
+    const res = await runBackgroundUsageExtraction({
+      accountIndex: targetAccount,
+      force: false,
+      trigger: 'prompt_deferred'
+    });
+    if (res.started) {
+      await setLocalStorage({ promptProgress: 0, promptCounter: 0 });
+    } else if (res.reason === 'cooldown') {
+      scheduleDeferredPromptRefresh(
+        targetAccount,
+        (res.cooldownRemainingMs || EXTRACTION_COOLDOWN_MS) + 1000
+      );
+    }
+    return res;
+  }
+
+  function clearPendingResetTimer(accountIndex) {
+    const existing = pendingResetTimers.get(accountIndex);
+    if (existing) {
+      clearTimeout(existing);
+      pendingResetTimers.delete(accountIndex);
+    }
+  }
+
+  function scheduleSwShortResetTimer(accountIndex, delayMs) {
+    clearPendingResetTimer(accountIndex);
+    const safeDelay = Math.max(250, Math.round(delayMs));
+    if (safeDelay > SW_SHORT_RESET_TIMER_MAX_MS) return;
+    const id = setTimeout(() => {
+      pendingResetTimers.delete(accountIndex);
+      handleResetAlarmTriggered(accountIndex);
+    }, safeDelay);
+    pendingResetTimers.set(accountIndex, id);
+  }
+
+  function scheduleResetFollowUp(usageData, accountIndex) {
+    const safeAccount = /^\d+$/.test(String(accountIndex ?? '')) ? String(accountIndex) : '0';
+    clearPendingResetTimer(safeAccount);
+
+    const cur = usageData?.current || null;
+    const hasUsage = typeof cur?.percentage === 'number' && Number.isFinite(cur.percentage) && cur.percentage > 0;
+    const epochMs = cur ? calculateResetEpochMs(cur) : null;
+    const now = Date.now();
+
+    if (!cur || !epochMs) {
+      staleResetRetryState.delete(safeAccount);
+      scheduleResetAlarm(cur, safeAccount);
+      return;
+    }
+
+    if (epochMs > now) {
+      staleResetRetryState.delete(safeAccount);
+      scheduleResetAlarm(cur, safeAccount);
+      const delayMs = epochMs - now + 1500;
+      if (delayMs <= SW_SHORT_RESET_TIMER_MAX_MS) {
+        scheduleSwShortResetTimer(safeAccount, delayMs);
+      }
+      return;
+    }
+
+    if (!hasUsage) {
+      staleResetRetryState.delete(safeAccount);
+      scheduleResetAlarm(null, safeAccount);
+      return;
+    }
+
+    // Window is ALREADY expired ("Ready to reset") with usage > 0 (e.g. Google stale lag or expired snapshot):
+    // schedule automatic retry with backoff so UI flips to 0% even if Gemini tab is hidden.
+    const windowKey = String(epochMs);
+    const prevState = staleResetRetryState.get(safeAccount);
+    const retryCount = prevState && prevState.windowKey === windowKey ? prevState.count : 0;
+    if (retryCount >= STALE_RESET_RETRY_DELAYS_MS.length) {
+      scheduleResetAlarm(null, safeAccount);
+      return;
+    }
+    const delayMs = STALE_RESET_RETRY_DELAYS_MS[retryCount];
+    staleResetRetryState.set(safeAccount, { windowKey, count: retryCount + 1 });
+    scheduleResetAlarm(null, safeAccount, now + delayMs);
+    if (delayMs <= SW_SHORT_RESET_TIMER_MAX_MS) {
+      scheduleSwShortResetTimer(safeAccount, delayMs);
+    }
+  }
+
+  async function handleResetAlarmTriggered(accountIndex = null) {
+    const targetAccount = await resolveTargetAccountIndex(accountIndex);
+    clearPendingResetTimer(targetAccount);
+
+    const isDev = devLab ? await devLab.isDevModeEnabled() : false;
+    const keys =
+      isDev && devLab
+        ? ['customizerSettings', devLab.DEV_QUOTA_SIM_KEY]
+        : ['customizerSettings'];
+    const result = await getLocalStorage(keys);
+    const isUsageEnabled = result.customizerSettings?.modules?.usageTrackerEnabled !== false;
+    if (!isUsageEnabled) return { started: false, reason: 'disabled', accountIndex: targetAccount };
+
+    const tabs = await queryGeminiTabs();
+    const isDevMockActive = Boolean(isDev && devLab && result[devLab.DEV_QUOTA_SIM_KEY]?.enabled);
+    if (tabs.length === 0 && !isDevMockActive) {
+      return { started: false, reason: 'no_gemini_tabs', accountIndex: targetAccount };
+    }
+
+    const res = await runBackgroundUsageExtraction({
+      accountIndex: targetAccount,
+      force: false,
+      isReset: true,
+      trigger: 'reset_alarm'
+    });
+
+    if (!res.started && res.reason === 'cooldown') {
+      const retryDelay = RESET_REFRESH_COOLDOWN_MS + 1000;
+      scheduleResetAlarm(null, targetAccount, Date.now() + retryDelay);
+      scheduleSwShortResetTimer(targetAccount, retryDelay);
+    }
+    return res;
+  }
 
   async function recordDevEvent(payload) {
     if (devLab && typeof devLab.recordDevQuotaEvent === 'function') {
@@ -320,7 +485,7 @@
     const safeAccount = /^\d+$/.test(String(accountIndex ?? '')) ? String(accountIndex) : '0';
     const [session, prevLocal] = await Promise.all([
       getSessionState(),
-      getLocalStorage(['last_updated_by_account'])
+      getLocalStorage(['last_updated_by_account', 'promptProgress'])
     ]);
     const now = Date.now();
 
@@ -330,14 +495,21 @@
         : {};
     nextLocalByAccount[safeAccount] = now;
 
-    await setLocalStorage({
+    const localUpdates = {
       [`usage_${safeAccount}`]: usageData,
       last_active_account: safeAccount,
       last_updated: now,
       last_updated_by_account: nextLocalByAccount
-    });
+    };
+    if (typeof prevLocal.promptProgress === 'number' && prevLocal.promptProgress >= 0.999) {
+      clearPendingDeferredPromptTimer(safeAccount);
+      localUpdates.promptProgress = 0;
+      localUpdates.promptCounter = 0;
+    }
 
-    scheduleResetAlarm(usageData.current, safeAccount);
+    await setLocalStorage(localUpdates);
+
+    scheduleResetFollowUp(usageData, safeAccount);
 
     const nextSessionByAccount =
       session.lastExtractionByAccount && typeof session.lastExtractionByAccount === 'object'
@@ -363,6 +535,7 @@
     accountIndex = null,
     force = false,
     isReset = false,
+    isNewWindow = false,
     ignoreModuleDisabled = false,
     trigger = 'unknown'
   } = {}) {
@@ -381,6 +554,7 @@
 
     try {
       const targetAccount = await resolveTargetAccountIndex(accountIndex);
+      const usageKey = `usage_${targetAccount}`;
       const isDev = devLab ? await devLab.isDevModeEnabled() : false;
       const localKeys =
         isDev && devLab
@@ -389,9 +563,16 @@
               'last_updated_by_account',
               'last_active_account',
               'customizerSettings',
+              usageKey,
               devLab.DEV_QUOTA_SIM_KEY
             ]
-          : ['last_updated', 'last_updated_by_account', 'last_active_account', 'customizerSettings'];
+          : [
+              'last_updated',
+              'last_updated_by_account',
+              'last_active_account',
+              'customizerSettings',
+              usageKey
+            ];
       const [session, local] = await Promise.all([getSessionState(), getLocalStorage(localKeys)]);
 
       const isUsageEnabled = local.customizerSettings?.modules?.usageTrackerEnabled !== false;
@@ -416,43 +597,85 @@
       }
 
       if (!force) {
-        const cooldownMs = isReset ? RESET_REFRESH_COOLDOWN_MS : EXTRACTION_COOLDOWN_MS;
-        const sessionByAccount =
-          session.lastExtractionByAccount && typeof session.lastExtractionByAccount === 'object'
-            ? session.lastExtractionByAccount
-            : null;
-        const hasSessionMap = Boolean(sessionByAccount && Object.keys(sessionByAccount).length > 0);
-        const sessionAccountTs =
-          sessionByAccount && typeof sessionByAccount[targetAccount] === 'number'
-            ? sessionByAccount[targetAccount]
-            : !hasSessionMap &&
-                (!local.last_active_account || String(local.last_active_account) === targetAccount)
-              ? session.lastExtractionTimestamp || 0
-              : 0;
+        if (isNewWindow) {
+          // Allow immediate 1st-prompt fetch right after a reset-to-0% window,
+          // while still preventing repeated new_window probes within 60s (e.g. free/0-credit prompts).
+          const lastNewWinTs = lastNewWindowAttemptByAccount[targetAccount] || 0;
+          if (lastNewWinTs > 0 && now - lastNewWinTs < EXTRACTION_COOLDOWN_MS) {
+            const cooldownRemainingMs = Math.max(0, EXTRACTION_COOLDOWN_MS - (now - lastNewWinTs));
+            await recordDevEvent({
+              trigger,
+              outcome: 'blocked',
+              reason: 'cooldown',
+              accountIndex: targetAccount
+            });
+            return {
+              started: false,
+              reason: 'cooldown',
+              cooldownRemainingMs,
+              accountIndex: targetAccount
+            };
+          }
+        } else {
+          const cooldownMs = isReset ? RESET_REFRESH_COOLDOWN_MS : EXTRACTION_COOLDOWN_MS;
+          const sessionByAccount =
+            session.lastExtractionByAccount && typeof session.lastExtractionByAccount === 'object'
+              ? session.lastExtractionByAccount
+              : null;
+          const hasSessionMap = Boolean(sessionByAccount && Object.keys(sessionByAccount).length > 0);
+          const sessionAccountTs =
+            sessionByAccount && typeof sessionByAccount[targetAccount] === 'number'
+              ? sessionByAccount[targetAccount]
+              : !hasSessionMap &&
+                  (!local.last_active_account || String(local.last_active_account) === targetAccount)
+                ? session.lastExtractionTimestamp || 0
+                : 0;
 
-        const localByAccount =
-          local.last_updated_by_account && typeof local.last_updated_by_account === 'object'
-            ? local.last_updated_by_account
-            : null;
-        const hasLocalMap = Boolean(localByAccount && Object.keys(localByAccount).length > 0);
-        const localAccountTs =
-          localByAccount && typeof localByAccount[targetAccount] === 'number'
-            ? localByAccount[targetAccount]
-            : !hasLocalMap &&
-                (!local.last_active_account || String(local.last_active_account) === targetAccount)
-              ? local.last_updated || 0
-              : 0;
+          const localByAccount =
+            local.last_updated_by_account && typeof local.last_updated_by_account === 'object'
+              ? local.last_updated_by_account
+              : null;
+          const hasLocalMap = Boolean(localByAccount && Object.keys(localByAccount).length > 0);
+          const localAccountTs =
+            localByAccount && typeof localByAccount[targetAccount] === 'number'
+              ? localByAccount[targetAccount]
+              : !hasLocalMap &&
+                  (!local.last_active_account || String(local.last_active_account) === targetAccount)
+                ? local.last_updated || 0
+                : 0;
 
-        const lastTs = Math.max(sessionAccountTs, localAccountTs);
-        if (lastTs > 0 && now - lastTs < cooldownMs) {
-          await recordDevEvent({
-            trigger,
-            outcome: 'blocked',
-            reason: 'cooldown',
-            accountIndex: targetAccount
-          });
-          return { started: false, reason: 'cooldown', accountIndex: targetAccount };
+          const lastTs = Math.max(sessionAccountTs, localAccountTs);
+          const cachedResetEpoch =
+            isReset && local[usageKey]?.current
+              ? calculateResetEpochMs(local[usageKey].current)
+              : null;
+          const isFirstPostExpiryCheck = Boolean(
+            isReset &&
+              cachedResetEpoch &&
+              now >= cachedResetEpoch &&
+              lastTs > 0 &&
+              lastTs < cachedResetEpoch
+          );
+          if (!isFirstPostExpiryCheck && lastTs > 0 && now - lastTs < cooldownMs) {
+            const cooldownRemainingMs = Math.max(0, cooldownMs - (now - lastTs));
+            await recordDevEvent({
+              trigger,
+              outcome: 'blocked',
+              reason: 'cooldown',
+              accountIndex: targetAccount
+            });
+            return {
+              started: false,
+              reason: 'cooldown',
+              cooldownRemainingMs,
+              accountIndex: targetAccount
+            };
+          }
         }
+      }
+
+      if (isNewWindow) {
+        lastNewWindowAttemptByAccount[targetAccount] = now;
       }
 
       // Local unpacked dev-only Mock /usage Server swaps ONLY the HTTP transport;
@@ -553,13 +776,28 @@
     }
   }
 
+  function isRollingWindowInactive(usageData, now = Date.now()) {
+    const cur = usageData?.current;
+    if (!cur || typeof cur !== 'object') return false;
+    const pct =
+      typeof cur.percentage === 'number' && Number.isFinite(cur.percentage) ? cur.percentage : null;
+    if (pct === null || pct > 0) return false;
+    if (typeof cur.resetsAtEpochMs === 'number' && Number.isFinite(cur.resetsAtEpochMs)) {
+      return cur.resetsAtEpochMs <= now;
+    }
+    return !cur.resetTime;
+  }
+
   function handleIncrementPromptCounter(accountIndex, modelInfo = null) {
     const job = async () => {
+      const targetAccount = await resolveTargetAccountIndex(accountIndex);
+      const usageKey = `usage_${targetAccount}`;
       const res = await getLocalStorage([
         'promptProgress',
         'promptCounter',
         'promptRefreshThreshold',
-        'customizerSettings'
+        'customizerSettings',
+        usageKey
       ]);
       const isUsageEnabled = res.customizerSettings?.modules?.usageTrackerEnabled !== false;
       if (!isUsageEnabled) {
@@ -616,14 +854,21 @@
       }
 
       const step = advanceWeightedPromptProgress(currentProgress, effectiveThreshold);
+      const needsNewWindowRefresh = isRollingWindowInactive(res[usageKey], Date.now());
 
-      if (step.triggered) {
+      if (step.triggered || needsNewWindowRefresh) {
         const extractionRes = await runBackgroundUsageExtraction({
-          accountIndex,
+          accountIndex: targetAccount,
           force: false,
-          trigger: resolved.matchedKey ? `prompt:${resolved.matchedKey}` : 'prompt'
+          isNewWindow: needsNewWindowRefresh,
+          trigger: needsNewWindowRefresh
+            ? 'new_window'
+            : resolved.matchedKey
+              ? `prompt:${resolved.matchedKey}`
+              : 'prompt'
         });
         if (extractionRes.started) {
+          clearPendingDeferredPromptTimer(targetAccount);
           await setLocalStorage({ promptProgress: 0, promptCounter: 0 });
           return {
             counter: 0,
@@ -631,25 +876,35 @@
             threshold: effectiveThreshold,
             isOverride: resolved.isOverride,
             matchedKey: resolved.matchedKey,
-            triggered: true
+            triggered: true,
+            newWindowRefresh: needsNewWindowRefresh
           };
         }
-        // Preserve prompt progress if refresh was blocked (cooldown/in_progress) or failed
-        const retainedProgress = Math.min(0.999999, Math.max(currentProgress, 0.999999));
-        const approxCounter = Math.min(
-          effectiveThreshold,
-          Math.max(1, Math.round(retainedProgress * effectiveThreshold))
-        );
-        await setLocalStorage({ promptProgress: retainedProgress, promptCounter: approxCounter });
-        return {
-          counter: approxCounter,
-          progress: retainedProgress,
-          threshold: effectiveThreshold,
-          isOverride: resolved.isOverride,
-          matchedKey: resolved.matchedKey,
-          triggered: false,
-          reason: extractionRes.reason || ''
-        };
+        if (step.triggered) {
+          // Preserve prompt progress if refresh was blocked (cooldown/in_progress) or failed
+          const retainedProgress = Math.min(0.999999, Math.max(currentProgress, 0.999999));
+          const approxCounter = Math.min(
+            effectiveThreshold,
+            Math.max(1, Math.round(retainedProgress * effectiveThreshold))
+          );
+          await setLocalStorage({ promptProgress: retainedProgress, promptCounter: approxCounter });
+          if (extractionRes.reason === 'cooldown') {
+            scheduleDeferredPromptRefresh(
+              targetAccount,
+              (extractionRes.cooldownRemainingMs || EXTRACTION_COOLDOWN_MS) + 1000
+            );
+          }
+          return {
+            counter: approxCounter,
+            progress: retainedProgress,
+            threshold: effectiveThreshold,
+            isOverride: resolved.isOverride,
+            matchedKey: resolved.matchedKey,
+            triggered: false,
+            deferred: extractionRes.reason === 'cooldown',
+            reason: extractionRes.reason || ''
+          };
+        }
       }
 
       const approxCounter = Math.round(step.progress * effectiveThreshold);
@@ -672,6 +927,9 @@
   globalRoot.GeminiQuotaEngine = {
     parseUsageInfoFromHtml,
     commitUsageData,
+    scheduleResetFollowUp,
+    handleResetAlarmTriggered,
+    handleDeferredPromptRefresh,
     runBackgroundUsageExtraction,
     handleIncrementPromptCounter
   };

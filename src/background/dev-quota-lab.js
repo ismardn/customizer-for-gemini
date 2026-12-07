@@ -69,6 +69,19 @@
     };
   }
 
+  const FIVE_HOURS_MS = 5 * 3600 * 1000;
+
+  function advanceAnchored5hWindow(prevResetMs, now) {
+    if (typeof prevResetMs !== 'number' || !Number.isFinite(prevResetMs)) {
+      return now + FIVE_HOURS_MS;
+    }
+    let next = prevResetMs;
+    while (next <= now) {
+      next += FIVE_HOURS_MS;
+    }
+    return next;
+  }
+
   function resolveWeeklyResetEpochMs(sim, now) {
     if (
       typeof sim?.weeklyResetAtEpochMs === 'number' &&
@@ -231,15 +244,15 @@
       ? Math.max(0, Math.round(Number(sim.staleResetRemaining)))
       : 0;
 
-    // If the previous window already expired (and isn't in stale-lag mode), a new prompt opens a fresh 5h window
+    // If the previous window already expired (and isn't in stale-lag mode), advance to the next anchored 5h slot
     if (resetAtEpochMs !== null && resetAtEpochMs <= now && staleRemaining === 0) {
       currentPct = 0;
-      resetAtEpochMs = now + 5 * 3600 * 1000;
+      resetAtEpochMs = advanceAnchored5hWindow(resetAtEpochMs, now);
     }
 
     currentPct = Math.min(100, currentPct + inc);
     if (currentPct > 0 && resetAtEpochMs === null) {
-      resetAtEpochMs = now + 5 * 3600 * 1000;
+      resetAtEpochMs = now + FIVE_HOURS_MS;
     }
 
     const nextSim = {
@@ -277,15 +290,15 @@
         stepNote = `stale reset (${staleResetRemaining} left)`;
       } else {
         currentPct = 0;
-        resetAtEpochMs = null;
-        stepNote = 'window reset -> 0%';
+        resetAtEpochMs = advanceAnchored5hWindow(resetAtEpochMs, now);
+        stepNote = 'window reset -> 0% (+5h)';
       }
     } else {
       if (incrementPerRefresh > 0) {
         currentPct = Math.min(100, currentPct + incrementPerRefresh);
       }
       if (currentPct > 0 && resetAtEpochMs === null) {
-        resetAtEpochMs = now + 5 * 3600 * 1000;
+        resetAtEpochMs = now + FIVE_HOURS_MS;
       }
       stepNote = `${currentPct}%`;
     }
@@ -384,7 +397,10 @@
     };
   }
 
-  async function handleDevLabMessage(message, { commitUsageData, handleIncrementPromptCounter }) {
+  async function handleDevLabMessage(
+    message,
+    { commitUsageData, handleIncrementPromptCounter, handleDeferredPromptRefresh }
+  ) {
     if (!(await isDevModeEnabled())) {
       return { ok: false, error: 'dev_only' };
     }
@@ -564,6 +580,10 @@
       }
       if (Object.keys(updates).length > 0) {
         await setLocalStorage(updates);
+      }
+      if (message.clearCooldown && !message.resetPromptProgress && typeof handleDeferredPromptRefresh === 'function') {
+        const activeAccount = await resolveTargetAccountIndex(message.accountIndex ?? null);
+        await handleDeferredPromptRefresh(activeAccount);
       }
       if (!statsOut) {
         const current = await getLocalStorage([DEV_QUOTA_STATS_KEY]);

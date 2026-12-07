@@ -143,6 +143,23 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       statCooldownStatus.textContent = 'Ready';
     }
+
+    if (typeof currentState.promptProgress === 'number' && currentState.promptProgress >= 0.999) {
+      const modelInfo = getSelectedSimulatedModelInfo();
+      const resolved = utils.resolveModelPromptThreshold(
+        modelInfo,
+        currentState.modelPromptThresholds || {},
+        currentState.promptRefreshThreshold
+      );
+      const hasOverrides = Object.keys(currentState.modelPromptThresholds || {}).length > 0;
+      const baseSummary = utils.formatPromptProgressSummary(
+        currentState.promptProgress,
+        resolved.threshold,
+        hasOverrides
+      );
+      promptProgressBadge.textContent =
+        coolLeftSec > 0 ? `${baseSummary} · queued (${coolLeftSec}s)` : `${baseSummary} · refreshing…`;
+    }
   }
 
   function renderTagList(container, mapObj) {
@@ -399,6 +416,23 @@ document.addEventListener('DOMContentLoaded', () => {
       statCooldownStatus.textContent = 'Ready';
     }
 
+    if (typeof currentState.promptProgress === 'number' && currentState.promptProgress >= 0.999) {
+      const modelInfo = getSelectedSimulatedModelInfo();
+      const resolved = utils.resolveModelPromptThreshold(
+        modelInfo,
+        currentState.modelPromptThresholds || {},
+        currentState.promptRefreshThreshold
+      );
+      const hasOverrides = Object.keys(currentState.modelPromptThresholds || {}).length > 0;
+      const baseSummary = utils.formatPromptProgressSummary(
+        currentState.promptProgress,
+        resolved.threshold,
+        hasOverrides
+      );
+      promptProgressBadge.textContent =
+        coolLeftSec > 0 ? `${baseSummary} · queued (${coolLeftSec}s)` : `${baseSummary} · refreshing…`;
+    }
+
     renderTagList(statTriggersList, stats.byTrigger);
     renderTagList(statReasonsList, stats.byReason);
 
@@ -532,11 +566,11 @@ document.addEventListener('DOMContentLoaded', () => {
         sim = { currentPct: 65, weeklyPct: 24, resetAtEpochMs: now + 2 * 3600 * 1000, staleResetRemaining: 0 };
         offsetVal = '7200';
       } else if (name === 'near-reset') {
-        sim = { currentPct: 85, weeklyPct: 32, resetAtEpochMs: now + 15 * 1000, staleResetRemaining: 0 };
-        offsetVal = '15';
+        sim = { currentPct: 85, weeklyPct: 32, resetAtEpochMs: now + 25 * 1000, staleResetRemaining: 0 };
+        offsetVal = '25';
       } else if (name === 'limit-hit') {
-        sim = { currentPct: 100, weeklyPct: 48, resetAtEpochMs: now + 20 * 1000, staleResetRemaining: 0 };
-        offsetVal = '15';
+        sim = { currentPct: 100, weeklyPct: 48, resetAtEpochMs: now + 25 * 1000, staleResetRemaining: 0 };
+        offsetVal = '25';
       } else if (name === 'stale-reset') {
         sim = { currentPct: 100, weeklyPct: 52, resetAtEpochMs: now - 15 * 1000, staleResetRemaining: 2 };
         offsetVal = '-30';

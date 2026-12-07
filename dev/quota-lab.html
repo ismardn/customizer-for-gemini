@@ -118,8 +118,8 @@
           <p class="card-subtitle">Stages the Mock <code>/usage</code> Server state (no direct UI injection). Gemini UI will pull it on its next refresh.</p>
           <div class="scenario-grid">
             <button type="button" class="btn btn-secondary" data-scenario="normal">65% · 2h left</button>
-            <button type="button" class="btn btn-secondary" data-scenario="near-reset">85% · Reset in 15s</button>
-            <button type="button" class="btn btn-secondary" data-scenario="limit-hit">100% · Limit (Reset 20s)</button>
+            <button type="button" class="btn btn-secondary" data-scenario="near-reset">85% · Reset in 25s</button>
+            <button type="button" class="btn btn-secondary" data-scenario="limit-hit">100% · Limit (Reset 25s)</button>
             <button type="button" class="btn btn-secondary" data-scenario="stale-reset">100% · Stale Google (2 lags)</button>
             <button type="button" class="btn btn-secondary" data-scenario="expired-now">92% · Ready to reset now</button>
             <button type="button" class="btn btn-secondary" data-scenario="fresh-zero">0% · Fresh window</button>
@@ -140,6 +140,7 @@
             <label class="field">
               <span>Reset Window</span>
               <select id="sim-reset-offset">
+                <option value="25">In 25 seconds</option>
                 <option value="15">In 15 seconds</option>
                 <option value="60">In 1 minute</option>
                 <option value="300">In 5 minutes</option>

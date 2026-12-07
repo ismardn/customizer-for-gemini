@@ -24,12 +24,14 @@ const {
   setLocalStorage,
   queryGeminiTabs,
   scheduleNextAlarm,
-  scheduleResetAlarm,
   injectCustomizerIntoOpenTabs
 } = bg;
 
 const {
   commitUsageData,
+  scheduleResetFollowUp,
+  handleResetAlarmTriggered,
+  handleDeferredPromptRefresh,
   runBackgroundUsageExtraction,
   handleIncrementPromptCounter
 } = quotaEngine;
@@ -134,7 +136,10 @@ chrome.runtime.onInstalled.addListener(() => {
     const usageRes = await getLocalStorage([`usage_${activeAccount}`, 'usage_0']);
     const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
     if (usage && usage.current) {
-      scheduleResetAlarm(usage.current, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
+      scheduleResetFollowUp(usage, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
+    }
+    if (typeof result.promptProgress === 'number' && result.promptProgress >= 0.999) {
+      handleDeferredPromptRefresh(activeAccount);
     }
   });
 });
@@ -151,6 +156,7 @@ chrome.runtime.onStartup.addListener(() => {
     'refreshInterval',
     'last_updated',
     'last_active_account',
+    'promptProgress',
     'customizerSettings'
   ]).then(async (result) => {
     const minutes =
@@ -166,12 +172,16 @@ chrome.runtime.onStartup.addListener(() => {
     const usageRes = await getLocalStorage([`usage_${activeAccount}`, 'usage_0']);
     const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
     if (usage && usage.current) {
-      scheduleResetAlarm(usage.current, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
+      scheduleResetFollowUp(usage, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
+    }
+    if (typeof result.promptProgress === 'number' && result.promptProgress >= 0.999) {
+      handleDeferredPromptRefresh(activeAccount);
     }
 
     const now = Date.now();
-    const lastUpdated = result.last_updated || 0;
-    if (!lastUpdated || now - lastUpdated > 5 * 3600 * 1000) {
+    const lastUpdated = usage?.timestamp || result.last_updated || 0;
+    const STALE_STARTUP_MS = 60 * 60 * 1000;
+    if (!lastUpdated || now - lastUpdated >= STALE_STARTUP_MS) {
       const tabs = await queryGeminiTabs();
       if (tabs.length > 0) {
         runBackgroundUsageExtraction({
@@ -217,20 +227,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     const alarmAccount = alarm.name.startsWith('check_gemini_reset:')
       ? alarm.name.slice('check_gemini_reset:'.length)
       : null;
-    getLocalStorage(['customizerSettings']).then(async (result) => {
-      const isUsageEnabled = result.customizerSettings?.modules?.usageTrackerEnabled !== false;
-      if (isUsageEnabled) {
-        const tabs = await queryGeminiTabs();
-        if (tabs.length > 0) {
-          await runBackgroundUsageExtraction({
-            accountIndex: alarmAccount && /^\d+$/.test(alarmAccount) ? alarmAccount : null,
-            force: false,
-            isReset: true,
-            trigger: 'reset_alarm'
-          });
-        }
-      }
-    });
+    handleResetAlarmTriggered(alarmAccount && /^\d+$/.test(alarmAccount) ? alarmAccount : null);
+    return;
+  }
+
+  if (alarm.name.startsWith('check_gemini_prompt_deferred:')) {
+    const alarmAccount = alarm.name.slice('check_gemini_prompt_deferred:'.length);
+    handleDeferredPromptRefresh(/^\d+$/.test(alarmAccount) ? alarmAccount : null);
   }
 });
 
@@ -367,7 +370,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action.startsWith('DEV_QUOTA_LAB_') && devLab) {
     devLab
-      .handleDevLabMessage(message, { commitUsageData, handleIncrementPromptCounter })
+      .handleDevLabMessage(message, {
+        commitUsageData,
+        handleIncrementPromptCounter,
+        handleDeferredPromptRefresh
+      })
       .then((res) => sendResponse(res));
     return true;
   }

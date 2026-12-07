@@ -248,6 +248,12 @@ function createUsageTrackerEnv(t, { localStorage = {}, sendMessageHandler = null
         type,
         docListeners.get(type).filter((f) => f !== fn)
       );
+    },
+    dispatchEvent(evt) {
+      for (const fn of docListeners.get(evt.type) || []) {
+        fn(evt);
+      }
+      return true;
     }
   };
 
@@ -525,5 +531,40 @@ describe('usage-tracker.js + usage-modal.js + popup-quota.js', () => {
     elements['popup-refresh-btn'].click();
     assert.equal(elements['popup-refresh-btn'].classList.contains('spinning'), false);
     assert.equal(elements['popup-refresh-status'].textContent, '');
+  });
+
+  it('auto-refreshes with trigger=stale_focus on tab return when last update is >= 1h old, without overlapping Ready to reset', (t) => {
+    const now = Date.now();
+    // 1. Fresh (< 1h old, 25 min ago) -> returning to tab must NOT trigger refresh
+    const { documentMock: freshDoc, sentMessages: freshMsgs } = createUsageTrackerEnv(t, {
+      localStorage: {
+        customizerSettings: { modules: { usageTrackerEnabled: true } },
+        usage_0: {
+          timestamp: now - 25 * 60 * 1000,
+          accountIndex: '0',
+          current: { percentage: 20, resetTime: '23:00', resetsAtEpochMs: now + 4 * 3600 * 1000 }
+        }
+      }
+    });
+    freshDoc.hidden = false;
+    freshDoc.dispatchEvent({ type: 'visibilitychange' });
+    assert.equal(freshMsgs.filter((m) => m.trigger === 'stale_focus').length, 0);
+
+    // 2. Stale (> 1h old, 75 min ago) -> returning to tab MUST trigger stale_focus refresh
+    const { documentMock: staleDoc, sentMessages: staleMsgs } = createUsageTrackerEnv(t, {
+      localStorage: {
+        customizerSettings: { modules: { usageTrackerEnabled: true } },
+        usage_0: {
+          timestamp: now - 75 * 60 * 1000,
+          accountIndex: '0',
+          current: { percentage: 20, resetTime: '23:00', resetsAtEpochMs: now + 3 * 3600 * 1000 }
+        }
+      }
+    });
+    staleDoc.hidden = false;
+    staleDoc.dispatchEvent({ type: 'visibilitychange' });
+    const staleReqs = staleMsgs.filter((m) => m.trigger === 'stale_focus');
+    assert.equal(staleReqs.length, 1);
+    assert.equal(staleReqs[0].force, false);
   });
 });
