@@ -28,10 +28,9 @@
     <section class="card master-card">
       <div class="master-row">
         <div>
-          <div class="card-title">Dry-Run Simulator Mode (Zero Google Requests)</div>
+          <div class="card-title">Mock Google <code>/usage</code> Server (Zero Real Requests)</div>
           <p class="card-subtitle">
-            Intercepts background <code>/usage</code> tab creation and feeds simulated responses into the real quota pipeline.
-            Your real quota snapshot is backed up when enabled and restored when turned off.
+            Replaces the silent <code>GET /u/X/usage</code> HTTP transport with the Mock Server below and feeds real <code>getUsageInfo</code> HTML through the exact same parser, lock, and error-recovery pipeline as Google. Never injects directly into Gemini UI. Your real quota is backed up when enabled and restored when turned off.
           </p>
         </div>
         <label class="switch">
@@ -42,41 +41,81 @@
     </section>
 
     <div class="lab-grid">
-      <!-- LEFT COLUMN: Simulator Controls & Scenarios -->
+      <!-- LEFT COLUMN: Dual State, Scenarios & Mock Server Controls -->
       <div class="lab-col">
         <section class="card">
           <div class="card-title-row">
-            <span class="card-title">Live Quota Snapshot</span>
-            <span class="meta-text" id="live-updated-at">Updated: --</span>
+            <span class="card-title">Gemini UI Cache vs Mock <code>/usage</code> Server</span>
+            <span class="sync-pill is-idle" id="lab-sync-badge">LIVE</span>
           </div>
-          <div class="live-bars">
-            <div class="live-bar-block">
-              <div class="bar-label-row">
-                <span>5h Window</span>
-                <strong id="live-5h-pct">--%</strong>
+          <div class="dual-state-grid">
+            <!-- Extension Cached Quota (what Gemini UI currently shows) -->
+            <div class="state-panel">
+              <div class="state-panel-header">
+                <span class="state-panel-title">Gemini UI (Cached)</span>
+                <span class="meta-text" id="live-updated-at">Fetched: --</span>
               </div>
-              <div class="track"><div class="fill status-green" id="live-5h-fill"></div></div>
-              <div class="bar-sub-row">
-                <span id="live-5h-countdown">--</span>
-                <span id="live-5h-clock">--</span>
+              <div class="live-bars">
+                <div class="live-bar-block">
+                  <div class="bar-label-row">
+                    <span>5h Window</span>
+                    <strong id="live-5h-pct">--%</strong>
+                  </div>
+                  <div class="track"><div class="fill status-green" id="live-5h-fill"></div></div>
+                  <div class="bar-sub-row">
+                    <span id="live-5h-countdown">--</span>
+                    <span id="live-5h-clock">--</span>
+                  </div>
+                </div>
+                <div class="live-bar-block">
+                  <div class="bar-label-row">
+                    <span>Weekly Limit</span>
+                    <strong id="live-week-pct">--%</strong>
+                  </div>
+                  <div class="track"><div class="fill status-green" id="live-week-fill"></div></div>
+                  <div class="bar-sub-row">
+                    <span id="live-week-reset">--</span>
+                  </div>
+                </div>
               </div>
             </div>
-            <div class="live-bar-block">
-              <div class="bar-label-row">
-                <span>Weekly Limit</span>
-                <strong id="live-week-pct">--%</strong>
+
+            <!-- Mock Google /usage Server (what next refresh will pull) -->
+            <div class="state-panel is-mock" id="mock-server-panel">
+              <div class="state-panel-header">
+                <span class="state-panel-title">Mock <code>/usage</code> Server</span>
+                <span class="meta-text" id="mock-server-meta">Inactive</span>
               </div>
-              <div class="track"><div class="fill status-green" id="live-week-fill"></div></div>
-              <div class="bar-sub-row">
-                <span id="live-week-reset">--</span>
+              <div class="live-bars">
+                <div class="live-bar-block">
+                  <div class="bar-label-row">
+                    <span>5h Window</span>
+                    <strong id="mock-5h-pct">--%</strong>
+                  </div>
+                  <div class="track"><div class="fill status-green" id="mock-5h-fill"></div></div>
+                  <div class="bar-sub-row">
+                    <span id="mock-5h-countdown">--</span>
+                    <span id="mock-5h-clock">--</span>
+                  </div>
+                </div>
+                <div class="live-bar-block">
+                  <div class="bar-label-row">
+                    <span>Weekly Limit</span>
+                    <strong id="mock-week-pct">--%</strong>
+                  </div>
+                  <div class="track"><div class="fill status-green" id="mock-week-fill"></div></div>
+                  <div class="bar-sub-row">
+                    <span id="mock-week-reset">--</span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         </section>
 
         <section class="card">
-          <div class="card-title">1-Click Scenarios</div>
-          <p class="card-subtitle">Enables dry-run mode automatically and injects the state into all open Gemini tabs + popup.</p>
+          <div class="card-title">1-Click Mock Server Scenarios</div>
+          <p class="card-subtitle">Stages the Mock <code>/usage</code> Server state (no direct UI injection). Gemini UI will pull it on its next refresh.</p>
           <div class="scenario-grid">
             <button type="button" class="btn btn-secondary" data-scenario="normal">65% · 2h left</button>
             <button type="button" class="btn btn-secondary" data-scenario="near-reset">85% · Reset in 15s</button>
@@ -88,7 +127,7 @@
         </section>
 
         <section class="card">
-          <div class="card-title">Custom Simulator Parameters</div>
+          <div class="card-title">Mock <code>/usage</code> Server Parameters</div>
           <div class="form-grid">
             <label class="field">
               <span>5h Usage (%)</span>
@@ -111,13 +150,14 @@
               </select>
             </label>
             <label class="field">
-              <span>Increment / refresh</span>
-              <select id="sim-increment">
+              <span>+Usage / prompt (server)</span>
+              <select id="sim-increment-prompt">
                 <option value="0">+0% (static)</option>
-                <option value="5">+5%</option>
-                <option value="10" selected>+10%</option>
-                <option value="20">+20%</option>
-                <option value="35">+35%</option>
+                <option value="5">+5% / prompt</option>
+                <option value="10" selected>+10% / prompt</option>
+                <option value="15">+15% / prompt</option>
+                <option value="20">+20% / prompt</option>
+                <option value="35">+35% / prompt</option>
               </select>
             </label>
             <label class="field">
@@ -128,9 +168,18 @@
               <span>Simulated latency (ms)</span>
               <input type="number" id="sim-latency" min="0" max="3000" step="50" value="200">
             </label>
+            <label class="field" style="grid-column: span 2;">
+              <span>Mock HTTP Response (real parser pipeline)</span>
+              <select id="sim-response-mode">
+                <option value="ok" selected>200 OK · Real getUsageInfo HTML</option>
+                <option value="http_503">503 · HTTP Server Error</option>
+                <option value="auth_redirect">302 · Auth Redirect (accounts.google.com)</option>
+                <option value="parse_error">200 · Malformed HTML (missing getUsageInfo)</option>
+              </select>
+            </label>
           </div>
           <div class="actions-row">
-            <button type="button" class="btn btn-primary" id="sim-apply-btn">Inject Snapshot</button>
+            <button type="button" class="btn btn-primary" id="sim-apply-btn">Apply to Mock Server</button>
             <button type="button" class="btn btn-secondary" id="sim-refresh-normal-btn">Test Refresh (cooldown)</button>
             <button type="button" class="btn btn-secondary" id="sim-refresh-force-btn">Force Refresh</button>
           </div>

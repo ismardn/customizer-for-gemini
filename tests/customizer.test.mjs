@@ -215,28 +215,31 @@ describe('customizer.js', () => {
     assert.equal(rootEl.getAttribute('data-gem-disable-periodic'), 'false');
   });
 
-  it('toggles data-gem-hide-disclaimer from modules.hideDisclaimerEnabled', (t) => {
+  it('toggles data-gem-hide-disclaimer and data-gem-hide-chat-scrollbar from modules flags', (t) => {
     const { rootEl, chrome } = loadCustomizer(t, {
       schemaVersion: 13
     });
 
     assert.equal(rootEl.getAttribute('data-gem-hide-disclaimer'), 'false');
+    assert.equal(rootEl.getAttribute('data-gem-hide-chat-scrollbar'), 'false');
 
     chrome.storage.local.set({
       customizerSettings: {
         schemaVersion: 13,
-        modules: { hideDisclaimerEnabled: true }
+        modules: { hideDisclaimerEnabled: true, hideChatScrollbarEnabled: true }
       }
     });
     assert.equal(rootEl.getAttribute('data-gem-hide-disclaimer'), 'true');
+    assert.equal(rootEl.getAttribute('data-gem-hide-chat-scrollbar'), 'true');
 
     chrome.storage.local.set({
       customizerSettings: {
         schemaVersion: 13,
-        modules: { hideDisclaimerEnabled: false }
+        modules: { hideDisclaimerEnabled: false, hideChatScrollbarEnabled: false }
       }
     });
     assert.equal(rootEl.getAttribute('data-gem-hide-disclaimer'), 'false');
+    assert.equal(rootEl.getAttribute('data-gem-hide-chat-scrollbar'), 'false');
   });
 
   it('applies ambient background pattern attributes, auto/custom accent RGB, intensity, and clears when disabled', (t) => {

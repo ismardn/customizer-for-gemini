@@ -2,6 +2,42 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createExtensionSandbox, toHost } from './helpers/sandbox.mjs';
 
+function buildMockUsageHtml({
+  fiveHourlyPct = 0.35,
+  fiveHourlyResetIso = '2026-06-15T23:30:00.000Z',
+  weeklyPct = 0.25859004,
+  weeklyResetIso = '2026-06-20T17:29:46.800428Z',
+  escapeLevel = 1
+} = {}) {
+  const payload = {
+    getUsageInfo: {
+      subscriptionTier: 'TIER1',
+      pools: [
+        {
+          poolType: 'GXU_FIVE_HOURLY',
+          ...(fiveHourlyPct !== null && fiveHourlyPct !== undefined
+            ? { percentageUsed: fiveHourlyPct }
+            : {}),
+          remainingCredits: '2392',
+          ...(fiveHourlyResetIso ? { gxu: { windowRefreshesAt: fiveHourlyResetIso } } : {})
+        },
+        {
+          poolType: 'GXU_WEEKLY',
+          ...(weeklyPct !== undefined ? { percentageUsed: weeklyPct } : {}),
+          remainingCredits: '35872',
+          ...(weeklyResetIso ? { gxu: { windowRefreshesAt: weeklyResetIso } } : {})
+        }
+      ],
+      useOverageAiCredits: false
+    }
+  };
+  let serialized = JSON.stringify(payload);
+  for (let i = 0; i < escapeLevel; i++) {
+    serialized = JSON.stringify(serialized).slice(1, -1);
+  }
+  return `<!doctype html><html><body><script>window.__DATA__="${serialized}";</script></body></html>`;
+}
+
 function createBackgroundEnv(
   t,
   {
@@ -9,19 +45,38 @@ function createBackgroundEnv(
     sessionStorage = {},
     fixedNow = new Date(2026, 5, 15, 22, 0, 0, 0).getTime(),
     devFlag = null,
-    initialTabs = [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }]
+    initialTabs = [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+    usageFetchHandler = null
   } = {}
 ) {
-  const mockFetch = async (url) => {
-    if (String(url).endsWith('/dev/dev-mode.local.json') && devFlag !== null) {
+  const usageFetches = [];
+  const mockFetch = async (url, init) => {
+    const urlStr = String(url);
+    if (urlStr.endsWith('/dev/dev-mode.local.json') && devFlag !== null) {
       return {
         ok: true,
+        url: urlStr,
         async json() {
           return devFlag;
         }
       };
     }
-    return { ok: false, status: 404, async json() { throw new Error('Not found'); } };
+    if (/^https:\/\/gemini\.google\.com\/u\/\d+\/usage/.test(urlStr)) {
+      usageFetches.push({ url: urlStr, init });
+      if (typeof usageFetchHandler === 'function') {
+        return usageFetchHandler(urlStr, init, usageFetches.length);
+      }
+      const html = buildMockUsageHtml();
+      return {
+        ok: true,
+        status: 200,
+        url: urlStr,
+        async text() {
+          return html;
+        }
+      };
+    }
+    return { ok: false, status: 404, url: urlStr, async json() { throw new Error('Not found'); }, async text() { return ''; } };
   };
 
   const env = createExtensionSandbox({
@@ -35,12 +90,77 @@ function createBackgroundEnv(
     fixedNow
   });
   t.after(() => env.cleanup());
-  return { env, chrome: env.chrome, utils: env.context.GeminiCustomizerUtils };
+  return {
+    env,
+    chrome: env.chrome,
+    utils: env.context.GeminiCustomizerUtils,
+    quotaEngine: env.context.GeminiQuotaEngine,
+    usageFetches
+  };
 }
 
 describe('quota-flow (background.js + utils.js)', () => {
-  it('serializes concurrent extraction requests so at most one /usage tab is ever created', async (t) => {
-    const { chrome } = createBackgroundEnv(t);
+  it('parses getUsageInfo HTML across escape levels and proto3 omitted 0% fields', (t) => {
+    const t0 = new Date('2026-12-07T08:20:00.000Z').getTime();
+    const { quotaEngine, utils } = createBackgroundEnv(t, { fixedNow: t0 });
+
+    // Real single-escaped HTML (exact structure from Gemini /u/1/usage)
+    const html1 = buildMockUsageHtml({
+      fiveHourlyPct: 0.01,
+      fiveHourlyResetIso: '2026-12-07T09:29:46.800309Z',
+      weeklyPct: 0.25859004,
+      weeklyResetIso: '2026-12-07T17:29:46.800428Z',
+      escapeLevel: 1
+    });
+    const parsed1 = toHost(quotaEngine.parseUsageInfoFromHtml(html1, '1', t0));
+    assert.equal(parsed1.accountIndex, '1');
+    assert.equal(parsed1.current.percentage, 1);
+    assert.equal(parsed1.current.resetsAtEpochMs, Date.parse('2026-12-07T09:29:46.800309Z'));
+    assert.equal(parsed1.weekly.percentage, 26);
+    assert.equal(parsed1.weekly.resetsAtEpochMs, Date.parse('2026-12-07T17:29:46.800428Z'));
+    assert.ok(parsed1.weekly.resetTime.length > 0);
+    // Exact weekly elapsed percentage uses resetsAtEpochMs directly
+    const wkElapsed = utils.calculateElapsedPercentageWeekly(parsed1.weekly);
+    assert.ok(wkElapsed >= 94 && wkElapsed <= 96);
+
+    // Unescaped (level 0) and double-escaped (level 2)
+    const parsed0 = toHost(quotaEngine.parseUsageInfoFromHtml(buildMockUsageHtml({ fiveHourlyPct: 0.64, escapeLevel: 0 }), '0', t0));
+    assert.equal(parsed0.current.percentage, 64);
+    const parsed2 = toHost(quotaEngine.parseUsageInfoFromHtml(buildMockUsageHtml({ fiveHourlyPct: 0.88, escapeLevel: 2 }), '2', t0));
+    assert.equal(parsed2.current.percentage, 88);
+
+    // Fresh 0% window where proto3 omits percentageUsed & windowRefreshesAt
+    const freshHtml = buildMockUsageHtml({
+      fiveHourlyPct: null,
+      fiveHourlyResetIso: null,
+      weeklyPct: 0.12,
+      weeklyResetIso: '2026-12-14T09:00:00Z',
+      escapeLevel: 1
+    });
+    const parsedFresh = toHost(quotaEngine.parseUsageInfoFromHtml(freshHtml, '0', t0));
+    assert.equal(parsedFresh.current.percentage, 0);
+    assert.equal(parsedFresh.current.resetsAtEpochMs, null);
+    assert.equal(parsedFresh.current.resetTime, '');
+    assert.equal(parsedFresh.weekly.percentage, 12);
+
+    // Invalid HTML returns null cleanly
+    assert.equal(quotaEngine.parseUsageInfoFromHtml('<html>no usage here</html>', '0', t0), null);
+  });
+
+  it('serializes concurrent extraction requests into at most one silent /usage fetch with zero tabs created', async (t) => {
+    const { chrome, usageFetches } = createBackgroundEnv(t, {
+      usageFetchHandler: async (url) => {
+        await new Promise((r) => setTimeout(r, 25));
+        return {
+          ok: true,
+          status: 200,
+          url,
+          async text() {
+            return buildMockUsageHtml({ fiveHourlyPct: 0.42 });
+          }
+        };
+      }
+    });
 
     const [r1, r2, r3] = await Promise.all([
       chrome.runtime.sendMessage({ action: 'REQUEST_USAGE_REFRESH', accountIndex: '0', trigger: 'boot' }),
@@ -50,13 +170,15 @@ describe('quota-flow (background.js + utils.js)', () => {
 
     const startedCount = [r1, r2, r3].filter((r) => r && r.started).length;
     assert.equal(startedCount, 1, 'Exactly one concurrent extraction should start');
-    assert.equal(chrome.tabs._createdTabs.length, 1, 'Only one /usage tab should be created');
-    assert.equal(chrome.tabs._createdTabs[0].url, 'https://gemini.google.com/u/0/usage');
+    assert.equal(usageFetches.length, 1, 'Only one silent /usage fetch should be sent');
+    assert.equal(usageFetches[0].url, 'https://gemini.google.com/u/0/usage');
+    assert.equal(chrome.tabs._createdTabs.length, 0, 'Silent fetch must never open background tabs');
+    assert.equal(chrome.storage.local.dump().usage_0.current.percentage, 42);
   });
 
   it('enforces 15s reset cooldown (including popup_reset) and 60s normal cooldown', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
-    const { env, chrome } = createBackgroundEnv(t, { fixedNow: t0 });
+    const { env, chrome, usageFetches } = createBackgroundEnv(t, { fixedNow: t0 });
 
     const first = toHost(
       await chrome.runtime.sendMessage({
@@ -67,21 +189,9 @@ describe('quota-flow (background.js + utils.js)', () => {
       })
     );
     assert.equal(first.started, true);
-    assert.equal(chrome.tabs._createdTabs.length, 1);
-
-    // Complete extraction (closes tab and releases lock)
-    await chrome.runtime.sendMessage(
-      {
-        action: 'USAGE_DATA_SAVED',
-        data: {
-          timestamp: t0 + 1000,
-          accountIndex: '0',
-          current: { percentage: 100, resetTime: '22:00', resetsAtEpochMs: t0 - 1000 },
-          weekly: { percentage: 40, resetTime: 'Monday at 09:00' }
-        }
-      },
-      { tab: { id: first.tabId } }
-    );
+    assert.equal(first.mode, 'fetch');
+    assert.equal(usageFetches.length, 1);
+    assert.equal(chrome.tabs._createdTabs.length, 0);
 
     // 5 seconds later: popup reopened -> must be blocked by 15s reset cooldown
     env.setNow(t0 + 5000);
@@ -95,7 +205,7 @@ describe('quota-flow (background.js + utils.js)', () => {
     );
     assert.equal(blockedReset.started, false);
     assert.equal(blockedReset.reason, 'cooldown');
-    assert.equal(chrome.tabs._createdTabs.length, 1);
+    assert.equal(usageFetches.length, 1);
 
     // 16 seconds later: reset refresh allowed, normal refresh still blocked by 60s cooldown
     env.setNow(t0 + 16000);
@@ -119,12 +229,13 @@ describe('quota-flow (background.js + utils.js)', () => {
       })
     );
     assert.equal(allowedReset.started, true);
-    assert.equal(chrome.tabs._createdTabs.length, 2);
+    assert.equal(usageFetches.length, 2);
+    assert.equal(chrome.tabs._createdTabs.length, 0);
   });
 
   it('tracks weighted cumulative prompt progress across Hydrogen (5), Neon (3), and disabled Flash (0)', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
-    const { chrome } = createBackgroundEnv(t, {
+    const { chrome, usageFetches } = createBackgroundEnv(t, {
       fixedNow: t0,
       localStorage: {
         promptRefreshThreshold: 4,
@@ -171,7 +282,7 @@ describe('quota-flow (background.js + utils.js)', () => {
     );
     assert.equal(p3.triggered, false);
     assert.equal(p3.threshold, 5);
-    assert.equal(chrome.tabs._createdTabs.length, 0);
+    assert.equal(usageFetches.length, 0);
 
     // Disabled model (Flash = 0) does not advance or trigger
     const pDisabled = toHost(
@@ -183,9 +294,9 @@ describe('quota-flow (background.js + utils.js)', () => {
     );
     assert.equal(pDisabled.triggered, false);
     assert.equal(pDisabled.threshold, 0);
-    assert.equal(chrome.tabs._createdTabs.length, 0);
+    assert.equal(usageFetches.length, 0);
 
-    // 2nd Hydrogen (+0.2 -> 1.066667 >= 1) triggers exactly 1 /usage tab and resets progress
+    // 2nd Hydrogen (+0.2 -> 1.066667 >= 1) triggers exactly 1 silent /usage fetch and resets progress
     const p4 = toHost(
       await chrome.runtime.sendMessage({
         action: 'INCREMENT_PROMPT_COUNTER',
@@ -195,11 +306,12 @@ describe('quota-flow (background.js + utils.js)', () => {
     );
     assert.equal(p4.triggered, true);
     assert.equal(p4.progress, 0);
-    assert.equal(chrome.tabs._createdTabs.length, 1);
+    assert.equal(usageFetches.length, 1);
+    assert.equal(chrome.tabs._createdTabs.length, 0);
     assert.equal(chrome.storage.local.dump().promptProgress, 0);
   });
 
-  it('supports dev-only dry-run simulation with zero Google tabs, stale reset lags, and backup/restore', async (t) => {
+  it('operates Dev Quota Lab as a pull-only Mock /usage Server (no UI injection, +usage/prompt, stale lags, backup/restore)', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
     const realUsage = {
       timestamp: t0 - 120000,
@@ -211,22 +323,67 @@ describe('quota-flow (background.js + utils.js)', () => {
     const { env, chrome } = createBackgroundEnv(t, {
       fixedNow: t0,
       devFlag: { enabled: true },
-      localStorage: { usage_0: realUsage }
+      localStorage: {
+        usage_0: realUsage,
+        promptRefreshThreshold: 3,
+        promptCounter: 0,
+        promptProgress: 0
+      }
     });
 
-    // Enable dry-run simulator via Dev Lab API
+    // Enable Mock /usage Server via Dev Lab API — must NOT inject into Gemini UI cache
     const enableRes = toHost(
       await chrome.runtime.sendMessage({
         action: 'DEV_QUOTA_LAB_SET_SIM',
-        sim: { enabled: true, latencyMs: 0, incrementPerRefresh: 15, staleResetRemaining: 1 }
+        sim: {
+          enabled: true,
+          currentPct: 20,
+          weeklyPct: 50,
+          resetAtEpochMs: t0 + 2 * 3600 * 1000,
+          incrementPerPrompt: 10,
+          incrementPerRefresh: 0,
+          staleResetRemaining: 0,
+          latencyMs: 0,
+          clearCooldown: true
+        }
       })
     );
     assert.equal(enableRes.ok, true);
+    assert.equal(
+      chrome.storage.local.dump().usage_0.current.percentage,
+      22,
+      'Configuring Mock Server must never inject directly into Gemini UI cache'
+    );
+    assert.equal(chrome.tabs._createdTabs.length, 0);
 
-    // Inject expired 100% scenario with 1 stale lag
+    // Legacy direct push action no longer exists
+    const pushRes = toHost(
+      await chrome.runtime.sendMessage({ action: 'DEV_QUOTA_LAB_PUSH_USAGE', payload: { currentPct: 99 } })
+    );
+    assert.deepStrictEqual(pushRes, { ok: false, error: 'unknown_lab_action' });
+
+    // Prompts #1 & #2 increment Mock Server (+10% each: 20 -> 30 -> 40) without touching Gemini UI cache
+    await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' });
+    await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' });
+    assert.equal(chrome.storage.local.dump().gem_dev_quota_sim.currentPct, 40);
+    assert.equal(chrome.storage.local.dump().usage_0.current.percentage, 22);
+    assert.equal(chrome.tabs._createdTabs.length, 0);
+
+    // Prompt #3 increments Mock Server to 50% AND hits threshold (3/3) -> Gemini pulls 50% from Mock Server!
+    const p3 = toHost(
+      await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' })
+    );
+    assert.equal(p3.triggered, true);
+    assert.equal(chrome.tabs._createdTabs.length, 0, 'Simulator must never open Google /usage tabs');
+    assert.equal(chrome.storage.local.dump().gem_dev_quota_sim.currentPct, 50);
+    assert.equal(chrome.storage.local.dump().usage_0.current.percentage, 50);
+    assert.equal(chrome.storage.local.dump().usage_0.weekly.percentage, 50);
+
+    // Stage expired 100% scenario with 1 stale lag on Mock Server -> Gemini UI stays at 50% until refresh!
     await chrome.runtime.sendMessage({
-      action: 'DEV_QUOTA_LAB_PUSH_USAGE',
-      payload: {
+      action: 'DEV_QUOTA_LAB_SET_SIM',
+      sim: {
+        enabled: true,
         currentPct: 100,
         weeklyPct: 50,
         resetAtEpochMs: t0 - 10000,
@@ -234,10 +391,9 @@ describe('quota-flow (background.js + utils.js)', () => {
         clearCooldown: true
       }
     });
-    assert.equal(chrome.storage.local.dump().usage_0.current.percentage, 100);
-    assert.equal(chrome.tabs._createdTabs.length, 0, 'Simulator must never open Google /usage tabs');
+    assert.equal(chrome.storage.local.dump().usage_0.current.percentage, 50);
 
-    // Refresh #1: stale lag -> stays at 100% (still 0 Google tabs)
+    // Refresh #1: pulls stale 100% from Mock Server (still 0 Google tabs)
     const simRefresh1 = toHost(
       await chrome.runtime.sendMessage({
         action: 'REQUEST_USAGE_REFRESH',
@@ -270,7 +426,7 @@ describe('quota-flow (background.js + utils.js)', () => {
     // Stats recorded simulated requests and zero real requests
     const labState = toHost(await chrome.runtime.sendMessage({ action: 'DEV_QUOTA_LAB_GET_STATE' }));
     assert.equal(labState.stats.realRequests, 0);
-    assert.ok(labState.stats.simulatedRequests >= 2);
+    assert.ok(labState.stats.simulatedRequests >= 3);
 
     // Disable simulator -> original real usage snapshot is restored automatically!
     await chrome.runtime.sendMessage({
@@ -281,11 +437,84 @@ describe('quota-flow (background.js + utils.js)', () => {
     assert.equal(chrome.storage.local.dump().usage_0.weekly.percentage, 11);
   });
 
+  it('routes Dev Quota Lab through the exact same HTML getUsageInfo parser, lock, and error-recovery pipeline as live Google', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { env, chrome, usageFetches } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      devFlag: { enabled: true },
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }]
+    });
+
+    // 1. Concurrent lock during simulated latency (identical to live network RTT)
+    await chrome.runtime.sendMessage({
+      action: 'DEV_QUOTA_LAB_SET_SIM',
+      sim: {
+        enabled: true,
+        currentPct: 62,
+        weeklyPct: 31,
+        resetAtEpochMs: t0 + 90 * 60 * 1000,
+        latencyMs: 35,
+        responseMode: 'ok',
+        clearCooldown: true
+      }
+    });
+
+    const [a, b] = await Promise.all([
+      chrome.runtime.sendMessage({ action: 'REQUEST_USAGE_REFRESH', accountIndex: '0', trigger: 'manual' }),
+      chrome.runtime.sendMessage({ action: 'REQUEST_USAGE_REFRESH', accountIndex: '0', trigger: 'manual' })
+    ]);
+    assert.equal([a, b].filter((r) => r?.started).length, 1);
+    assert.equal([a, b].find((r) => !r?.started)?.reason, 'in_progress');
+    assert.equal(usageFetches.length, 0, 'Mock server must never hit real Google');
+    const saved = chrome.storage.local.dump().usage_0;
+    assert.equal(saved.current.percentage, 62);
+    assert.equal(saved.weekly.percentage, 31);
+    assert.ok(typeof saved.weekly.resetsAtEpochMs === 'number' && saved.weekly.resetsAtEpochMs > t0);
+
+    // 2. Mock HTTP 503 -> exact same fetch_http_503 recovery & USAGE_REFRESH_ENDED broadcast
+    env.setNow(t0 + 70000);
+    await chrome.runtime.sendMessage({
+      action: 'DEV_QUOTA_LAB_SET_SIM',
+      sim: { enabled: true, latencyMs: 0, responseMode: 'http_503', clearCooldown: true }
+    });
+    const r503 = toHost(
+      await chrome.runtime.sendMessage({ action: 'REQUEST_USAGE_REFRESH', accountIndex: '0', trigger: 'manual' })
+    );
+    assert.equal(r503.started, false);
+    assert.equal(r503.simulated, true);
+    assert.equal(r503.reason, 'fetch_http_503');
+    assert.equal(chrome.storage.session.dump().extractionLockUntil, 0);
+
+    // 3. Mock Auth Redirect -> exact same fetch_auth_redirect reason
+    await chrome.runtime.sendMessage({
+      action: 'DEV_QUOTA_LAB_SET_SIM',
+      sim: { enabled: true, latencyMs: 0, responseMode: 'auth_redirect', clearCooldown: true }
+    });
+    const rAuth = toHost(
+      await chrome.runtime.sendMessage({ action: 'REQUEST_USAGE_REFRESH', accountIndex: '0', trigger: 'manual' })
+    );
+    assert.equal(rAuth.started, false);
+    assert.equal(rAuth.reason, 'fetch_auth_redirect');
+
+    // 4. Mock Malformed HTML -> exact same parse_failed reason
+    await chrome.runtime.sendMessage({
+      action: 'DEV_QUOTA_LAB_SET_SIM',
+      sim: { enabled: true, latencyMs: 0, responseMode: 'parse_error', clearCooldown: true }
+    });
+    const rParse = toHost(
+      await chrome.runtime.sendMessage({ action: 'REQUEST_USAGE_REFRESH', accountIndex: '0', trigger: 'manual' })
+    );
+    assert.equal(rParse.started, false);
+    assert.equal(rParse.reason, 'parse_failed');
+    assert.equal(usageFetches.length, 0);
+    assert.equal(chrome.tabs._createdTabs.length, 0);
+  });
+
   it('completely disables Dev Quota Lab APIs and simulation when dev/dev-mode.local.json is absent or disabled', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
 
     // Case 1: flag file absent (default GitHub clone in Developer Mode)
-    const { chrome: absentChrome } = createBackgroundEnv(t, {
+    const { chrome: absentChrome, usageFetches: absentFetches } = createBackgroundEnv(t, {
       fixedNow: t0,
       devFlag: null,
       localStorage: {
@@ -304,8 +533,10 @@ describe('quota-flow (background.js + utils.js)', () => {
       })
     );
     assert.equal(refreshResp.started, true);
+    assert.equal(refreshResp.mode, 'fetch');
     assert.equal(refreshResp.simulated, undefined);
-    assert.equal(absentChrome.tabs._createdTabs.length, 1);
+    assert.equal(absentFetches.length, 1);
+    assert.equal(absentChrome.tabs._createdTabs.length, 0);
     assert.equal(absentChrome.storage.local.dump().gem_dev_quota_stats, undefined);
 
     // Case 2: flag file present with {"enabled": false}
@@ -351,6 +582,7 @@ describe('quota-flow (background.js + utils.js)', () => {
       })
     );
     assert.equal(resp.started, true);
+    assert.equal(chrome.tabs._createdTabs.length, 0);
 
     const startedMsgs = chrome.tabs._sentMessages.filter(
       (m) => m.payload?.action === 'USAGE_REFRESH_STARTED'
@@ -364,20 +596,6 @@ describe('quota-flow (background.js + utils.js)', () => {
       );
     }
 
-    const usageTabId = chrome.tabs._createdTabs[0].id;
-    await chrome.runtime.sendMessage(
-      {
-        action: 'USAGE_DATA_SAVED',
-        data: {
-          timestamp: t0,
-          accountIndex: '0',
-          current: { percentage: 35, resetTime: '23:30', resetsAtEpochMs: t0 + 3600000 },
-          weekly: { percentage: 12, resetTime: 'Monday at 09:00' }
-        }
-      },
-      { tab: { id: usageTabId, url: 'https://gemini.google.com/u/0/usage' } }
-    );
-
     const syncMsgs = chrome.tabs._sentMessages.filter(
       (m) => m.payload?.action === 'SYNC_USAGE_DATA'
     );
@@ -386,10 +604,18 @@ describe('quota-flow (background.js + utils.js)', () => {
       assert.equal(msg.payload.accountIndex, '0');
     }
 
-    // Trigger another refresh and simulate premature tab close -> USAGE_REFRESH_ENDED must also carry accountIndex
+    // Failed silent fetch (e.g. auth redirect) -> USAGE_REFRESH_ENDED must carry accountIndex and release lock
     const { chrome: chrome2 } = createBackgroundEnv(t, {
       fixedNow: t0 + 120000,
-      initialTabs: [{ id: 10, url: 'https://gemini.google.com/u/1/app', active: true }]
+      initialTabs: [{ id: 10, url: 'https://gemini.google.com/u/1/app', active: true }],
+      usageFetchHandler: async () => ({
+        ok: true,
+        status: 200,
+        url: 'https://accounts.google.com/ServiceLogin',
+        async text() {
+          return '<html>Sign in</html>';
+        }
+      })
     });
     const resp2 = toHost(
       await chrome2.runtime.sendMessage({
@@ -398,15 +624,14 @@ describe('quota-flow (background.js + utils.js)', () => {
         trigger: 'manual'
       })
     );
-    assert.equal(resp2.started, true);
-    const createdUsageId = chrome2.tabs._createdTabs[0].id;
-    chrome2.tabs.onRemoved.emit(createdUsageId);
-    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(resp2.started, false);
+    assert.equal(resp2.reason, 'fetch_auth_redirect');
+    assert.equal(chrome2.tabs._createdTabs.length, 0);
 
     const endedMsgs = chrome2.tabs._sentMessages.filter(
       (m) => m.payload?.action === 'USAGE_REFRESH_ENDED'
     );
-    assert.ok(endedMsgs.length >= 1, 'USAGE_REFRESH_ENDED should fire when /usage tab closes early');
+    assert.ok(endedMsgs.length >= 1, 'USAGE_REFRESH_ENDED should fire when silent fetch fails');
     for (const msg of endedMsgs) {
       assert.equal(
         msg.payload.accountIndex,
@@ -416,11 +641,19 @@ describe('quota-flow (background.js + utils.js)', () => {
     }
   });
 
-  it('recovers from stuck /usage extraction via cleanup_extraction_tab alarm and clears the lock', async (t) => {
+  it('recovers cleanly from HTTP errors or unparseable /usage HTML without opening tabs or leaving locks', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
     const { chrome } = createBackgroundEnv(t, {
       fixedNow: t0,
-      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/2/app', active: true }]
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/2/app', active: true }],
+      usageFetchHandler: async (url) => ({
+        ok: false,
+        status: 503,
+        url,
+        async text() {
+          return 'Service Unavailable';
+        }
+      })
     });
 
     const resp = toHost(
@@ -430,20 +663,10 @@ describe('quota-flow (background.js + utils.js)', () => {
         trigger: 'manual'
       })
     );
-    assert.equal(resp.started, true);
-    assert.equal(chrome.tabs._createdTabs.length, 1);
-    const usageTabId = chrome.tabs._createdTabs[0].id;
-    assert.ok(chrome.tabs._openTabs.some((tab) => tab.id === usageTabId));
+    assert.equal(resp.started, false);
+    assert.equal(resp.reason, 'fetch_http_503');
+    assert.equal(chrome.tabs._createdTabs.length, 0);
 
-    // Simulate watchdog alarm firing when /usage never returned USAGE_DATA_SAVED
-    chrome.alarms.onAlarm.emit({ name: 'cleanup_extraction_tab' });
-    await new Promise((r) => setTimeout(r, 20));
-
-    assert.equal(
-      chrome.tabs._openTabs.some((tab) => tab.id === usageTabId),
-      false,
-      'stuck /usage tab must be closed by watchdog alarm'
-    );
     const sessSnap = chrome.storage.session.dump();
     assert.equal(sessSnap.extractionLockUntil, 0);
     assert.equal(sessSnap.extractionTabId, null);
@@ -458,18 +681,18 @@ describe('quota-flow (background.js + utils.js)', () => {
   it('gates check_gemini_usage and check_gemini_reset alarms on open Gemini tabs and module enabled state', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
 
-    // 1. No open Gemini tabs -> alarms must not open /usage
-    const { chrome: noTabChrome } = createBackgroundEnv(t, {
+    // 1. No open Gemini tabs -> alarms must not fetch /usage
+    const { chrome: noTabChrome, usageFetches: noTabFetches } = createBackgroundEnv(t, {
       fixedNow: t0,
       initialTabs: []
     });
     noTabChrome.alarms.onAlarm.emit({ name: 'check_gemini_usage' });
     noTabChrome.alarms.onAlarm.emit({ name: 'check_gemini_reset' });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(noTabChrome.tabs._createdTabs.length, 0);
+    assert.equal(noTabFetches.length, 0);
 
-    // 2. Module disabled -> alarms must not open /usage even with open Gemini tab
-    const { chrome: disabledChrome } = createBackgroundEnv(t, {
+    // 2. Module disabled -> alarms must not fetch /usage even with open Gemini tab
+    const { chrome: disabledChrome, usageFetches: disabledFetches } = createBackgroundEnv(t, {
       fixedNow: t0,
       initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
       localStorage: {
@@ -479,10 +702,10 @@ describe('quota-flow (background.js + utils.js)', () => {
     disabledChrome.alarms.onAlarm.emit({ name: 'check_gemini_usage' });
     disabledChrome.alarms.onAlarm.emit({ name: 'check_gemini_reset' });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(disabledChrome.tabs._createdTabs.length, 0);
+    assert.equal(disabledFetches.length, 0);
 
-    // 3. Enabled + open Gemini tab -> check_gemini_reset opens /usage
-    const { chrome: activeChrome } = createBackgroundEnv(t, {
+    // 3. Enabled + open Gemini tab -> check_gemini_reset runs silent fetch (0 tabs created)
+    const { chrome: activeChrome, usageFetches: activeFetches } = createBackgroundEnv(t, {
       fixedNow: t0,
       initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
       localStorage: {
@@ -491,26 +714,20 @@ describe('quota-flow (background.js + utils.js)', () => {
     });
     activeChrome.alarms.onAlarm.emit({ name: 'check_gemini_reset' });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(activeChrome.tabs._createdTabs.length, 1);
-    assert.equal(activeChrome.tabs._createdTabs[0].url, 'https://gemini.google.com/u/0/usage');
+    assert.equal(activeFetches.length, 1);
+    assert.equal(activeFetches[0].url, 'https://gemini.google.com/u/0/usage');
+    assert.equal(activeChrome.tabs._createdTabs.length, 0);
   });
 
-  it('closes extraction tab, persists usage_X & metadata, clears lock, and schedules next reset alarm on USAGE_DATA_SAVED', async (t) => {
+  it('passively persists usage_X & schedules next reset alarm on USAGE_DATA_SAVED without closing user-opened /usage tab', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
     const { chrome } = createBackgroundEnv(t, {
       fixedNow: t0,
-      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/1/app', active: true }]
+      initialTabs: [
+        { id: 1, url: 'https://gemini.google.com/u/1/app', active: false },
+        { id: 7, url: 'https://gemini.google.com/u/1/usage', active: true }
+      ]
     });
-
-    const resp = toHost(
-      await chrome.runtime.sendMessage({
-        action: 'REQUEST_USAGE_REFRESH',
-        accountIndex: '1',
-        trigger: 'manual'
-      })
-    );
-    assert.equal(resp.started, true);
-    const usageTabId = chrome.tabs._createdTabs[0].id;
 
     const resetEpoch = t0 + 2 * 3600 * 1000;
     await chrome.runtime.sendMessage(
@@ -523,14 +740,14 @@ describe('quota-flow (background.js + utils.js)', () => {
           weekly: { percentage: 15, resetTime: 'Monday at 09:00' }
         }
       },
-      { tab: { id: usageTabId, url: 'https://gemini.google.com/u/1/usage' } }
+      { tab: { id: 7, url: 'https://gemini.google.com/u/1/usage' } }
     );
     await new Promise((r) => setTimeout(r, 20));
 
     assert.equal(
-      chrome.tabs._openTabs.some((tab) => tab.id === usageTabId),
-      false,
-      'extraction tab should be closed after USAGE_DATA_SAVED'
+      chrome.tabs._openTabs.some((tab) => tab.id === 7),
+      true,
+      'User-opened /usage tab must never be closed by passive capture'
     );
     const localSnap = chrome.storage.local.dump();
     assert.equal(localSnap.usage_1?.current?.percentage, 42);
@@ -543,9 +760,9 @@ describe('quota-flow (background.js + utils.js)', () => {
     );
   });
 
-  it('targets the sender accountIndex when prompt completion triggers an extraction (/u/1)', async (t) => {
+  it('targets the sender accountIndex when prompt completion triggers a silent extraction (/u/1)', async (t) => {
     const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
-    const { chrome } = createBackgroundEnv(t, {
+    const { chrome, usageFetches } = createBackgroundEnv(t, {
       fixedNow: t0,
       initialTabs: [
         { id: 1, url: 'https://gemini.google.com/u/0/app', active: false },
@@ -566,7 +783,8 @@ describe('quota-flow (background.js + utils.js)', () => {
       })
     );
     assert.equal(resp.triggered, true);
-    assert.equal(chrome.tabs._createdTabs.length, 1);
-    assert.equal(chrome.tabs._createdTabs[0].url, 'https://gemini.google.com/u/1/usage');
+    assert.equal(usageFetches.length, 1);
+    assert.equal(usageFetches[0].url, 'https://gemini.google.com/u/1/usage');
+    assert.equal(chrome.tabs._createdTabs.length, 0);
   });
 });

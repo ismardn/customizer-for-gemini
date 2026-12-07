@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const PILLS_VERSION = 3;
+  const PILLS_VERSION = 4;
   if (globalRoot.GeminiModelPills && globalRoot.GeminiModelPills.version >= PILLS_VERSION) {
     return;
   }
@@ -17,14 +17,22 @@
     getSwitcherSettings,
     getCachedCatalog,
     getActiveModelInfo,
-    applyTargetModel
+    applyTargetModel,
+    topBarWaitTimeoutMs = 3000
   }) {
     const { normalizeCatalogOptions, resolvePillTargetModel, doesPillMatchModel, doesPillMatchLevel } =
       matcher;
     const { findModeSwitcherButton, getComposerWaitRoot } = modelDom;
 
+    const resolvedTopBarWaitMs =
+      typeof topBarWaitTimeoutMs === 'number' && topBarWaitTimeoutMs >= 0
+        ? topBarWaitTimeoutMs
+        : 3000;
+
     let quickPillsSyncTimer = null;
     let modeButtonWaitGen = 0;
+    let topBarWaitGen = 0;
+    let topBarWaitActive = false;
     let modeButtonObserver = null;
     let observedModeButton = null;
     let switchingPillId = null;
@@ -49,24 +57,51 @@
       );
     }
 
-    function mountBarElement(bar) {
-      if (!bar) return;
+    function mountBarElement(bar, { allowBodyFallback = false } = {}) {
+      if (!bar) return false;
       const topBarTarget = findTopBarMountTarget();
       if (topBarTarget) {
         bar.classList.add('is-topbar-docked');
         if (bar.parentElement !== topBarTarget) {
           topBarTarget.prepend(bar);
         }
-        return;
+        return true;
+      }
+      if (!allowBodyFallback) {
+        return false;
       }
       bar.classList.remove('is-topbar-docked');
       if (document.body && bar.parentElement !== document.body) {
         document.body.appendChild(bar);
       }
+      return Boolean(bar.parentElement);
+    }
+
+    function waitForTopBarAndRender() {
+      if (!shouldShow() || topBarWaitActive) return;
+      const myGen = ++topBarWaitGen;
+      topBarWaitActive = true;
+      waitForCondition(
+        () => (isTornDown() || myGen !== topBarWaitGen ? '__abort__' : findTopBarMountTarget()),
+        resolvedTopBarWaitMs,
+        80,
+        {
+          root: document.body || document.documentElement
+        }
+      ).then((found) => {
+        if (myGen === topBarWaitGen) {
+          topBarWaitActive = false;
+        }
+        if (isTornDown() || myGen !== topBarWaitGen || found === '__abort__') return;
+        if (!shouldShow()) return;
+        render({ allowBodyFallback: !found });
+      });
     }
 
     function teardownObservers() {
       modeButtonWaitGen++;
+      topBarWaitGen++;
+      topBarWaitActive = false;
       if (quickPillsSyncTimer) {
         clearTimeout(quickPillsSyncTimer);
         quickPillsSyncTimer = null;
@@ -215,7 +250,7 @@
       }
     }
 
-    function render() {
+    function render({ allowBodyFallback = false } = {}) {
       if (!shouldShow()) {
         remove();
         return;
@@ -232,6 +267,15 @@
         return;
       }
 
+      const topBarTarget = findTopBarMountTarget();
+      if (!topBarTarget && !allowBodyFallback) {
+        waitForTopBarAndRender();
+        return;
+      }
+
+      topBarWaitGen++;
+      topBarWaitActive = false;
+
       let bar = document.getElementById('gem-quick-model-pills');
       if (!bar) {
         bar = document.createElement('div');
@@ -239,7 +283,7 @@
         bar.setAttribute('role', 'group');
         bar.setAttribute('aria-label', 'Quick model switcher');
       }
-      mountBarElement(bar);
+      mountBarElement(bar, { allowBodyFallback });
 
       const catalogOpts = normalizeCatalogOptions(getCachedCatalog()?.models);
       const pills = getSwitcherSettings().quickPills || [];

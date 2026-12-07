@@ -97,8 +97,16 @@ function createSwitcherFlowEnv(
 
   const body = makeSimpleEl('body');
   const rootEl = makeSimpleEl('html');
-  const topBarRight = hasTopBar ? makeSimpleEl('div') : null;
+  let topBarRight = hasTopBar ? makeSimpleEl('div') : null;
   if (topBarRight) body.appendChild(topBarRight);
+
+  function mountTopBar() {
+    if (!topBarRight) {
+      topBarRight = makeSimpleEl('div');
+      body.appendChild(topBarRight);
+    }
+    return topBarRight;
+  }
 
   const elementsById = new Map();
   const doc = {
@@ -253,7 +261,10 @@ function createSwitcherFlowEnv(
     env,
     doc,
     body,
-    topBarRight,
+    get topBarRight() {
+      return topBarRight;
+    },
+    mountTopBar,
     locationObj,
     replacedUrls,
     clickedItems,
@@ -333,7 +344,7 @@ describe('model-switcher.js & model-pills.js flow', () => {
     assert.equal(clickedItems.length, 0);
   });
 
-  it('docks Quick Switcher Pills inside .top-bar-actions .right-section and falls back to body when absent', async (t) => {
+  it('docks Quick Switcher Pills inside .top-bar-actions .right-section without flashing in body during late hydration', async (t) => {
     const pillsCfg = {
       customizerSettings: {
         schemaVersion: 13,
@@ -348,7 +359,7 @@ describe('model-switcher.js & model-pills.js flow', () => {
       }
     };
 
-    // With .top-bar-actions .right-section present -> docks inside top bar
+    // 1. With .top-bar-actions .right-section already present -> docks immediately inside top bar
     const docked = createSwitcherFlowEnv(t, {
       href: 'https://gemini.google.com/app',
       localStorage: pillsCfg,
@@ -361,19 +372,61 @@ describe('model-switcher.js & model-pills.js flow', () => {
     assert.equal(barDocked.classList.contains('is-topbar-docked'), true);
     assert.equal(barDocked.children.length, 2);
 
-    // Without .top-bar-actions -> falls back to floating in document.body
-    const floating = createSwitcherFlowEnv(t, {
+    // 2. Late Angular hydration: .top-bar-actions absent at boot -> must NOT flash in document.body,
+    //    then docks cleanly as soon as .top-bar-actions mounts!
+    const delayed = createSwitcherFlowEnv(t, {
       href: 'https://gemini.google.com/app',
       localStorage: pillsCfg,
       hasTopBar: false
     });
-    await new Promise((r) => setTimeout(r, 50));
-    const barFloat = floating.doc.getElementById('gem-quick-model-pills');
-    assert.ok(barFloat);
-    assert.equal(barFloat.parentElement, floating.body);
-    assert.equal(barFloat.classList.contains('is-topbar-docked'), false);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(
+      delayed.doc.getElementById('gem-quick-model-pills'),
+      null,
+      'Pills must wait for .top-bar-actions instead of flashing in document.body'
+    );
+    const lateTopBar = delayed.mountTopBar();
+    await new Promise((r) => setTimeout(r, 140));
+    const barDelayed = delayed.doc.getElementById('gem-quick-model-pills');
+    assert.ok(barDelayed, 'Pills should mount once .top-bar-actions appears');
+    assert.equal(barDelayed.parentElement, lateTopBar);
+    assert.equal(barDelayed.classList.contains('is-topbar-docked'), true);
 
-    // On /usage route -> pills must not render
+    // 3. True missing .top-bar-actions -> falls back to body only after topBarWaitTimeoutMs expires
+    const fallbackCtrl = delayed.env.context.GeminiModelPills.createQuickPillsController({
+      matcher: delayed.env.context.GeminiModelMatcher,
+      modelDom: delayed.env.context.GeminiModelDom,
+      waitForCondition: delayed.env.context.GeminiCustomizerUtils.waitForCondition,
+      isTornDown: () => false,
+      isOperationRunning: () => false,
+      isChatRoutePathname: () => true,
+      getSwitcherSettings: () => ({
+        enabled: true,
+        quickPillsEnabled: true,
+        quickPills: pillsCfg.customizerSettings.modelSwitcher.quickPills
+      }),
+      getCachedCatalog: () => null,
+      getActiveModelInfo: () => ({}),
+      applyTargetModel: async () => ({ ok: true }),
+      topBarWaitTimeoutMs: 100
+    });
+    // Temporarily remove existing bar and simulate missing top-bar
+    barDelayed.remove();
+    const origQs = delayed.doc.querySelector;
+    delayed.doc.querySelector = () => null;
+    try {
+      fallbackCtrl.render();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(delayed.body.children.includes(barDelayed), false);
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(barDelayed.parentElement, delayed.body);
+      assert.equal(barDelayed.classList.contains('is-topbar-docked'), false);
+    } finally {
+      fallbackCtrl.teardown();
+      delayed.doc.querySelector = origQs;
+    }
+
+    // 4. On /usage route -> pills must not render
     const onUsage = createSwitcherFlowEnv(t, {
       href: 'https://gemini.google.com/u/0/usage',
       localStorage: pillsCfg,

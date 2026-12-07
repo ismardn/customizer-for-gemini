@@ -50,6 +50,7 @@
     const chatWidthPercentValEl = document.getElementById('chat-width-percent-val');
     const chatWidthInputEl = document.getElementById('chat-width-input');
     const chatWidthPresetBtns = document.querySelectorAll('#chat-width-presets .width-preset-btn');
+    const hideChatScrollbarEl = document.getElementById('hide-chat-scrollbar-enabled');
 
     const presetButtons = [];
     const chatBgSwatchButtons = [];
@@ -519,6 +520,9 @@
       renderBgPatternControls();
       renderChatBgControls();
       renderChatWidthControls();
+      if (hideChatScrollbarEl) {
+        hideChatScrollbarEl.checked = Boolean(ctx.currentSettings.modules?.hideChatScrollbarEnabled);
+      }
       renderRoleControls('user');
       renderRoleControls('model');
     }
@@ -781,6 +785,11 @@
         (hex, immediate) => onTextColorUpdate(hex, immediate)
       );
     }
+
+    hideChatScrollbarEl?.addEventListener('change', () => {
+      ctx.currentSettings.modules.hideChatScrollbarEnabled = hideChatScrollbarEl.checked;
+      saveSettings(true);
+    });
 
     const api = {
       renderAppearanceUI,

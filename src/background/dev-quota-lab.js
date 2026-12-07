@@ -51,12 +51,104 @@
     };
   }
 
-  function formatClockHHMM(epochMs) {
-    if (!epochMs || !Number.isFinite(epochMs)) return '';
-    const d = new Date(epochMs);
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    return `${hh}:${mm}`;
+  const VALID_RESPONSE_MODES = new Set(['ok', 'http_503', 'auth_redirect', 'parse_error']);
+
+  function createDefaultSimConfig() {
+    return {
+      enabled: false,
+      currentPct: 45,
+      weeklyPct: 18,
+      incrementPerPrompt: 10,
+      incrementPerRefresh: 0,
+      resetAtEpochMs: null,
+      weeklyResetAtEpochMs: null,
+      staleResetRemaining: 0,
+      latencyMs: 200,
+      responseMode: 'ok',
+      weeklyResetText: 'Monday at 09:00'
+    };
+  }
+
+  function resolveWeeklyResetEpochMs(sim, now) {
+    if (
+      typeof sim?.weeklyResetAtEpochMs === 'number' &&
+      Number.isFinite(sim.weeklyResetAtEpochMs) &&
+      sim.weeklyResetAtEpochMs > now
+    ) {
+      return sim.weeklyResetAtEpochMs;
+    }
+    // Deterministic next Monday at 09:00 local time (mirrors Google's 7-day rolling window)
+    const d = new Date(now);
+    const daysUntilMon = (8 - d.getDay()) % 7 || 7;
+    d.setDate(d.getDate() + daysUntilMon);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+
+  function buildSimulatedUsageHtml({
+    currentPct = 0,
+    resetAtEpochMs = null,
+    weeklyPct = 18,
+    weeklyResetAtEpochMs = null
+  }) {
+    const fiveHourlyPool = {
+      poolType: 'GXU_FIVE_HOURLY',
+      remainingCredits: String(Math.max(0, Math.round((100 - currentPct) * 24)))
+    };
+    // Mirror Google proto3 JSON behavior: 0% omits percentageUsed; no active window omits gxu
+    if (currentPct > 0) {
+      fiveHourlyPool.percentageUsed = Math.round((currentPct / 100) * 10000) / 10000;
+    }
+    if (typeof resetAtEpochMs === 'number' && Number.isFinite(resetAtEpochMs)) {
+      fiveHourlyPool.gxu = { windowRefreshesAt: new Date(resetAtEpochMs).toISOString() };
+    }
+
+    const weeklyPool = {
+      poolType: 'GXU_WEEKLY',
+      remainingCredits: String(Math.max(0, Math.round((100 - weeklyPct) * 480)))
+    };
+    if (weeklyPct > 0) {
+      weeklyPool.percentageUsed = Math.round((weeklyPct / 100) * 10000) / 10000;
+    }
+    if (typeof weeklyResetAtEpochMs === 'number' && Number.isFinite(weeklyResetAtEpochMs)) {
+      weeklyPool.gxu = { windowRefreshesAt: new Date(weeklyResetAtEpochMs).toISOString() };
+    }
+
+    const innerJson = JSON.stringify({
+      getUsageInfo: {
+        subscriptionTier: 'TIER1',
+        pools: [fiveHourlyPool, weeklyPool],
+        useOverageAiCredits: false
+      }
+    });
+    // Single-escaped inside a <script> string, identical to real gemini.google.com/u/X/usage HTML
+    const escapedInScript = JSON.stringify(innerJson).slice(1, -1);
+    return `<!doctype html><html><head><title>Gemini Usage (Mock)</title></head><body><script>window.__GEM_MOCK_USAGE__="${escapedInScript}";</script></body></html>`;
+  }
+
+  function waitWithAbort(ms, signal) {
+    if (!ms || ms <= 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        reject(err);
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
   }
 
   function recordDevQuotaEvent({
@@ -113,6 +205,52 @@
     return p;
   }
 
+  /**
+   * Simulates server-side quota consumption whenever a prompt completes (without pushing to UI).
+   * Gemini UI only observes the updated server percentage on its next real /usage refresh.
+   */
+  async function applySimulatedPromptConsumption(now = Date.now()) {
+    if (!(await isDevModeEnabled())) return null;
+    const local = await getLocalStorage([DEV_QUOTA_SIM_KEY]);
+    const sim = local[DEV_QUOTA_SIM_KEY];
+    if (!sim || !sim.enabled) return null;
+
+    const inc = Number.isFinite(Number(sim.incrementPerPrompt))
+      ? Math.min(100, Math.max(0, Math.round(Number(sim.incrementPerPrompt))))
+      : 0;
+    if (inc <= 0) return sim;
+
+    let currentPct = Number.isFinite(Number(sim.currentPct))
+      ? Math.min(100, Math.max(0, Math.round(Number(sim.currentPct))))
+      : 0;
+    let resetAtEpochMs =
+      typeof sim.resetAtEpochMs === 'number' && Number.isFinite(sim.resetAtEpochMs)
+        ? sim.resetAtEpochMs
+        : null;
+    const staleRemaining = Number.isFinite(Number(sim.staleResetRemaining))
+      ? Math.max(0, Math.round(Number(sim.staleResetRemaining)))
+      : 0;
+
+    // If the previous window already expired (and isn't in stale-lag mode), a new prompt opens a fresh 5h window
+    if (resetAtEpochMs !== null && resetAtEpochMs <= now && staleRemaining === 0) {
+      currentPct = 0;
+      resetAtEpochMs = now + 5 * 3600 * 1000;
+    }
+
+    currentPct = Math.min(100, currentPct + inc);
+    if (currentPct > 0 && resetAtEpochMs === null) {
+      resetAtEpochMs = now + 5 * 3600 * 1000;
+    }
+
+    const nextSim = {
+      ...sim,
+      currentPct,
+      resetAtEpochMs
+    };
+    await setLocalStorage({ [DEV_QUOTA_SIM_KEY]: nextSim });
+    return nextSim;
+  }
+
   function buildSimulatedUsageStep(rawSim, targetAccount, now) {
     const sim = rawSim && typeof rawSim === 'object' ? { ...rawSim } : {};
     let currentPct = Number.isFinite(Number(sim.currentPct))
@@ -152,35 +290,98 @@
       stepNote = `${currentPct}%`;
     }
 
+    const weeklyResetAtEpochMs = resolveWeeklyResetEpochMs(sim, now);
     const nextSim = {
       ...sim,
       currentPct,
       weeklyPct,
       incrementPerRefresh,
       resetAtEpochMs,
+      weeklyResetAtEpochMs,
       staleResetRemaining
     };
 
-    const weeklyResetText =
-      typeof sim.weeklyResetText === 'string' && sim.weeklyResetText.trim()
-        ? sim.weeklyResetText.trim()
-        : 'Monday at 09:00';
+    const html = buildSimulatedUsageHtml({
+      currentPct,
+      resetAtEpochMs,
+      weeklyPct,
+      weeklyResetAtEpochMs
+    });
 
-    const usageData = {
-      timestamp: now,
-      accountIndex: String(targetAccount),
-      current: {
-        percentage: currentPct,
-        resetTime: resetAtEpochMs ? formatClockHHMM(resetAtEpochMs) : '',
-        resetsAtEpochMs: resetAtEpochMs
+    return { html, nextSim, stepNote };
+  }
+
+  /**
+   * Drop-in mock replacement for fetch('https://gemini.google.com/u/X/usage').
+   * Runs through the exact same fetchUsageSilently -> parseUsageInfoFromHtml -> commitUsageData pipeline
+   * as real Google /usage requests.
+   */
+  async function fetchSimulatedUsageResponse(rawSim, targetAccount, now, signal) {
+    const usageUrl = `https://gemini.google.com/u/${targetAccount}/usage`;
+    const latencyMs = Number.isFinite(Number(rawSim?.latencyMs))
+      ? Math.min(3000, Math.max(0, Math.round(Number(rawSim.latencyMs))))
+      : 200;
+
+    await waitWithAbort(latencyMs, signal);
+
+    const mode = VALID_RESPONSE_MODES.has(rawSim?.responseMode) ? rawSim.responseMode : 'ok';
+
+    if (mode === 'http_503') {
+      return {
+        response: {
+          ok: false,
+          status: 503,
+          url: usageUrl,
+          async text() {
+            return 'Service Unavailable (Mock)';
+          }
+        },
+        stepNote: 'mock 503'
+      };
+    }
+
+    if (mode === 'auth_redirect') {
+      return {
+        response: {
+          ok: true,
+          status: 200,
+          url: 'https://accounts.google.com/ServiceLogin',
+          async text() {
+            return '<html><body>Sign in (Mock)</body></html>';
+          }
+        },
+        stepNote: 'mock auth redirect'
+      };
+    }
+
+    if (mode === 'parse_error') {
+      return {
+        response: {
+          ok: true,
+          status: 200,
+          url: usageUrl,
+          async text() {
+            return '<!doctype html><html><body>Unexpected layout without getUsageInfo</body></html>';
+          }
+        },
+        stepNote: 'mock parse error'
+      };
+    }
+
+    const { html, nextSim, stepNote } = buildSimulatedUsageStep(rawSim, targetAccount, now);
+    await setLocalStorage({ [DEV_QUOTA_SIM_KEY]: nextSim });
+
+    return {
+      response: {
+        ok: true,
+        status: 200,
+        url: usageUrl,
+        async text() {
+          return html;
+        }
       },
-      weekly: {
-        percentage: weeklyPct,
-        resetTime: weeklyResetText
-      }
+      stepNote
     };
-
-    return { usageData, nextSim, stepNote };
   }
 
   async function handleDevLabMessage(message, { commitUsageData, handleIncrementPromptCounter }) {
@@ -210,15 +411,11 @@
         activeAccount,
         usage: local[usageKey] || null,
         stats: local[DEV_QUOTA_STATS_KEY] || createEmptyDevQuotaStats(),
-        sim: local[DEV_QUOTA_SIM_KEY] || {
-          enabled: false,
-          currentPct: 45,
-          weeklyPct: 18,
-          incrementPerRefresh: 10,
-          resetAtEpochMs: null,
-          staleResetRemaining: 0,
-          latencyMs: 200,
-          weeklyResetText: 'Monday at 09:00'
+        sim: {
+          ...createDefaultSimConfig(),
+          ...(local[DEV_QUOTA_SIM_KEY] && typeof local[DEV_QUOTA_SIM_KEY] === 'object'
+            ? local[DEV_QUOTA_SIM_KEY]
+            : {})
         },
         promptProgress: typeof local.promptProgress === 'number' ? local.promptProgress : 0,
         promptCounter: local.promptCounter || 0,
@@ -232,12 +429,59 @@
       };
     }
 
+    // Updates ONLY the Mock Google /usage Server state — never injects directly into Gemini UI.
     if (message.action === 'DEV_QUOTA_LAB_SET_SIM') {
       const activeAccount = await resolveTargetAccountIndex(message.accountIndex ?? null);
       const usageKey = `usage_${activeAccount}`;
       const local = await getLocalStorage([DEV_QUOTA_SIM_KEY, usageKey]);
-      const prevSim = local[DEV_QUOTA_SIM_KEY] || { enabled: false };
-      const patch = message.sim && typeof message.sim === 'object' ? message.sim : {};
+      const prevSim = {
+        ...createDefaultSimConfig(),
+        ...(local[DEV_QUOTA_SIM_KEY] && typeof local[DEV_QUOTA_SIM_KEY] === 'object'
+          ? local[DEV_QUOTA_SIM_KEY]
+          : {})
+      };
+      const patch = message.sim && typeof message.sim === 'object' ? { ...message.sim } : {};
+      const clearCooldown = Boolean(patch.clearCooldown);
+      delete patch.clearCooldown;
+
+      if (patch.currentPct !== undefined) {
+        patch.currentPct = Math.min(100, Math.max(0, Math.round(Number(patch.currentPct) || 0)));
+      }
+      if (patch.weeklyPct !== undefined) {
+        patch.weeklyPct = Math.min(100, Math.max(0, Math.round(Number(patch.weeklyPct) || 0)));
+      }
+      if (patch.incrementPerPrompt !== undefined) {
+        patch.incrementPerPrompt = Math.min(
+          100,
+          Math.max(0, Math.round(Number(patch.incrementPerPrompt) || 0))
+        );
+      }
+      if (patch.incrementPerRefresh !== undefined) {
+        patch.incrementPerRefresh = Math.min(
+          100,
+          Math.max(0, Math.round(Number(patch.incrementPerRefresh) || 0))
+        );
+      }
+      if (patch.staleResetRemaining !== undefined) {
+        patch.staleResetRemaining = Math.max(0, Math.round(Number(patch.staleResetRemaining) || 0));
+      }
+      if (patch.latencyMs !== undefined) {
+        patch.latencyMs = Math.min(3000, Math.max(0, Math.round(Number(patch.latencyMs) || 0)));
+      }
+      if (patch.resetAtEpochMs !== undefined && patch.resetAtEpochMs !== null) {
+        const parsed = Number(patch.resetAtEpochMs);
+        patch.resetAtEpochMs = Number.isFinite(parsed) ? parsed : null;
+      }
+      if (patch.weeklyResetAtEpochMs !== undefined && patch.weeklyResetAtEpochMs !== null) {
+        const parsed = Number(patch.weeklyResetAtEpochMs);
+        patch.weeklyResetAtEpochMs = Number.isFinite(parsed) ? parsed : null;
+      }
+      if (patch.responseMode !== undefined) {
+        patch.responseMode = VALID_RESPONSE_MODES.has(patch.responseMode)
+          ? patch.responseMode
+          : 'ok';
+      }
+
       const nextSim = { ...prevSim, ...patch };
 
       if (!prevSim.enabled && nextSim.enabled) {
@@ -257,74 +501,12 @@
         await setLocalStorage({ [DEV_QUOTA_SIM_KEY]: nextSim });
       }
 
-      return { ok: true, sim: nextSim };
-    }
-
-    if (message.action === 'DEV_QUOTA_LAB_PUSH_USAGE') {
-      const activeAccount = await resolveTargetAccountIndex(message.accountIndex ?? null);
-      const now = Date.now();
-      const cfg = message.payload && typeof message.payload === 'object' ? message.payload : {};
-      const currentPct = Math.min(100, Math.max(0, Math.round(Number(cfg.currentPct) || 0)));
-      const weeklyPct = Math.min(100, Math.max(0, Math.round(Number(cfg.weeklyPct) || 0)));
-      const resetAtEpochMs =
-        typeof cfg.resetAtEpochMs === 'number' && Number.isFinite(cfg.resetAtEpochMs)
-          ? cfg.resetAtEpochMs
-          : null;
-      const usageData = {
-        timestamp: now,
-        accountIndex: activeAccount,
-        current: {
-          percentage: currentPct,
-          resetTime: resetAtEpochMs ? formatClockHHMM(resetAtEpochMs) : '',
-          resetsAtEpochMs: resetAtEpochMs
-        },
-        weekly: {
-          percentage: weeklyPct,
-          resetTime:
-            typeof cfg.weeklyResetText === 'string' && cfg.weeklyResetText.trim()
-              ? cfg.weeklyResetText.trim()
-              : 'Monday at 09:00'
-        }
-      };
-
-      const local = await getLocalStorage([DEV_QUOTA_SIM_KEY, `usage_${activeAccount}`]);
-      const prevSim = local[DEV_QUOTA_SIM_KEY] || { enabled: false };
-      const nextSim = {
-        ...prevSim,
-        enabled: true,
-        currentPct,
-        weeklyPct,
-        resetAtEpochMs,
-        staleResetRemaining:
-          cfg.staleResetRemaining !== undefined
-            ? Math.max(0, Math.round(Number(cfg.staleResetRemaining) || 0))
-            : prevSim.staleResetRemaining || 0
-      };
-      if (!prevSim.enabled) {
-        nextSim.backupAccount = activeAccount;
-        nextSim.backupUsage = local[`usage_${activeAccount}`] || null;
-      }
-      await setLocalStorage({ [DEV_QUOTA_SIM_KEY]: nextSim });
-
-      if (cfg.clearCooldown) {
+      if (clearCooldown) {
+        await setLocalStorage({ last_updated: 0 });
         await setSessionState({ extractionLockUntil: 0, lastExtractionTimestamp: 0 });
       }
 
-      await commitUsageData(usageData, activeAccount, null);
-      if (cfg.clearCooldown) {
-        await setLocalStorage({ last_updated: 0 });
-        await setSessionState({ lastExtractionTimestamp: 0 });
-      }
-
-      await recordDevQuotaEvent({
-        trigger: 'lab_inject',
-        outcome: 'started',
-        accountIndex: activeAccount,
-        simulated: true,
-        note: `${currentPct}%${resetAtEpochMs ? ` • reset ${formatClockHHMM(resetAtEpochMs)}` : ''}`
-      });
-
-      return { ok: true, usage: usageData, sim: nextSim };
+      return { ok: true, sim: nextSim };
     }
 
     if (message.action === 'DEV_QUOTA_LAB_SIMULATE_PROMPT') {
@@ -357,7 +539,10 @@
     DEV_QUOTA_SIM_KEY,
     isDevModeEnabled,
     recordDevQuotaEvent,
+    applySimulatedPromptConsumption,
+    buildSimulatedUsageHtml,
     buildSimulatedUsageStep,
+    fetchSimulatedUsageResponse,
     handleDevLabMessage
   };
 })();

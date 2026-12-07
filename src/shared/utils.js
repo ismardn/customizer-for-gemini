@@ -526,9 +526,15 @@
   }
 
   function calculateElapsedPercentageWeekly(weeklyMetrics) {
-    if (!weeklyMetrics || !weeklyMetrics.resetTime) return null;
+    if (!weeklyMetrics) return null;
 
-    const targetTime = parseWeeklyTargetEpochMs(weeklyMetrics.resetTime);
+    const targetTime =
+      typeof weeklyMetrics.resetsAtEpochMs === 'number' &&
+      Number.isFinite(weeklyMetrics.resetsAtEpochMs)
+        ? weeklyMetrics.resetsAtEpochMs
+        : weeklyMetrics.resetTime
+          ? parseWeeklyTargetEpochMs(weeklyMetrics.resetTime)
+          : null;
     if (!targetTime) return null;
 
     const WINDOW_WEEKLY_MS = 7 * 24 * 3600 * 1000;

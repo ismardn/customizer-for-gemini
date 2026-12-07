@@ -5,7 +5,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const accBadge = document.getElementById('lab-acc-badge');
   const prodWarning = document.getElementById('lab-prod-warning');
   const simEnabledToggle = document.getElementById('sim-enabled-toggle');
+  const syncBadge = document.getElementById('lab-sync-badge');
 
+  // Gemini UI (Extension Cache) display
   const liveUpdatedAt = document.getElementById('live-updated-at');
   const live5hPct = document.getElementById('live-5h-pct');
   const live5hFill = document.getElementById('live-5h-fill');
@@ -15,12 +17,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const liveWeekFill = document.getElementById('live-week-fill');
   const liveWeekReset = document.getElementById('live-week-reset');
 
+  // Mock Google /usage Server display
+  const mockServerPanel = document.getElementById('mock-server-panel');
+  const mockServerMeta = document.getElementById('mock-server-meta');
+  const mock5hPct = document.getElementById('mock-5h-pct');
+  const mock5hFill = document.getElementById('mock-5h-fill');
+  const mock5hCountdown = document.getElementById('mock-5h-countdown');
+  const mock5hClock = document.getElementById('mock-5h-clock');
+  const mockWeekPct = document.getElementById('mock-week-pct');
+  const mockWeekFill = document.getElementById('mock-week-fill');
+  const mockWeekReset = document.getElementById('mock-week-reset');
+
+  // Mock Server parameter controls
   const sim5hInput = document.getElementById('sim-5h-pct');
   const simWeekInput = document.getElementById('sim-week-pct');
   const simResetOffsetSelect = document.getElementById('sim-reset-offset');
-  const simIncrementSelect = document.getElementById('sim-increment');
+  const simIncrementPromptSelect = document.getElementById('sim-increment-prompt');
   const simStaleInput = document.getElementById('sim-stale-count');
   const simLatencyInput = document.getElementById('sim-latency');
+  const simResponseModeSelect = document.getElementById('sim-response-mode');
 
   const simApplyBtn = document.getElementById('sim-apply-btn');
   const simRefreshNormalBtn = document.getElementById('sim-refresh-normal-btn');
@@ -46,6 +61,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const refreshStateBtn = document.getElementById('lab-refresh-state-btn');
 
   let currentState = null;
+  let formInitialized = false;
 
   function sendLabMessage(payload) {
     return new Promise((resolve) => {
@@ -67,6 +83,12 @@ document.addEventListener('DOMContentLoaded', () => {
       .join(':');
   }
 
+  function formatClockHHMM(epochMs) {
+    if (!epochMs || !Number.isFinite(epochMs)) return '';
+    const d = new Date(epochMs);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
   function formatLiveCountdownWithSeconds(currentMetrics) {
     if (!currentMetrics) return '--';
     const epochMs = utils.calculateResetEpochMs(currentMetrics);
@@ -81,15 +103,31 @@ document.addEventListener('DOMContentLoaded', () => {
     const h = Math.floor(totalSec / 3600);
     const m = Math.floor((totalSec % 3600) / 60);
     const s = totalSec % 60;
-    if (h > 0) return `${h}h ${m}m ${String(s).padStart(2, '0')}s remaining`;
-    if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s remaining`;
-    return `${s}s remaining`;
+    if (h > 0) return `${h}h ${m}m ${String(s).padStart(2, '0')}s left`;
+    if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s left`;
+    return `${s}s left`;
+  }
+
+  function buildMockCurrentMetrics(sim) {
+    if (!sim) return null;
+    const epochMs =
+      typeof sim.resetAtEpochMs === 'number' && Number.isFinite(sim.resetAtEpochMs)
+        ? sim.resetAtEpochMs
+        : null;
+    return {
+      percentage: typeof sim.currentPct === 'number' ? sim.currentPct : 0,
+      resetTime: epochMs ? formatClockHHMM(epochMs) : '',
+      resetsAtEpochMs: epochMs
+    };
   }
 
   function updateLiveTickingDisplays() {
     if (!currentState || !currentState.ok) return;
     const cur = currentState.usage?.current || null;
     live5hCountdown.textContent = cur ? formatLiveCountdownWithSeconds(cur) : '--';
+
+    const mockCur = buildMockCurrentMetrics(currentState.sim);
+    mock5hCountdown.textContent = mockCur ? formatLiveCountdownWithSeconds(mockCur) : '--';
 
     const now = Date.now();
     const lockLeftSec = Math.max(0, Math.ceil(((currentState.session?.extractionLockUntil || 0) - now) / 1000));
@@ -163,16 +201,21 @@ document.addEventListener('DOMContentLoaded', () => {
       hasOverrides
     );
 
+    const incPerPrompt = currentState.sim?.enabled
+      ? Number(currentState.sim.incrementPerPrompt || 0)
+      : 0;
+    const serverNote = incPerPrompt > 0 ? ` · Mock server +${incPerPrompt}%/prompt` : '';
+
     if (resolved.threshold <= 0) {
-      simModelRuleInfo.textContent = resolved.isOverride
+      simModelRuleInfo.textContent = (resolved.isOverride
         ? `Override (${resolved.matchedKey}): auto-refresh disabled`
-        : 'Global default: auto-refresh disabled';
+        : 'Global default: auto-refresh disabled') + serverNote;
     } else if (resolved.isOverride) {
       const weightPct = Math.round((100 / resolved.threshold) * 10) / 10;
-      simModelRuleInfo.textContent = `Override (${resolved.matchedKey}): every ${resolved.threshold} prompts (+${weightPct}% per prompt)`;
+      simModelRuleInfo.textContent = `Override (${resolved.matchedKey}): every ${resolved.threshold} prompts (+${weightPct}% progress)${serverNote}`;
     } else {
       const weightPct = Math.round((100 / resolved.threshold) * 10) / 10;
-      simModelRuleInfo.textContent = `Global default: every ${resolved.threshold} prompts (+${weightPct}% per prompt)`;
+      simModelRuleInfo.textContent = `Global default: every ${resolved.threshold} prompts (+${weightPct}% progress)${serverNote}`;
     }
   }
 
@@ -184,15 +227,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     prodWarning.style.display = 'none';
 
-    const isSim = Boolean(state.sim?.enabled);
-    modeBadge.textContent = isSim ? 'SIMULATION (DRY-RUN)' : 'LIVE (GOOGLE)';
+    const sim = state.sim || {};
+    const isSim = Boolean(sim.enabled);
+    modeBadge.textContent = isSim ? 'MOCK SERVER ON' : 'LIVE (GOOGLE)';
     modeBadge.className = `mode-badge ${isSim ? 'is-sim' : 'is-live'}`;
     accBadge.textContent = `u/${state.activeAccount || '0'}`;
     simEnabledToggle.checked = isSim;
 
-    // Live quota snapshot
+    // 1. Gemini UI (Extension Cached Quota)
     const usage = state.usage;
-    liveUpdatedAt.textContent = usage?.timestamp ? `Updated: ${formatTimeHMS(usage.timestamp)}` : 'Updated: --';
+    liveUpdatedAt.textContent = usage?.timestamp ? `Fetched: ${formatTimeHMS(usage.timestamp)}` : 'Fetched: --';
 
     const cur = usage?.current || null;
     const hasCur = cur && typeof cur.percentage === 'number' && !isNaN(cur.percentage);
@@ -202,7 +246,7 @@ document.addEventListener('DOMContentLoaded', () => {
     live5hFill.style.width = `${curPct}%`;
     live5hFill.className = `fill ${curCls}`;
     live5hCountdown.textContent = cur ? formatLiveCountdownWithSeconds(cur) : '--';
-    live5hClock.textContent = cur?.resetTime ? `Resets at ${cur.resetTime}` : '--';
+    live5hClock.textContent = cur?.resetTime ? `At ${cur.resetTime}` : '--';
 
     const wk = usage?.weekly || null;
     const hasWk = wk && typeof wk.percentage === 'number' && !isNaN(wk.percentage);
@@ -211,18 +255,89 @@ document.addEventListener('DOMContentLoaded', () => {
     liveWeekPct.textContent = hasWk ? `${wkPct}%` : '--%';
     liveWeekFill.style.width = `${wkPct}%`;
     liveWeekFill.className = `fill ${wkCls}`;
-    liveWeekReset.textContent = wk?.resetTime ? `Resets on ${wk.resetTime}` : '--';
+    liveWeekReset.textContent = wk?.resetTime ? `Resets ${wk.resetTime}` : '--';
 
-    // Sync simulator controls (without clobbering active focus)
+    // 2. Mock Google /usage Server state
+    mockServerPanel.className = `state-panel is-mock ${isSim ? 'is-active' : 'is-inactive'}`;
+    const metaParts = [];
+    if (!isSim) {
+      metaParts.push('Inactive');
+    } else {
+      const respMode = sim.responseMode || 'ok';
+      if (respMode !== 'ok') {
+        metaParts.push(respMode.toUpperCase());
+      }
+      const inc = Number(sim.incrementPerPrompt || 0);
+      metaParts.push(inc > 0 ? `+${inc}%/prompt` : 'Static');
+      if (sim.staleResetRemaining > 0) {
+        metaParts.push(`${sim.staleResetRemaining} stale`);
+      }
+    }
+    mockServerMeta.textContent = metaParts.join(' · ');
+
+    const mockCur = buildMockCurrentMetrics(sim);
+    const mCurPct = Math.round(mockCur.percentage || 0);
+    const mCurCls = utils.getQuotaStatusClass(mCurPct);
+    mock5hPct.textContent = `${mCurPct}%`;
+    mock5hFill.style.width = `${mCurPct}%`;
+    mock5hFill.className = `fill ${mCurCls}`;
+    mock5hCountdown.textContent = formatLiveCountdownWithSeconds(mockCur);
+    mock5hClock.textContent = mockCur.resetTime ? `At ${mockCur.resetTime}` : '--';
+
+    const mWkPct = Math.round(Number(sim.weeklyPct ?? 18));
+    const mWkCls = utils.getQuotaStatusClass(mWkPct);
+    mockWeekPct.textContent = `${mWkPct}%`;
+    mockWeekFill.style.width = `${mWkPct}%`;
+    mockWeekFill.className = `fill ${mWkCls}`;
+    mockWeekReset.textContent = sim.weeklyResetText ? `Resets ${sim.weeklyResetText}` : '--';
+
+    // Sync badge: compare Gemini UI cache vs Mock Server
+    if (!isSim) {
+      syncBadge.textContent = 'LIVE GOOGLE';
+      syncBadge.className = 'sync-pill is-idle';
+    } else {
+      const uiReset = cur?.resetsAtEpochMs || null;
+      const mockReset = mockCur.resetsAtEpochMs || null;
+      const resetDiffers =
+        (uiReset === null) !== (mockReset === null) ||
+        (uiReset !== null && mockReset !== null && Math.abs(uiReset - mockReset) > 2000);
+      const isExpiredReady =
+        mockReset !== null && mockReset <= Date.now() && Number(sim.staleResetRemaining || 0) === 0;
+      const inSync = hasCur && curPct === mCurPct && hasWk && wkPct === mWkPct && !resetDiffers && !isExpiredReady;
+      if (inSync) {
+        syncBadge.textContent = 'IN SYNC';
+        syncBadge.className = 'sync-pill is-synced';
+      } else {
+        syncBadge.textContent = 'PENDING PULL';
+        syncBadge.className = 'sync-pill is-pending';
+      }
+    }
+
+    // Sync simulator controls on initial load (and keep passive dropdowns aligned without clobbering edits)
     if (state.sim) {
-      if (document.activeElement !== simIncrementSelect && state.sim.incrementPerRefresh !== undefined) {
-        simIncrementSelect.value = String(state.sim.incrementPerRefresh);
+      if (!formInitialized) {
+        sim5hInput.value = String(mCurPct);
+        simWeekInput.value = String(mWkPct);
+        formInitialized = true;
+      }
+      if (document.activeElement !== simIncrementPromptSelect && state.sim.incrementPerPrompt !== undefined) {
+        const valStr = String(state.sim.incrementPerPrompt);
+        if (Array.from(simIncrementPromptSelect.options).some((o) => o.value === valStr)) {
+          simIncrementPromptSelect.value = valStr;
+        }
       }
       if (document.activeElement !== simStaleInput && state.sim.staleResetRemaining !== undefined) {
         simStaleInput.value = String(state.sim.staleResetRemaining);
       }
       if (document.activeElement !== simLatencyInput && state.sim.latencyMs !== undefined) {
         simLatencyInput.value = String(state.sim.latencyMs);
+      }
+      if (
+        simResponseModeSelect &&
+        document.activeElement !== simResponseModeSelect &&
+        state.sim.responseMode
+      ) {
+        simResponseModeSelect.value = state.sim.responseMode;
       }
     }
 
@@ -328,19 +443,6 @@ document.addEventListener('DOMContentLoaded', () => {
     renderState(resp);
   }
 
-  simEnabledToggle.addEventListener('change', async () => {
-    await sendLabMessage({
-      action: 'DEV_QUOTA_LAB_SET_SIM',
-      sim: {
-        enabled: simEnabledToggle.checked,
-        incrementPerRefresh: parseInt(simIncrementSelect.value, 10) || 0,
-        staleResetRemaining: parseInt(simStaleInput.value, 10) || 0,
-        latencyMs: parseInt(simLatencyInput.value, 10) || 200
-      }
-    });
-    await refreshState();
-  });
-
   function computeResetEpochFromSelect() {
     const val = simResetOffsetSelect.value;
     if (val === 'none') return null;
@@ -349,51 +451,118 @@ document.addEventListener('DOMContentLoaded', () => {
     return Date.now() + sec * 1000;
   }
 
+  simEnabledToggle.addEventListener('change', async () => {
+    const simPatch = {
+      enabled: simEnabledToggle.checked,
+      incrementPerPrompt: parseInt(simIncrementPromptSelect.value, 10) || 0,
+      incrementPerRefresh: 0,
+      staleResetRemaining: parseInt(simStaleInput.value, 10) || 0,
+      latencyMs: parseInt(simLatencyInput.value, 10) || 0,
+      responseMode: simResponseModeSelect ? simResponseModeSelect.value : 'ok'
+    };
+    await sendLabMessage({ action: 'DEV_QUOTA_LAB_SET_SIM', sim: simPatch });
+    await refreshState();
+  });
+
+  // Persist per-prompt increment & latency immediately when changed
+  simIncrementPromptSelect.addEventListener('change', async () => {
+    await sendLabMessage({
+      action: 'DEV_QUOTA_LAB_SET_SIM',
+      sim: {
+        incrementPerPrompt: parseInt(simIncrementPromptSelect.value, 10) || 0,
+        incrementPerRefresh: 0
+      }
+    });
+    await refreshState();
+  });
+
+  simLatencyInput.addEventListener('change', async () => {
+    await sendLabMessage({
+      action: 'DEV_QUOTA_LAB_SET_SIM',
+      sim: {
+        latencyMs: parseInt(simLatencyInput.value, 10) || 0
+      }
+    });
+    await refreshState();
+  });
+
+  if (simResponseModeSelect) {
+    simResponseModeSelect.addEventListener('change', async () => {
+      await sendLabMessage({
+        action: 'DEV_QUOTA_LAB_SET_SIM',
+        sim: {
+          responseMode: simResponseModeSelect.value
+        }
+      });
+      await refreshState();
+    });
+  }
+
+  // Stages custom Mock /usage Server values — NEVER injects into Gemini UI
   simApplyBtn.addEventListener('click', async () => {
     await sendLabMessage({
       action: 'DEV_QUOTA_LAB_SET_SIM',
       sim: {
-        incrementPerRefresh: parseInt(simIncrementSelect.value, 10) || 0,
-        staleResetRemaining: parseInt(simStaleInput.value, 10) || 0,
-        latencyMs: parseInt(simLatencyInput.value, 10) || 200
-      }
-    });
-    await sendLabMessage({
-      action: 'DEV_QUOTA_LAB_PUSH_USAGE',
-      payload: {
+        enabled: true,
         currentPct: parseInt(sim5hInput.value, 10) || 0,
         weeklyPct: parseInt(simWeekInput.value, 10) || 0,
         resetAtEpochMs: computeResetEpochFromSelect(),
+        incrementPerPrompt: parseInt(simIncrementPromptSelect.value, 10) || 0,
+        incrementPerRefresh: 0,
         staleResetRemaining: parseInt(simStaleInput.value, 10) || 0,
+        latencyMs: parseInt(simLatencyInput.value, 10) || 0,
+        responseMode: simResponseModeSelect ? simResponseModeSelect.value : 'ok',
         clearCooldown: true
       }
     });
     await refreshState();
   });
 
+  // 1-Click Mock Server Scenarios — NEVER injects into Gemini UI
   document.querySelectorAll('[data-scenario]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const now = Date.now();
       const name = btn.getAttribute('data-scenario');
-      let payload = null;
+      let sim = null;
+      let offsetVal = '7200';
       if (name === 'normal') {
-        payload = { currentPct: 65, weeklyPct: 24, resetAtEpochMs: now + 2 * 3600 * 1000, staleResetRemaining: 0, clearCooldown: true };
+        sim = { currentPct: 65, weeklyPct: 24, resetAtEpochMs: now + 2 * 3600 * 1000, staleResetRemaining: 0 };
+        offsetVal = '7200';
       } else if (name === 'near-reset') {
-        payload = { currentPct: 85, weeklyPct: 32, resetAtEpochMs: now + 15 * 1000, staleResetRemaining: 0, clearCooldown: true };
+        sim = { currentPct: 85, weeklyPct: 32, resetAtEpochMs: now + 15 * 1000, staleResetRemaining: 0 };
+        offsetVal = '15';
       } else if (name === 'limit-hit') {
-        payload = { currentPct: 100, weeklyPct: 48, resetAtEpochMs: now + 20 * 1000, staleResetRemaining: 0, clearCooldown: true };
+        sim = { currentPct: 100, weeklyPct: 48, resetAtEpochMs: now + 20 * 1000, staleResetRemaining: 0 };
+        offsetVal = '15';
       } else if (name === 'stale-reset') {
-        payload = { currentPct: 100, weeklyPct: 52, resetAtEpochMs: now - 15 * 1000, staleResetRemaining: 2, clearCooldown: true };
+        sim = { currentPct: 100, weeklyPct: 52, resetAtEpochMs: now - 15 * 1000, staleResetRemaining: 2 };
+        offsetVal = '-30';
       } else if (name === 'expired-now') {
-        payload = { currentPct: 92, weeklyPct: 40, resetAtEpochMs: now - 5 * 1000, staleResetRemaining: 0, clearCooldown: true };
+        sim = { currentPct: 92, weeklyPct: 40, resetAtEpochMs: now - 5 * 1000, staleResetRemaining: 0 };
+        offsetVal = '-30';
       } else if (name === 'fresh-zero') {
-        payload = { currentPct: 0, weeklyPct: 18, resetAtEpochMs: null, staleResetRemaining: 0, clearCooldown: true };
+        sim = { currentPct: 0, weeklyPct: 18, resetAtEpochMs: null, staleResetRemaining: 0 };
+        offsetVal = 'none';
       }
-      if (!payload) return;
-      sim5hInput.value = String(payload.currentPct);
-      simWeekInput.value = String(payload.weeklyPct);
-      simStaleInput.value = String(payload.staleResetRemaining);
-      await sendLabMessage({ action: 'DEV_QUOTA_LAB_PUSH_USAGE', payload });
+      if (!sim) return;
+
+      sim5hInput.value = String(sim.currentPct);
+      simWeekInput.value = String(sim.weeklyPct);
+      simStaleInput.value = String(sim.staleResetRemaining);
+      simResetOffsetSelect.value = offsetVal;
+
+      await sendLabMessage({
+        action: 'DEV_QUOTA_LAB_SET_SIM',
+        sim: {
+          ...sim,
+          enabled: true,
+          incrementPerPrompt: parseInt(simIncrementPromptSelect.value, 10) || 0,
+          incrementPerRefresh: 0,
+          latencyMs: parseInt(simLatencyInput.value, 10) || 0,
+          responseMode: 'ok',
+          clearCooldown: true
+        }
+      });
       await refreshState();
     });
   });
@@ -405,12 +574,14 @@ document.addEventListener('DOMContentLoaded', () => {
       isReset: false,
       trigger: 'lab_normal'
     });
-    setTimeout(refreshState, 350);
+    const waitMs = Math.max(350, (currentState?.sim?.latencyMs || 200) + 150);
+    setTimeout(refreshState, waitMs);
   });
 
   simRefreshForceBtn.addEventListener('click', async () => {
     await sendLabMessage({ action: 'FORCE_REFRESH' });
-    setTimeout(refreshState, 350);
+    const waitMs = Math.max(350, (currentState?.sim?.latencyMs || 200) + 150);
+    setTimeout(refreshState, waitMs);
   });
 
   simModelSelect.addEventListener('change', () => {
@@ -425,7 +596,8 @@ document.addEventListener('DOMContentLoaded', () => {
       action: 'DEV_QUOTA_LAB_SIMULATE_PROMPT',
       modelInfo: getSelectedSimulatedModelInfo()
     });
-    setTimeout(refreshState, 260);
+    const waitMs = Math.max(260, (currentState?.sim?.latencyMs || 200) + 120);
+    setTimeout(refreshState, waitMs);
   });
 
   clearCooldownBtn.addEventListener('click', async () => {

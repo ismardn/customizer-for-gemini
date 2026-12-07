@@ -67,6 +67,8 @@ body {
 
 .lab-subtitle code,
 .card-subtitle code,
+.card-title code,
+.state-panel-title code,
 .warning-banner code {
   background: rgba(255, 255, 255, 0.08);
   padding: 1px 5px;
@@ -166,11 +168,77 @@ body {
   gap: 14px;
 }
 
+.dual-state-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+@media (max-width: 560px) {
+  .dual-state-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.state-panel {
+  background: var(--card-subtle);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 10px 12px;
+  transition: border-color 0.2s ease, opacity 0.2s ease;
+}
+
+.state-panel.is-mock.is-active {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.06);
+}
+
+.state-panel.is-mock.is-inactive {
+  opacity: 0.55;
+}
+
+.state-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.state-panel-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.sync-pill {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.sync-pill.is-idle {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--muted);
+}
+
+.sync-pill.is-synced {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+
+.sync-pill.is-pending {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
 .live-bars {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 10px;
+  gap: 10px;
 }
 
 .bar-label-row,

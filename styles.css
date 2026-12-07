@@ -610,6 +610,21 @@ html[data-gem-hide-disclaimer="true"] .hallucination-disclaimer .capabilities-di
   display: none !important;
 }
 
+/* --- Hide Chat History Scrollbar (Toggleable; keeps wheel/trackpad/keyboard scroll intact) --- */
+html[data-gem-hide-chat-scrollbar="true"] infinite-scroller.chat-history,
+html[data-gem-hide-chat-scrollbar="true"] #chat-history,
+html[data-gem-hide-chat-scrollbar="true"] .chat-history-scroll-container {
+  scrollbar-width: none !important;
+}
+
+html[data-gem-hide-chat-scrollbar="true"] infinite-scroller.chat-history::-webkit-scrollbar,
+html[data-gem-hide-chat-scrollbar="true"] #chat-history::-webkit-scrollbar,
+html[data-gem-hide-chat-scrollbar="true"] .chat-history-scroll-container::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
 html[data-gem-custom-chat-bg="true"] bard-sidenav-content,
 html[data-gem-custom-chat-bg="true"] mat-sidenav-content,
 html[data-gem-custom-chat-bg="true"] main,
@@ -634,6 +649,7 @@ html[data-gem-custom-chat-bg="true"] .input-gradient {
 html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) bard-sidenav-content {
   position: relative !important;
   isolation: isolate !important;
+  overflow: clip !important;
 }
 
 html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) main,
@@ -1770,12 +1786,12 @@ html[data-gem-disable-periodic="true"] compact-periodic-picker {
 }
 
 /* ==========================================================================
-   Floating Quick Model Switcher Pills (Bottom-Right)
+   Quick Model Switcher Pills (Top-bar docked, with top-right floating fallback)
    ========================================================================== */
 #gem-quick-model-pills {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
+  top: 12px;
+  right: 64px;
   z-index: 950;
   display: inline-flex;
   align-items: center;
@@ -1895,8 +1911,8 @@ html[data-root-style="light"] .gem-quick-pill.is-active {
 
 @media (max-width: 768px) {
   #gem-quick-model-pills {
-    right: 10px;
-    bottom: 10px;
+    top: 8px;
+    right: 52px;
     gap: 4px;
     padding: 3px;
   }
@@ -1910,6 +1926,7 @@ html[data-root-style="light"] .gem-quick-pill.is-active {
 /* Top-bar docked Quick Switcher Pills inside .top-bar-actions .right-section */
 #gem-quick-model-pills.is-topbar-docked {
   position: static;
+  top: auto;
   right: auto;
   bottom: auto;
   z-index: auto;

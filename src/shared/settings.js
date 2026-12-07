@@ -23,7 +23,8 @@
       modelSwitcherEnabled: true,
       sidebarCleanupEnabled: false,
       foldersEnabled: true,
-      hideDisclaimerEnabled: false
+      hideDisclaimerEnabled: false,
+      hideChatScrollbarEnabled: false
     },
     folders: {
       hideFiledInRecents: true,
@@ -235,7 +236,8 @@
         'modelSwitcherEnabled',
         'sidebarCleanupEnabled',
         'foldersEnabled',
-        'hideDisclaimerEnabled'
+        'hideDisclaimerEnabled',
+        'hideChatScrollbarEnabled'
       ]) {
         if (typeof raw.modules[k] === 'boolean') base.modules[k] = raw.modules[k];
       }
