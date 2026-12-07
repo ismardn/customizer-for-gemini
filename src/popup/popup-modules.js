@@ -245,7 +245,7 @@
         renderModuleStates();
         refreshFoldersBackupSummary();
         if (isGranted && ctx.currentSettings.folders?.bookmarksSyncEnabled) {
-          triggerBookmarksSync('merge', { silent: true });
+          triggerBookmarksSync('pull', { silent: true });
         }
       });
     }

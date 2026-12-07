@@ -107,7 +107,7 @@
     if (!remoteSettings || typeof remoteSettings !== 'object') return false;
     const settingsLib = getSettingsLib();
     const existingLocal = await storageGet(chrome.storage.local, [STORAGE_KEY]);
-    const prevTab = existingLocal[STORAGE_KEY]?.ui?.activePopupTab;
+    const prevUi = existingLocal[STORAGE_KEY]?.ui;
 
     const merged =
       settingsLib && typeof settingsLib.mergeSettings === 'function'
@@ -119,8 +119,12 @@
     } else {
       merged.folders.bookmarksSyncEnabled = true;
     }
-    if (prevTab && merged.ui && typeof merged.ui === 'object') {
-      merged.ui.activePopupTab = prevTab;
+    if (prevUi && merged.ui && typeof merged.ui === 'object') {
+      if (prevUi.activePopupTab) merged.ui.activePopupTab = prevUi.activePopupTab;
+      if (prevUi.activeAppearanceSubtab) {
+        merged.ui.activeAppearanceSubtab = prevUi.activeAppearanceSubtab;
+      }
+      if (prevUi.previewTheme) merged.ui.previewTheme = prevUi.previewTheme;
     }
     if (settingsLib && settingsLib.version) {
       merged.schemaVersion = settingsLib.version;
@@ -128,7 +132,7 @@
 
     const toStore = {
       [STORAGE_KEY]: merged,
-      [SETTINGS_UPDATED_AT_KEY]: updatedAt > 0 ? updatedAt : Date.now()
+      [SETTINGS_UPDATED_AT_KEY]: updatedAt > 0 ? updatedAt : 0
     };
     if (remoteQuotaPrefs && typeof remoteQuotaPrefs === 'object') {
       const normQuota = normalizeQuotaPrefs(
@@ -398,7 +402,7 @@
               pushQuotaPrefs = existingRemoteConfig.quotaPrefs;
             }
             pushUpdatedAt =
-              existingRemoteConfig.updatedAt || (remoteCheck.remoteIsDefault ? 0 : Date.now());
+              existingRemoteConfig.updatedAt || (remoteCheck.remoteIsDefault ? 0 : 1);
             if (remoteCheck.differsFromLocal) {
               await savePulledSettingsToLocal(
                 existingRemoteConfig.settings,
@@ -408,7 +412,8 @@
               settingsUpdated = true;
             }
           } else if (!localIsUntouchedDefault && !pushUpdatedAt) {
-            pushUpdatedAt = Date.now();
+            // Never forge Date.now() on un-timestamped legacy local settings so real timestamped edits from another PC always win
+            pushUpdatedAt = 1;
             await storageSet(chrome.storage.local, { [SETTINGS_UPDATED_AT_KEY]: pushUpdatedAt });
           }
 
@@ -479,7 +484,9 @@
 
         let winningSettings = localSettings;
         let winningQuotaPrefs = localQuotaPrefs;
-        let winningUpdatedAt = localIsUntouchedDefault ? 0 : localUpdatedAt || Date.now();
+        // Legacy un-timestamped local settings get fallback timestamp 1 (never Date.now())
+        // so genuinely timestamped remote edits from another device always win
+        let winningUpdatedAt = localIsUntouchedDefault ? 0 : localUpdatedAt || 1;
         let adoptedRemote = false;
         let settingsUpdated = false;
 
@@ -491,7 +498,7 @@
             winningQuotaPrefs = remoteConfig.quotaPrefs;
           }
           winningUpdatedAt =
-            remoteConfig.updatedAt || (remoteCheck.remoteIsDefault ? 0 : Date.now());
+            remoteConfig.updatedAt || (remoteCheck.remoteIsDefault ? 0 : 1);
           if (remoteCheck.differsFromLocal) {
             await savePulledSettingsToLocal(
               remoteConfig.settings,

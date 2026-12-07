@@ -529,13 +529,13 @@
     previewDarkBtn.addEventListener('click', () => {
       ctx.currentSettings.ui.previewTheme = 'dark';
       renderPreview();
-      saveSettings(true);
+      saveSettings(true, { isDeviceLocalOnly: true });
     });
 
     previewLightBtn.addEventListener('click', () => {
       ctx.currentSettings.ui.previewTheme = 'light';
       renderPreview();
-      saveSettings(true);
+      saveSettings(true, { isDeviceLocalOnly: true });
     });
 
     subtabButtons.forEach((btn) => {

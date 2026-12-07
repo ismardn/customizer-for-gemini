@@ -1017,4 +1017,77 @@ describe('bookmarks-sync.js', () => {
       'Non-legacy Base32 Settings bookmark must win tie-break over legacy Base64URL bookmark'
     );
   });
+
+  it('PC1 -> PC2 -> PC1 regression: un-timestamped PC2 settings and previewTheme toggle never forge Date.now() to clobber PC1', async (t) => {
+    const t1Pc1 = 1700000100000;
+    const t2Pc2Boot = 1700000500000;
+
+    // Simulate PC2 booting up at T2 with older customized settings that lack gem_settings_updated_at
+    // and BEFORE browser sync has delivered PC1's T1 bookmark
+    const { chrome: pc2Chrome, settingsLib: pc2SettingsLib, sync: pc2Sync } = createSyncEnv(t, {
+      fixedNow: t2Pc2Boot,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          folders: { hideFiledInRecents: true, bookmarksSyncEnabled: true },
+          chatWidth: { enabled: true, percent: 50, widenInput: true },
+          ui: { activePopupTab: 'appearance', activeAppearanceSubtab: 'bubbles', previewTheme: 'dark' }
+        }
+      }
+    });
+
+    // 1. Pull on cold boot / reload does NOT create or mutate any bookmark
+    const coldPull = toHost(await pc2Sync.runSync('pull'));
+    assert.equal(coldPull.ok, true);
+    assert.equal(coldPull.rootMissing, true);
+    assert.equal(await getSyncRootSubtree(pc2Chrome), null);
+
+    // 2. Toggling Dark/Light preview theme on PC2 is device-local: must NOT bump updatedAt or push
+    const pc2Settings = pc2Chrome.storage.local.dump().customizerSettings;
+    await pc2Chrome.storage.local.set({
+      customizerSettings: {
+        ...pc2Settings,
+        ui: { ...pc2Settings.ui, previewTheme: 'light' }
+      }
+    });
+    await new Promise((r) => setTimeout(r, 520));
+    assert.equal(
+      pc2Chrome.storage.local.dump().gem_settings_updated_at,
+      undefined,
+      'previewTheme toggle must NOT stamp gem_settings_updated_at'
+    );
+    assert.equal(await getSyncRootSubtree(pc2Chrome), null);
+
+    // 3. Even if an explicit merge runs on PC2 before PC1 arrives, legacy PC2 gets updatedAt=1 (NOT T2!)
+    await pc2Sync.runSync('merge');
+    const pc2Root = await getSyncRootSubtree(pc2Chrome);
+    const pc2ConfigNode = pc2Root.children.find((c) => c.title === pc2Sync.SETTINGS_BOOKMARK_TITLE);
+    const pc2Payload = decodeConfigPayloadFromUrl(pc2ConfigNode.url);
+    assert.equal(pc2Payload.t, 1, 'un-timestamped legacy local settings must use fallback t=1, never Date.now()');
+    assert.equal(pc2Payload.s.ui.previewTheme, undefined, 'previewTheme must be stripped from synced payload');
+
+    // 4. Now PC1's genuine edit (t = T1 > 1) arrives via browser bookmark sync on PC2
+    const pc1Settings = makeDefaultSettings(pc2SettingsLib, {
+      chatWidth: { enabled: true, percent: 85, widenInput: true },
+      modules: { hideChatScrollbarEnabled: true }
+    });
+    await pc2Chrome.bookmarks.update(pc2ConfigNode.id, {
+      url: buildConfigUrl(
+        { v: 1, t: t1Pc1, s: pc1Settings, q: { ri: 0, pt: 3 }, c: {} },
+        NEW_CONFIG_PREFIX
+      )
+    });
+
+    const pullAfterSync = toHost(await pc2Sync.runSync('pull'));
+    assert.equal(pullAfterSync.settingsUpdated, true);
+    const finalPc2 = pc2Chrome.storage.local.dump();
+    assert.equal(finalPc2.customizerSettings.chatWidth.percent, 85, 'PC2 must adopt PC1 settings');
+    assert.equal(finalPc2.customizerSettings.modules.hideChatScrollbarEnabled, true);
+    assert.equal(
+      finalPc2.customizerSettings.ui.previewTheme,
+      'light',
+      'PC2 device-local previewTheme must be preserved when pulling PC1 settings'
+    );
+    assert.equal(finalPc2.gem_settings_updated_at, t1Pc1);
+  });
 });

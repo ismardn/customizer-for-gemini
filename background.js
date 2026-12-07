@@ -126,7 +126,7 @@ chrome.runtime.onInstalled.addListener(() => {
     const syncActive = await syncBookmarksPeriodicAlarm();
     if (syncActive && bookmarksSync) {
       bookmarksSync.attachBookmarkListeners();
-      bookmarksSync.runSync('merge');
+      bookmarksSync.runSync('pull');
     }
     scheduleNextAlarm(minutes);
 
@@ -144,7 +144,7 @@ chrome.runtime.onStartup.addListener(() => {
   syncBookmarksPeriodicAlarm().then((syncActive) => {
     if (syncActive && bookmarksSync) {
       bookmarksSync.attachBookmarkListeners();
-      bookmarksSync.runSync('merge');
+      bookmarksSync.runSync('pull');
     }
   });
   getLocalStorage([
@@ -189,7 +189,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     syncBookmarksPeriodicAlarm().then((syncActive) => {
       if (syncActive && bookmarksSync) {
         bookmarksSync.attachBookmarkListeners();
-        bookmarksSync.runSync('merge');
+        bookmarksSync.runSync('pull');
       }
     });
     return;
