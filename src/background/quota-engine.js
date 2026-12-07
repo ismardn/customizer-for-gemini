@@ -824,7 +824,9 @@
         ? DEFAULT_PROMPT_REFRESH_THRESHOLD
         : globalThreshold;
 
-      const modelOverrides = res.customizerSettings?.quota?.modelPromptThresholds || {};
+      const quotaCfg = res.customizerSettings?.quota || {};
+      const modelOverrides =
+        quotaCfg.perModelOverridesEnabled === false ? {} : quotaCfg.modelPromptThresholds || {};
       const resolved = resolveModelPromptThreshold(modelInfo, modelOverrides, safeGlobalThreshold);
       const effectiveThreshold = resolved.threshold;
 

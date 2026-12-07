@@ -18,7 +18,11 @@
     const refreshButtonElement = document.getElementById('popup-refresh-btn');
     const refreshStatusElement = document.getElementById('popup-refresh-status');
     const intervalSelectElement = document.getElementById('popup-interval-select');
+    const promptRowElement = document.getElementById('popup-prompt-row');
+    const promptLabelElement = document.getElementById('popup-prompt-label');
     const promptSelectElement = document.getElementById('popup-prompt-select');
+    const quotaPerModelEnabledEl = document.getElementById('quota-per-model-enabled');
+    const quotaOverridesBodyEl = document.getElementById('quota-overrides-body');
     const quotaModelsScanBtn = document.getElementById('quota-models-scan-btn');
     const quotaModelOverridesListEl = document.getElementById('quota-model-overrides-list');
 
@@ -191,18 +195,27 @@
     }
 
     function renderQuotaModelOverridesUI() {
-      if (!quotaModelOverridesListEl) return;
       const quotaCfg = ensureQuotaSettings();
+      const perModelEnabled = Boolean(quotaCfg.perModelOverridesEnabled);
       const overrides = quotaCfg.modelPromptThresholds || {};
-      const globalRaw = parseInt(promptSelectElement?.value ?? '3', 10);
-      const globalVal = isNaN(globalRaw) ? 3 : globalRaw;
-      const defaultLabel = globalVal > 0 ? `Default (every ${globalVal})` : 'Default (disabled)';
 
-      const rows = [];
-      const seenKeys = new Set();
+      if (quotaPerModelEnabledEl) {
+        quotaPerModelEnabledEl.checked = perModelEnabled;
+      }
+      if (quotaOverridesBodyEl) {
+        quotaOverridesBodyEl.style.display = perModelEnabled ? 'block' : 'none';
+      }
+      if (promptLabelElement) {
+        promptLabelElement.textContent = perModelEnabled
+          ? 'Fallback (other models):'
+          : 'Auto-refresh prompts:';
+      }
+
       const catalogModels = Array.isArray(ctx.discoveredCatalog?.models)
         ? ctx.discoveredCatalog.models
         : [];
+      const rows = [];
+      const seenKeys = new Set();
 
       for (const m of catalogModels) {
         const key = normalizeModelKey(m.slug || m.modeId || m.label);
@@ -219,6 +232,23 @@
           displayName: ctx.modules.models?.getShortModelDisplayName(key) || key
         });
       }
+
+      const allOverridden =
+        perModelEnabled &&
+        rows.length > 0 &&
+        rows.every((item) => Object.prototype.hasOwnProperty.call(overrides, item.key));
+      if (promptRowElement) {
+        promptRowElement.classList.toggle('is-muted', allOverridden);
+        promptRowElement.title = allOverridden
+          ? 'All detected models have custom rules below — this fallback only applies to new/unknown models.'
+          : '';
+      }
+
+      if (!quotaModelOverridesListEl || !perModelEnabled) return;
+
+      const globalRaw = parseInt(promptSelectElement?.value ?? '3', 10);
+      const globalVal = isNaN(globalRaw) ? 3 : globalRaw;
+      const defaultLabel = globalVal > 0 ? `Fallback (every ${globalVal})` : 'Fallback (disabled)';
 
       quotaModelOverridesListEl.textContent = '';
 
@@ -341,6 +371,12 @@
           }
         }
       );
+    });
+
+    quotaPerModelEnabledEl?.addEventListener('change', () => {
+      ensureQuotaSettings().perModelOverridesEnabled = Boolean(quotaPerModelEnabledEl.checked);
+      renderQuotaModelOverridesUI();
+      saveSettings(true);
     });
 
     quotaModelsScanBtn?.addEventListener('click', () => {

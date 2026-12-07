@@ -452,7 +452,10 @@
           local.promptRefreshThreshold !== undefined ? local.promptRefreshThreshold : 3,
         refreshInterval: local.refreshInterval !== undefined ? local.refreshInterval : 0,
         discoveredModels: local.discoveredGeminiModels?.models || [],
-        modelPromptThresholds: local.customizerSettings?.quota?.modelPromptThresholds || {},
+        modelPromptThresholds:
+          local.customizerSettings?.quota?.perModelOverridesEnabled === false
+            ? {}
+            : local.customizerSettings?.quota?.modelPromptThresholds || {},
         lastUpdated: perAccountLastUpdated,
         session: {
           ...session,

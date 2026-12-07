@@ -1223,4 +1223,47 @@ describe('quota-flow (background.js + utils.js)', () => {
     assert.equal(chrome.storage.local.dump().promptProgress, 0);
     assert.equal(chrome.storage.local.dump().promptCounter, 0);
   });
+
+  it('ignores saved modelPromptThresholds when quota.perModelOverridesEnabled is false', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome, usageFetches } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        promptRefreshThreshold: 2,
+        promptCounter: 0,
+        promptProgress: 0,
+        customizerSettings: {
+          modules: { usageTrackerEnabled: true },
+          quota: {
+            perModelOverridesEnabled: false,
+            modelPromptThresholds: { flash: 0, pro: 10 }
+          }
+        }
+      }
+    });
+
+    // Even with flash: 0 saved in modelPromptThresholds, global threshold (2) applies when toggle is OFF
+    const p1 = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: '0',
+        modelInfo: { modelSlug: 'flash', label: 'Flash' }
+      })
+    );
+    assert.equal(p1.threshold, 2);
+    assert.equal(p1.isOverride, false);
+    assert.equal(p1.triggered, false);
+
+    const p2 = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: '0',
+        modelInfo: { modelSlug: 'flash', label: 'Flash' }
+      })
+    );
+    assert.equal(p2.threshold, 2);
+    assert.equal(p2.triggered, true);
+    assert.equal(usageFetches.length, 1);
+  });
 });

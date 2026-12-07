@@ -290,5 +290,21 @@ describe('settings.js', () => {
       gemini_4_neon: 3,
       flash: 0
     });
+    assert.equal(
+      merged.quota.perModelOverridesEnabled,
+      true,
+      'legacy configs with modelPromptThresholds should auto-enable perModelOverridesEnabled'
+    );
+
+    const disabledOverrides = toHost(
+      settingsLib.mergeSettings({
+        quota: {
+          perModelOverridesEnabled: false,
+          modelPromptThresholds: { pro: 5 }
+        }
+      })
+    );
+    assert.equal(disabledOverrides.quota.perModelOverridesEnabled, false);
+    assert.deepStrictEqual(disabledOverrides.quota.modelPromptThresholds, { pro: 5 });
   });
 });

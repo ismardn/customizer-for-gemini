@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const MODAL_VERSION = 2;
+  const MODAL_VERSION = 3;
   if (globalRoot.GeminiUsageModal && globalRoot.GeminiUsageModal.version >= MODAL_VERSION) {
     return;
   }
@@ -67,14 +67,34 @@
 
     function updatePromptProgress(progress, effectiveThreshold, options = {}) {
       const progressEl = document.getElementById('gem-modal-prompt-progress');
-      if (!progressEl) return;
+      const promptEl = document.getElementById('gem-modal-prompt-select');
+      const promptLabelEl = document.getElementById('gem-modal-prompt-label');
       const hasOverrides = Boolean(options.hasOverrides);
-      progressEl.textContent = formatPromptProgressSummary(progress, effectiveThreshold, hasOverrides);
-      if (options.isOverride && options.modelLabel) {
+      const isOverride = Boolean(options.isOverride);
+      const modelLabel = options.modelLabel || '';
+
+      if (promptEl) {
+        promptEl.disabled = isOverride;
+        promptEl.title =
+          isOverride && modelLabel
+            ? effectiveThreshold > 0
+              ? `Overridden by per-model rule for ${modelLabel} (every ${effectiveThreshold} prompt${effectiveThreshold === 1 ? '' : 's'})`
+              : `Disabled by per-model rule for ${modelLabel}`
+            : '';
+      }
+      if (promptLabelEl) {
+        promptLabelEl.textContent = hasOverrides ? 'Fallback auto-refresh:' : 'Auto-refresh prompts:';
+      }
+
+      if (!progressEl) return;
+      const summary = formatPromptProgressSummary(progress, effectiveThreshold, hasOverrides);
+      progressEl.textContent =
+        isOverride && modelLabel ? `${summary} (${modelLabel})` : summary;
+      if (isOverride && modelLabel) {
         progressEl.title =
           effectiveThreshold > 0
-            ? `Per-model rule for ${options.modelLabel}: every ${effectiveThreshold} prompt${effectiveThreshold === 1 ? '' : 's'} (weighted cumulative)`
-            : `Auto-refresh disabled for ${options.modelLabel}`;
+            ? `Per-model rule for ${modelLabel}: every ${effectiveThreshold} prompt${effectiveThreshold === 1 ? '' : 's'} (weighted cumulative)`
+            : `Auto-refresh disabled for ${modelLabel}`;
       } else if (hasOverrides) {
         progressEl.title = 'Weighted cumulative progress across models';
       } else {
@@ -84,10 +104,13 @@
 
     function refreshPromptProgressFromStorage(storageResult) {
       if (!storageResult) return;
+      const quotaCfg = storageResult.customizerSettings?.quota;
       const overrides =
-        storageResult.customizerSettings?.quota?.modelPromptThresholds ||
-        getCachedModelPromptThresholds() ||
-        {};
+        quotaCfg !== undefined
+          ? quotaCfg?.perModelOverridesEnabled === false
+            ? {}
+            : quotaCfg?.modelPromptThresholds || {}
+          : getCachedModelPromptThresholds() || {};
       setCachedModelPromptThresholds(overrides);
       const rawGlobal =
         storageResult.promptRefreshThreshold !== undefined
@@ -218,7 +241,7 @@
               </select>
             </div>
             <div class="gem-modal-row gem-modal-row-center">
-              <span>Auto-refresh prompts:</span>
+              <span id="gem-modal-prompt-label">Auto-refresh prompts:</span>
               <select id="gem-modal-prompt-select" class="gem-modal-select">
                 <option value="1">Every 1 prompt</option>
                 <option value="2">Every 2 prompts</option>
@@ -280,8 +303,9 @@
             storageResult.promptRefreshThreshold !== undefined
               ? parseInt(storageResult.promptRefreshThreshold, 10)
               : 3;
+          const quotaCfg = storageResult.customizerSettings?.quota || {};
           setCachedModelPromptThresholds(
-            storageResult.customizerSettings?.quota?.modelPromptThresholds || {}
+            quotaCfg.perModelOverridesEnabled === false ? {} : quotaCfg.modelPromptThresholds || {}
           );
           promptSelectElement.value = String(threshold);
           refreshPromptProgressFromStorage(storageResult);

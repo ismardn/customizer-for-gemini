@@ -49,6 +49,7 @@
       quickPills: []
     },
     quota: {
+      perModelOverridesEnabled: false,
       modelPromptThresholds: {}
     },
     chatBg: {
@@ -297,6 +298,12 @@
         base.quota.modelPromptThresholds = sanitizeModelPromptThresholds(
           raw.quota.modelPromptThresholds
         );
+      }
+      if (typeof raw.quota.perModelOverridesEnabled === 'boolean') {
+        base.quota.perModelOverridesEnabled = raw.quota.perModelOverridesEnabled;
+      } else if (Object.keys(base.quota.modelPromptThresholds).length > 0) {
+        // Backwards-compatible migration: preserve active overrides for existing configs
+        base.quota.perModelOverridesEnabled = true;
       }
     }
 

@@ -424,8 +424,8 @@
           <option value="0">Disabled</option>
         </select>
       </div>
-      <div class="info-row" style="margin-top:8px;">
-        <span>Auto-refresh prompts:</span>
+      <div class="info-row" id="popup-prompt-row" style="margin-top:8px;">
+        <span id="popup-prompt-label">Auto-refresh prompts:</span>
         <select class="compact-select" id="popup-prompt-select">
           <option value="1">Every 1 prompt</option>
           <option value="2">Every 2 prompts</option>
@@ -438,16 +438,24 @@
 
       <div class="quota-overrides-section">
         <div class="card-title-row" style="margin-bottom:4px;">
-          <span class="sub-controls-title" style="margin:0;">Per-model prompt overrides</span>
-          <button class="mini-icon-btn" id="quota-models-scan-btn" type="button" title="Scan available models from active Gemini tab">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
-            </svg>
-            <span>Scan</span>
-          </button>
+          <span class="sub-controls-title" style="margin:0;">Customize per model</span>
+          <label class="switch" title="Set custom auto-refresh prompt rules per Gemini model">
+            <input type="checkbox" id="quota-per-model-enabled">
+            <span class="slider"></span>
+          </label>
         </div>
-        <p class="card-subtitle" style="margin-bottom:6px;">Customize refresh cadence per model (weighted cumulative progress). Unset models use the default above.</p>
-        <div class="quota-overrides-list" id="quota-model-overrides-list"></div>
+        <div class="quota-overrides-body" id="quota-overrides-body" style="display:none;">
+          <div class="card-title-row" style="margin-bottom:4px;">
+            <p class="card-subtitle" style="margin:0; flex:1;">Overrides the fallback above per model. Switching models adds up each model’s share until 100%.</p>
+            <button class="mini-icon-btn" id="quota-models-scan-btn" type="button" title="Scan available models from active Gemini tab">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-1.19"/>
+              </svg>
+              <span>Scan</span>
+            </button>
+          </div>
+          <div class="quota-overrides-list" id="quota-model-overrides-list"></div>
+        </div>
       </div>
     </div>
 

@@ -266,13 +266,20 @@
 
     function ensureQuotaSettings() {
       if (!state.currentSettings.quota || typeof state.currentSettings.quota !== 'object') {
-        state.currentSettings.quota = { modelPromptThresholds: {} };
+        state.currentSettings.quota = {
+          perModelOverridesEnabled: false,
+          modelPromptThresholds: {}
+        };
       }
       if (
         !state.currentSettings.quota.modelPromptThresholds ||
         typeof state.currentSettings.quota.modelPromptThresholds !== 'object'
       ) {
         state.currentSettings.quota.modelPromptThresholds = {};
+      }
+      if (typeof state.currentSettings.quota.perModelOverridesEnabled !== 'boolean') {
+        state.currentSettings.quota.perModelOverridesEnabled =
+          Object.keys(state.currentSettings.quota.modelPromptThresholds).length > 0;
       }
       return state.currentSettings.quota;
     }

@@ -494,6 +494,11 @@ html[data-gem-sidebar-open="false"] #gem-usage-circle-widget {
   cursor: pointer;
 }
 
+.gem-modal-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .gem-modal-footer-actions {
   display: flex;
   gap: 10px;

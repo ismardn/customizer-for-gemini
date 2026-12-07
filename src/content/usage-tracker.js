@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 12;
+  const CONTENT_VERSION = 13;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -852,7 +852,9 @@
 
     if (changes.customizerSettings) {
       const nextSettings = changes.customizerSettings.newValue;
-      cachedModelPromptThresholds = nextSettings?.quota?.modelPromptThresholds || {};
+      const quotaCfg = nextSettings?.quota || {};
+      cachedModelPromptThresholds =
+        quotaCfg.perModelOverridesEnabled === false ? {} : quotaCfg.modelPromptThresholds || {};
       const nextEnabled = nextSettings?.modules?.usageTrackerEnabled !== false;
       if (nextEnabled !== isUsageTrackerEnabled) {
         isUsageTrackerEnabled = nextEnabled;

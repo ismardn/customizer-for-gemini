@@ -1299,6 +1299,15 @@ select.compact-select {
   border-top: 1px solid rgba(255, 255, 255, 0.07);
 }
 
+.quota-overrides-body {
+  margin-top: 6px;
+}
+
+#popup-prompt-row.is-muted {
+  opacity: 0.52;
+  transition: opacity 0.15s ease;
+}
+
 .quota-overrides-list {
   display: flex;
   flex-direction: column;

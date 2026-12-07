@@ -567,4 +567,50 @@ describe('usage-tracker.js + usage-modal.js + popup-quota.js', () => {
     assert.equal(staleReqs.length, 1);
     assert.equal(staleReqs[0].force, false);
   });
+
+  it('disables modal global prompt select and labels progress when per-model override is active, and re-enables when toggle is OFF', async (t) => {
+    const now = Date.now();
+    const { env, chrome, documentMock } = createUsageTrackerEnv(t, {
+      localStorage: {
+        promptRefreshThreshold: 3,
+        promptProgress: 0.2,
+        customizerSettings: {
+          modules: { usageTrackerEnabled: true },
+          quota: {
+            perModelOverridesEnabled: true,
+            modelPromptThresholds: { pro: 5 }
+          }
+        },
+        usage_0: {
+          timestamp: now,
+          accountIndex: '0',
+          current: { percentage: 10, resetTime: '23:00', resetsAtEpochMs: now + 4 * 3600 * 1000 }
+        }
+      }
+    });
+
+    env.context.GeminiModelSwitcher = {
+      getActiveModelInfo: () => ({ modelSlug: 'pro', label: 'Pro', buttonLabel: 'Pro' })
+    };
+
+    // Re-sync modal with active model Pro -> override (5) disables global select & tags progress
+    await chrome.storage.local.set({ promptProgress: 0.4 });
+    const promptSelect = documentMock.getElementById('gem-modal-prompt-select');
+    const promptProgress = documentMock.getElementById('gem-modal-prompt-progress');
+    assert.equal(promptSelect.disabled, true);
+    assert.match(promptProgress.textContent, /2 \/ 5 \(Pro\)/);
+
+    // Turning perModelOverridesEnabled OFF re-enables global select & falls back to global 3
+    await chrome.storage.local.set({
+      customizerSettings: {
+        modules: { usageTrackerEnabled: true },
+        quota: {
+          perModelOverridesEnabled: false,
+          modelPromptThresholds: { pro: 5 }
+        }
+      }
+    });
+    assert.equal(promptSelect.disabled, false);
+    assert.equal(promptProgress.textContent, '1 / 3');
+  });
 });
