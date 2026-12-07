@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const MODAL_VERSION = 1;
+  const MODAL_VERSION = 2;
   if (globalRoot.GeminiUsageModal && globalRoot.GeminiUsageModal.version >= MODAL_VERSION) {
     return;
   }
@@ -159,8 +159,9 @@
 
       const modalBackdropElement = document.createElement('div');
       modalBackdropElement.id = 'gem-usage-modal-backdrop';
+      modalBackdropElement.setAttribute('data-gem-ext-dialog', 'true');
       modalBackdropElement.innerHTML = `
-        <div id="gem-usage-modal" role="dialog" aria-modal="true" aria-labelledby="gem-usage-modal-title">
+        <div id="gem-usage-modal" data-gem-ext-dialog="true" role="dialog" aria-modal="true" aria-labelledby="gem-usage-modal-title">
           <div class="gem-modal-header">
             <div class="gem-modal-title" id="gem-usage-modal-title">Usage Quotas</div>
             <button class="gem-modal-close-btn" id="gem-modal-close-btn" type="button" title="Close" aria-label="Close">✕</button>
@@ -443,6 +444,7 @@
         clearTimeout(modalSpinTimer);
         modalSpinTimer = null;
       }
+      document.getElementById('gem-usage-modal-backdrop')?.remove();
     }
 
     return {

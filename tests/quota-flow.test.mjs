@@ -669,7 +669,7 @@ describe('quota-flow (background.js + utils.js)', () => {
 
     const sessSnap = chrome.storage.session.dump();
     assert.equal(sessSnap.extractionLockUntil, 0);
-    assert.equal(sessSnap.extractionTabId, null);
+    assert.equal(sessSnap.extractionAccountIndex, null);
 
     const endedMsgs = chrome.tabs._sentMessages.filter(
       (m) => m.payload?.action === 'USAGE_REFRESH_ENDED'
@@ -755,8 +755,8 @@ describe('quota-flow (background.js + utils.js)', () => {
     assert.equal(localSnap.last_updated, t0);
     assert.equal(chrome.storage.session.dump().extractionLockUntil, 0);
     assert.ok(
-      chrome.alarms._alarms.has('check_gemini_reset'),
-      'next check_gemini_reset alarm should be scheduled'
+      chrome.alarms._alarms.has('check_gemini_reset:1'),
+      'next account-scoped check_gemini_reset:1 alarm should be scheduled'
     );
   });
 
@@ -786,5 +786,200 @@ describe('quota-flow (background.js + utils.js)', () => {
     assert.equal(usageFetches.length, 1);
     assert.equal(usageFetches[0].url, 'https://gemini.google.com/u/1/usage');
     assert.equal(chrome.tabs._createdTabs.length, 0);
+  });
+
+  it('resolves /app (without /u/N) to account 0, scopes cooldown & reset alarms per account, and avoids registering tabs.onRemoved (B6 & P2)', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome, usageFetches } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/app/abc123', active: true }],
+      localStorage: {
+        last_active_account: '1',
+        customizerSettings: { modules: { usageTrackerEnabled: true } }
+      }
+    });
+
+    // P2: background.js must not register a dead tabs.onRemoved listener
+    assert.equal(
+      chrome.tabs.onRemoved._listeners.size,
+      0,
+      'tabs.onRemoved should have zero listeners'
+    );
+
+    // B6: focused /app tab resolves to account 0 (not last_active_account='1')
+    const r0 = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'REQUEST_USAGE_REFRESH',
+        force: false,
+        trigger: 'content'
+      })
+    );
+    assert.equal(r0.started, true);
+    assert.equal(r0.accountIndex, '0');
+    assert.equal(usageFetches[0].url, 'https://gemini.google.com/u/0/usage');
+    assert.ok(chrome.alarms._alarms.has('check_gemini_reset:0'));
+
+    // B6: refreshing /u/0 must NOT trigger 60s cooldown on /u/1
+    const r1 = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'REQUEST_USAGE_REFRESH',
+        accountIndex: '1',
+        force: false,
+        trigger: 'content'
+      })
+    );
+    assert.equal(r1.started, true);
+    assert.equal(r1.accountIndex, '1');
+    assert.equal(usageFetches[1].url, 'https://gemini.google.com/u/1/usage');
+    assert.ok(chrome.alarms._alarms.has('check_gemini_reset:0'));
+    assert.ok(chrome.alarms._alarms.has('check_gemini_reset:1'));
+
+    // Second immediate non-forced refresh on /u/1 IS blocked by /u/1 cooldown
+    const r1Blocked = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'REQUEST_USAGE_REFRESH',
+        accountIndex: '1',
+        force: false,
+        trigger: 'content'
+      })
+    );
+    assert.equal(r1Blocked.started, false);
+    assert.equal(r1Blocked.reason, 'cooldown');
+  });
+
+  it('preserves promptProgress when a triggered refresh hits cooldown or fails (B6)', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        promptRefreshThreshold: 2,
+        promptCounter: 1,
+        promptProgress: 0.5,
+        customizerSettings: { modules: { usageTrackerEnabled: true } }
+      },
+      usageFetchHandler: async (url) => ({
+        ok: false,
+        status: 503,
+        url,
+        async text() {
+          return 'Service Unavailable';
+        }
+      })
+    });
+
+    const res = toHost(
+      await chrome.runtime.sendMessage({
+        action: 'INCREMENT_PROMPT_COUNTER',
+        accountIndex: '0'
+      })
+    );
+    assert.equal(res.triggered, false);
+    assert.equal(res.reason, 'fetch_http_503');
+    const localSnap = chrome.storage.local.dump();
+    assert.ok(
+      localSnap.promptProgress > 0.9,
+      `promptProgress should be preserved near 1 on failed fetch, got ${localSnap.promptProgress}`
+    );
+    assert.ok(localSnap.promptCounter >= 1);
+  });
+
+  it('rounds 0.996 to 99% (not 100%) and parses non-GXU pool shapes while ignoring overage pools (B7)', (t) => {
+    const { quotaEngine } = createBackgroundEnv(t);
+    const { parseUsageInfoFromHtml } = quotaEngine;
+
+    const nearFullHtml = buildMockUsageHtml({
+      fiveHourlyPct: 0.996,
+      fiveHourlyResetIso: '2026-06-16T03:00:00Z',
+      weeklyPct: 1.0,
+      weeklyResetIso: '2026-06-22T09:00:00Z'
+    });
+    const parsedNear = toHost(parseUsageInfoFromHtml(nearFullHtml, '0', Date.now()));
+    assert.equal(parsedNear.current.percentage, 99, '0.996 should not round up to 100%');
+    assert.equal(parsedNear.weekly.percentage, 100, '1.0 should remain 100%');
+
+    const nonGxuInner = JSON.stringify({
+      getUsageInfo: {
+        pools: [
+          {
+            poolType: 'OVERAGE_AI_CREDITS',
+            percentageUsed: 0.88,
+            windowRefreshesAt: '2026-06-16T01:00:00Z'
+          },
+          {
+            poolType: 'FIVE_HOUR_ROLLING',
+            percentageUsed: 0.42,
+            rollingWindow: { windowRefreshesAt: '2026-06-16T04:15:00Z' }
+          },
+          {
+            poolType: 'SEVEN_DAY_QUOTA',
+            percentageUsed: 0.25,
+            quotaWindow: { resetsAt: '2026-06-22T10:00:00Z' }
+          }
+        ]
+      }
+    });
+    const nonGxuHtml = `<script>var x="${JSON.stringify(nonGxuInner).slice(1, -1)}";</script>`;
+    const parsedNonGxu = toHost(parseUsageInfoFromHtml(nonGxuHtml, '1', Date.now()));
+    assert.equal(parsedNonGxu.current.percentage, 42);
+    assert.equal(parsedNonGxu.current.resetsAtEpochMs, Date.parse('2026-06-16T04:15:00Z'));
+    assert.equal(parsedNonGxu.weekly.percentage, 25);
+    assert.equal(parsedNonGxu.weekly.resetsAtEpochMs, Date.parse('2026-06-22T10:00:00Z'));
+  });
+
+  it('Quota Lab Clear Cooldown & Reset Prompts do NOT wipe stats or event log (B4)', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const { chrome } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      devFlag: { enabled: true },
+      initialTabs: [{ id: 1, url: 'https://gemini.google.com/u/0/app', active: true }],
+      localStorage: {
+        promptProgress: 0.66,
+        promptCounter: 2,
+        last_updated: t0,
+        last_updated_by_account: { 0: t0 },
+        gem_dev_quota_stats: {
+          startedAt: t0 - 10000,
+          realRequests: 3,
+          simulatedRequests: 5,
+          blockedCount: 2,
+          byTrigger: { manual: 3 },
+          byReason: { cooldown: 2 },
+          events: [{ ts: t0 - 1000, trigger: 'manual', outcome: 'started' }]
+        }
+      }
+    });
+
+    // Clear Cooldown only -> stats & event log MUST survive
+    await chrome.runtime.sendMessage({
+      action: 'DEV_QUOTA_LAB_RESET_STATS',
+      resetStats: false,
+      clearCooldown: true
+    });
+    let localSnap = chrome.storage.local.dump();
+    assert.equal(localSnap.last_updated, 0);
+    assert.equal(localSnap.gem_dev_quota_stats.realRequests, 3);
+    assert.equal(localSnap.gem_dev_quota_stats.events.length, 1);
+
+    // Reset Prompts only -> stats & event log MUST survive
+    await chrome.runtime.sendMessage({
+      action: 'DEV_QUOTA_LAB_RESET_STATS',
+      resetStats: false,
+      resetPromptProgress: true
+    });
+    localSnap = chrome.storage.local.dump();
+    assert.equal(localSnap.promptProgress, 0);
+    assert.equal(localSnap.promptCounter, 0);
+    assert.equal(localSnap.gem_dev_quota_stats.simulatedRequests, 5);
+    assert.equal(localSnap.gem_dev_quota_stats.events.length, 1);
+
+    // Explicit Reset Stats -> resets stats & event log
+    await chrome.runtime.sendMessage({
+      action: 'DEV_QUOTA_LAB_RESET_STATS',
+      resetStats: true
+    });
+    localSnap = chrome.storage.local.dump();
+    assert.equal(localSnap.gem_dev_quota_stats.realRequests, 0);
+    assert.equal(localSnap.gem_dev_quota_stats.events.length, 0);
   });
 });

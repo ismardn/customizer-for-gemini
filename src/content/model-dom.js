@@ -82,8 +82,18 @@
       'mat-dialog-container, [role="dialog"][aria-modal="true"], dialog[open]'
     );
     for (const d of dialogs) {
-      if (d.id === 'gem-usage-modal' || d.id === 'gem-fork-rename-modal') continue;
-      if (d.closest('#gem-usage-modal-backdrop, #gem-fork-rename-backdrop')) continue;
+      if (
+        utils?.isExtensionDialog
+          ? utils.isExtensionDialog(d)
+          : Boolean(
+              d.closest?.(
+                '[data-gem-ext-dialog="true"], #gem-usage-modal-backdrop, #gem-fork-rename-backdrop, #gem-folder-modal-backdrop, #gem-folder-delete-backdrop'
+              )
+            )
+      ) {
+        continue;
+      }
+      if (utils?.isDialogElementVisible && !utils.isDialogElementVisible(d)) continue;
       return true;
     }
     return false;

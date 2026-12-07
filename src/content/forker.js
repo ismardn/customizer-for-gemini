@@ -399,7 +399,11 @@
       const btn = e.target?.closest?.('button, [role="button"]');
       if (!btn) return;
       const dialog = btn.closest('mat-dialog-container, [role="dialog"], [aria-modal="true"], dialog[open]');
-      if (!dialog || dialog.id === 'gem-usage-modal' || dialog.id === 'gem-fork-rename-modal') return;
+      if (!dialog) return;
+      if (utils.isExtensionDialog ? utils.isExtensionDialog(dialog) : dialog.hasAttribute?.('data-gem-ext-dialog')) {
+        return;
+      }
+      if (utils.isDialogElementVisible && !utils.isDialogElementVisible(dialog)) return;
       const label = (btn.textContent || btn.getAttribute('aria-label') || '').trim();
       if (/^(cancel|annuler|abbrechen|cancelar|annulla|close|fermer)$/i.test(label)) {
         cleanup();
@@ -590,8 +594,9 @@
 
     backdrop = document.createElement('div');
     backdrop.id = 'gem-fork-rename-backdrop';
+    backdrop.setAttribute('data-gem-ext-dialog', 'true');
     backdrop.innerHTML = `
-      <div id="gem-fork-rename-modal" role="dialog" aria-modal="true" aria-labelledby="gem-fork-modal-title">
+      <div id="gem-fork-rename-modal" data-gem-ext-dialog="true" role="dialog" aria-modal="true" aria-labelledby="gem-fork-modal-title">
         <div class="gem-modal-header">
           <div class="gem-fork-modal-title-group">
             <svg class="gem-fork-modal-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -815,14 +820,8 @@
   }
 
   // --- Chrome Listeners & Lifecycle ---
-  function onRuntimeMessage(message, sender, sendResponse) {
+  function onRuntimeMessage(message) {
     if (!message || !message.action) return;
-
-    if (message.action === 'TRIGGER_QUICK_FORK') {
-      triggerQuickFork();
-      sendResponse({ ok: true });
-      return;
-    }
 
     if (message.action === 'APPLY_CUSTOMIZER_SETTINGS') {
       applySettings(message.settings);

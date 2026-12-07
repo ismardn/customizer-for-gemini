@@ -11,13 +11,14 @@ function loadExtractor(t, options = {}) {
   return { extractor: env.context.GeminiUsageExtractor, env };
 }
 
-function makeContainer({ text = '', progressAttrs = null } = {}) {
+function makeContainer({ text = '', progressAttrs = null, progressTag = 'div' } = {}) {
   return {
     innerText: text,
     textContent: text,
     querySelector(sel) {
       if (progressAttrs && sel.includes('progressbar')) {
         return {
+          tagName: progressTag.toUpperCase(),
           getAttribute(name) {
             return Object.prototype.hasOwnProperty.call(progressAttrs, name)
               ? progressAttrs[name]
@@ -58,9 +59,26 @@ describe('extractor.js', () => {
     // fractional progressbar value (0..1)
     const fracEl = makeContainer({
       text: '',
-      progressAttrs: { value: '0.35' }
+      progressAttrs: { value: '0.35' },
+      progressTag: 'progress'
     });
     assert.equal(extractor.parsePercentageFromContainer(fracEl, ''), 35);
+
+    // B7: HTML <progress value="1"> without max defaults to max=1 => 100% (not 1%)
+    const fullNativeProgressEl = makeContainer({
+      text: '',
+      progressAttrs: { value: '1' },
+      progressTag: 'progress'
+    });
+    assert.equal(extractor.parsePercentageFromContainer(fullNativeProgressEl, ''), 100);
+
+    // Explicit max=100 keeps value=1 as 1%
+    const explicitMaxProgressEl = makeContainer({
+      text: '',
+      progressAttrs: { value: '1', max: '100' },
+      progressTag: 'progress'
+    });
+    assert.equal(extractor.parsePercentageFromContainer(explicitMaxProgressEl, ''), 1);
 
     // Clamps above 100 and below 0
     const overEl = makeContainer({

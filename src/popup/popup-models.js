@@ -55,7 +55,7 @@
 
     function buildExampleModelUrl() {
       const cfg = ctx.currentSettings.modelSwitcher || {};
-      const acc = ctx.discoveredCatalog?.accountIndex || ctx.activeAccountForUrl || '0';
+      const acc = ctx.activeAccountForUrl || ctx.discoveredCatalog?.accountIndex || '0';
       const base = `https://gemini.google.com/u/${acc}/app`;
       const modelPart = (cfg.defaultModel || '').trim().replace(/\s+/g, '_');
       const levelPart = (cfg.defaultThinkingLevel || '').trim().replace(/\s+/g, '_');

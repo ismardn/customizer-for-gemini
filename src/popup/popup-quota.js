@@ -16,6 +16,7 @@
     const weeklyProgressFillElement = document.getElementById('popup-week-fill');
     const weeklyResetElement = document.getElementById('popup-week-reset');
     const refreshButtonElement = document.getElementById('popup-refresh-btn');
+    const refreshStatusElement = document.getElementById('popup-refresh-status');
     const intervalSelectElement = document.getElementById('popup-interval-select');
     const promptSelectElement = document.getElementById('popup-prompt-select');
     const quotaModelsScanBtn = document.getElementById('quota-models-scan-btn');
@@ -33,6 +34,26 @@
     let isPopupRefreshing = false;
     let lastPopupResetRefreshTime = 0;
     let refreshSpinTimeoutId = null;
+    let refreshStatusTimerId = null;
+
+    function setRefreshStatus(message = '', isError = false) {
+      if (refreshStatusTimerId) {
+        clearTimeout(refreshStatusTimerId);
+        refreshStatusTimerId = null;
+      }
+      if (!refreshStatusElement) return;
+      const text = String(message || '').trim();
+      refreshStatusElement.textContent = text;
+      refreshStatusElement.classList.toggle('visible', Boolean(text));
+      refreshStatusElement.classList.toggle('is-error', Boolean(text && isError));
+      if (text) {
+        refreshStatusTimerId = setTimeout(() => {
+          refreshStatusTimerId = null;
+          refreshStatusElement.textContent = '';
+          refreshStatusElement.classList.remove('visible', 'is-error');
+        }, 5000);
+      }
+    }
 
     function setRefreshSpinning(isSpinning) {
       if (refreshSpinTimeoutId) {
@@ -135,7 +156,7 @@
             trigger: 'popup_reset'
           },
           (resp) => {
-            if (chrome.runtime.lastError || !resp || !resp.started) {
+            if (chrome.runtime.lastError || !resp || !resp.started || resp.mode === 'fetch') {
               setRefreshSpinning(false);
             }
           }
@@ -298,12 +319,24 @@
 
     // Honor actual FORCE_REFRESH response instead of stopping spinner blindly after 2.5s
     refreshButtonElement.addEventListener('click', () => {
+      setRefreshStatus('');
       setRefreshSpinning(true);
       chrome.runtime.sendMessage(
         { action: 'FORCE_REFRESH', accountIndex: ctx.activeAccountForUrl },
         (resp) => {
-          if (chrome.runtime.lastError || !resp || !resp.started) {
+          const runtimeErr = chrome.runtime.lastError;
+          if (runtimeErr || !resp || !resp.started) {
             setRefreshSpinning(false);
+            const errMsg =
+              typeof utils.formatUsageRefreshError === 'function'
+                ? utils.formatUsageRefreshError(runtimeErr ? 'fetch_error' : resp?.reason)
+                : 'Could not refresh Gemini quota.';
+            setRefreshStatus(errMsg, true);
+            loadLatestUsageData();
+          } else if (resp.mode === 'fetch') {
+            // Silent fetch completed before callback; always stop spinner even if storage.onChanged raced ahead
+            setRefreshSpinning(false);
+            setRefreshStatus('');
             loadLatestUsageData();
           }
         }

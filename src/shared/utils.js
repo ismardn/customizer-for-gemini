@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 8;
+  const UTILS_VERSION = 9;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -70,6 +70,139 @@
 
   function getInitialLocationState() {
     return globalRoot.__gemInitialLocationState || null;
+  }
+
+  function extractAccountIndexFromUrl(url) {
+    if (!url || typeof url !== 'string') return null;
+    const match = url.match(/\/u\/(\d+)(?:\/|\?|#|$)/);
+    if (match) return match[1];
+    if (/^https?:\/\/gemini\.google\.com(?:\/|\?|#|$)/i.test(url.trim())) {
+      return '0';
+    }
+    return null;
+  }
+
+  function formatUsageRefreshError(reason) {
+    const code = String(reason || '').trim();
+    if (!code) return 'Could not refresh Gemini quota.';
+    if (code === 'fetch_auth_redirect') {
+      return 'Quota refresh failed: please sign in to Gemini.';
+    }
+    if (code === 'fetch_timeout') {
+      return 'Quota refresh timed out. Try again.';
+    }
+    if (code === 'parse_failed') {
+      return 'Could not read quota data from Gemini.';
+    }
+    if (code === 'cooldown') {
+      return 'Quota was refreshed recently. Please wait a moment.';
+    }
+    if (code === 'in_progress') {
+      return 'Quota refresh is already in progress.';
+    }
+    if (code === 'disabled') {
+      return 'Usage Quota Tracker is disabled.';
+    }
+    const httpMatch = code.match(/^fetch_http_(\d+)$/);
+    if (httpMatch) {
+      return `Quota refresh failed (HTTP ${httpMatch[1]}).`;
+    }
+    return 'Could not refresh Gemini quota.';
+  }
+
+  function formatClockHHMM(epochMs) {
+    if (!epochMs || !Number.isFinite(epochMs)) return '';
+    const d = new Date(epochMs);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  const EXT_DIALOG_SELECTOR =
+    '[data-gem-ext-dialog="true"], #gem-usage-modal, #gem-usage-modal-backdrop, #gem-fork-rename-modal, #gem-fork-rename-backdrop, #gem-folder-modal, #gem-folder-modal-backdrop, #gem-folder-delete-modal, #gem-folder-delete-backdrop';
+
+  function isExtensionDialog(el) {
+    if (!el || typeof el !== 'object') return false;
+    if (typeof el.getAttribute === 'function' && el.getAttribute('data-gem-ext-dialog') === 'true') {
+      return true;
+    }
+    if (typeof el.matches === 'function') {
+      try {
+        if (el.matches(EXT_DIALOG_SELECTOR)) return true;
+      } catch (_) {}
+    }
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest(EXT_DIALOG_SELECTOR)) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function isDialogElementVisible(el) {
+    if (!el || typeof el !== 'object') return false;
+    if (el.isConnected === false) return false;
+    let cur = el;
+    let depth = 0;
+    while (cur && depth < 4) {
+      if (cur.hidden === true) return false;
+      if (typeof cur.getAttribute === 'function' && cur.getAttribute('aria-hidden') === 'true') {
+        return false;
+      }
+      if (cur.style) {
+        if (
+          cur.style.display === 'none' ||
+          cur.style.visibility === 'hidden' ||
+          cur.style.visibility === 'collapse'
+        ) {
+          return false;
+        }
+      }
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(cur);
+          if (cs) {
+            if (
+              cs.display === 'none' ||
+              cs.visibility === 'hidden' ||
+              cs.visibility === 'collapse' ||
+              cs.opacity === '0'
+            ) {
+              return false;
+            }
+          }
+        } catch (_) {}
+      }
+      if (cur === document.body || cur === document.documentElement) break;
+      cur = cur.parentElement || null;
+      depth++;
+    }
+    return true;
+  }
+
+  function positionFloatingMenu(menu, clientX, clientY, margin = 8) {
+    if (!menu) return;
+    menu.classList.remove('visible');
+    menu.style.left = `${clientX}px`;
+    menu.style.top = `${clientY}px`;
+    menu.style.display = 'block';
+
+    const rect =
+      typeof menu.getBoundingClientRect === 'function'
+        ? menu.getBoundingClientRect()
+        : { width: 0, height: 0 };
+    const winW = typeof window !== 'undefined' ? window.innerWidth || 0 : 0;
+    const winH = typeof window !== 'undefined' ? window.innerHeight || 0 : 0;
+    const maxLeft = Math.max(margin, winW - (rect.width || 0) - margin);
+    const maxTop = Math.max(margin, winH - (rect.height || 0) - margin);
+    menu.style.left = `${Math.min(Math.max(margin, clientX), maxLeft)}px`;
+    menu.style.top = `${Math.min(Math.max(margin, clientY), maxTop)}px`;
+
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        menu.classList.add('visible');
+      });
+    } else {
+      menu.classList.add('visible');
+    }
   }
 
   function getActiveAccountIndex() {
@@ -426,7 +559,16 @@
     if (ms === null) return null;
 
     const WINDOW_5H_MS = 5 * 3600 * 1000;
-    if (ms <= 0) return 100;
+    if (ms <= 0) {
+      if (
+        typeof currentUsageMetrics?.percentage === 'number' &&
+        !isNaN(currentUsageMetrics.percentage) &&
+        currentUsageMetrics.percentage <= 0
+      ) {
+        return null;
+      }
+      return 100;
+    }
     if (ms >= WINDOW_5H_MS) return 0;
 
     const elapsedMs = WINDOW_5H_MS - ms;
@@ -539,7 +681,16 @@
 
     const WINDOW_WEEKLY_MS = 7 * 24 * 3600 * 1000;
     const differenceMs = targetTime - Date.now();
-    if (differenceMs <= 0) return 100;
+    if (differenceMs <= 0) {
+      if (
+        typeof weeklyMetrics.percentage === 'number' &&
+        !isNaN(weeklyMetrics.percentage) &&
+        weeklyMetrics.percentage <= 0
+      ) {
+        return null;
+      }
+      return 100;
+    }
     if (differenceMs >= WINDOW_WEEKLY_MS) return 0;
 
     const elapsedMs = WINDOW_WEEKLY_MS - differenceMs;
@@ -951,6 +1102,12 @@
     escapeCssIdent,
     normalizeLabelText,
     getInitialLocationState,
+    extractAccountIndexFromUrl,
+    formatUsageRefreshError,
+    formatClockHHMM,
+    isExtensionDialog,
+    isDialogElementVisible,
+    positionFloatingMenu,
     getActiveAccountIndex,
     getActiveAccountEmail,
     findNewChatControlFromTarget,

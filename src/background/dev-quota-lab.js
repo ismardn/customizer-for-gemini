@@ -402,9 +402,22 @@
         'refreshInterval',
         'discoveredGeminiModels',
         'customizerSettings',
-        'last_updated'
+        'last_updated',
+        'last_updated_by_account'
       ]);
       const session = await getSessionState();
+      const perAccountLastUpdated =
+        local.last_updated_by_account &&
+        typeof local.last_updated_by_account === 'object' &&
+        typeof local.last_updated_by_account[activeAccount] === 'number'
+          ? local.last_updated_by_account[activeAccount]
+          : local.last_updated || 0;
+      const perAccountSessionTs =
+        session.lastExtractionByAccount &&
+        typeof session.lastExtractionByAccount === 'object' &&
+        typeof session.lastExtractionByAccount[activeAccount] === 'number'
+          ? session.lastExtractionByAccount[activeAccount]
+          : session.lastExtractionTimestamp || 0;
       return {
         ok: true,
         isDev: true,
@@ -424,8 +437,11 @@
         refreshInterval: local.refreshInterval !== undefined ? local.refreshInterval : 0,
         discoveredModels: local.discoveredGeminiModels?.models || [],
         modelPromptThresholds: local.customizerSettings?.quota?.modelPromptThresholds || {},
-        lastUpdated: local.last_updated || 0,
-        session
+        lastUpdated: perAccountLastUpdated,
+        session: {
+          ...session,
+          lastExtractionTimestamp: perAccountSessionTs
+        }
       };
     }
 
@@ -502,8 +518,12 @@
       }
 
       if (clearCooldown) {
-        await setLocalStorage({ last_updated: 0 });
-        await setSessionState({ extractionLockUntil: 0, lastExtractionTimestamp: 0 });
+        await setLocalStorage({ last_updated: 0, last_updated_by_account: {} });
+        await setSessionState({
+          extractionLockUntil: 0,
+          lastExtractionTimestamp: 0,
+          lastExtractionByAccount: {}
+        });
       }
 
       return { ok: true, sim: nextSim };
@@ -518,18 +538,38 @@
     }
 
     if (message.action === 'DEV_QUOTA_LAB_RESET_STATS') {
-      const empty = createEmptyDevQuotaStats();
-      const updates = { [DEV_QUOTA_STATS_KEY]: empty };
+      const shouldResetStats =
+        message.resetStats !== undefined
+          ? Boolean(message.resetStats)
+          : !message.clearCooldown && !message.resetPromptProgress;
+      const updates = {};
+      let statsOut = null;
+
+      if (shouldResetStats) {
+        statsOut = createEmptyDevQuotaStats();
+        updates[DEV_QUOTA_STATS_KEY] = statsOut;
+      }
       if (message.resetPromptProgress) {
         updates.promptProgress = 0;
         updates.promptCounter = 0;
       }
       if (message.clearCooldown) {
         updates.last_updated = 0;
-        await setSessionState({ extractionLockUntil: 0, lastExtractionTimestamp: 0 });
+        updates.last_updated_by_account = {};
+        await setSessionState({
+          extractionLockUntil: 0,
+          lastExtractionTimestamp: 0,
+          lastExtractionByAccount: {}
+        });
       }
-      await setLocalStorage(updates);
-      return { ok: true, stats: empty };
+      if (Object.keys(updates).length > 0) {
+        await setLocalStorage(updates);
+      }
+      if (!statsOut) {
+        const current = await getLocalStorage([DEV_QUOTA_STATS_KEY]);
+        statsOut = current[DEV_QUOTA_STATS_KEY] || createEmptyDevQuotaStats();
+      }
+      return { ok: true, stats: statsOut };
     }
 
     return { ok: false, error: 'unknown_lab_action' };

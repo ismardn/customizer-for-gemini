@@ -20,19 +20,15 @@ const {
   DEFAULT_REFRESH_INTERVAL_MINUTES,
   DEFAULT_PROMPT_REFRESH_THRESHOLD,
   ensureSessionStorageAccessLevel,
-  getSessionState,
-  setSessionState,
   getLocalStorage,
   setLocalStorage,
   queryGeminiTabs,
   scheduleNextAlarm,
   scheduleResetAlarm,
-  broadcastToChatTabs,
   injectCustomizerIntoOpenTabs
 } = bg;
 
 const {
-  closeTrackedExtractionTab,
   commitUsageData,
   runBackgroundUsageExtraction,
   handleIncrementPromptCounter
@@ -89,24 +85,6 @@ if (chrome.permissions?.onRemoved) {
   });
 }
 
-chrome.tabs.onRemoved.addListener((closedTabId) => {
-  getSessionState().then((session) => {
-    if (session.extractionTabId === closedTabId) {
-      const accountIndex = session.extractionAccountIndex ?? null;
-      chrome.alarms.clear('cleanup_extraction_tab');
-      setSessionState({
-        extractionLockUntil: 0,
-        extractionTabId: null,
-        extractionAccountIndex: null
-      });
-      broadcastToChatTabs({
-        action: 'USAGE_REFRESH_ENDED',
-        accountIndex
-      });
-    }
-  });
-});
-
 chrome.runtime.onInstalled.addListener(() => {
   ensureSessionStorageAccessLevel();
   injectCustomizerIntoOpenTabs();
@@ -156,7 +134,7 @@ chrome.runtime.onInstalled.addListener(() => {
     const usageRes = await getLocalStorage([`usage_${activeAccount}`, 'usage_0']);
     const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
     if (usage && usage.current) {
-      scheduleResetAlarm(usage.current);
+      scheduleResetAlarm(usage.current, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
     }
   });
 });
@@ -188,7 +166,7 @@ chrome.runtime.onStartup.addListener(() => {
     const usageRes = await getLocalStorage([`usage_${activeAccount}`, 'usage_0']);
     const usage = usageRes[`usage_${activeAccount}`] || usageRes.usage_0;
     if (usage && usage.current) {
-      scheduleResetAlarm(usage.current);
+      scheduleResetAlarm(usage.current, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
     }
 
     const now = Date.now();
@@ -217,16 +195,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     return;
   }
 
-  if (alarm.name === 'cleanup_extraction_tab') {
-    closeTrackedExtractionTab().then((accountIndex) => {
-      broadcastToChatTabs({
-        action: 'USAGE_REFRESH_ENDED',
-        accountIndex
-      });
-    });
-    return;
-  }
-
   if (alarm.name === 'check_gemini_usage') {
     getLocalStorage(['refreshInterval', 'customizerSettings']).then(async (result) => {
       const isUsageEnabled = result.customizerSettings?.modules?.usageTrackerEnabled !== false;
@@ -245,13 +213,17 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     return;
   }
 
-  if (alarm.name === 'check_gemini_reset') {
+  if (alarm.name === 'check_gemini_reset' || alarm.name.startsWith('check_gemini_reset:')) {
+    const alarmAccount = alarm.name.startsWith('check_gemini_reset:')
+      ? alarm.name.slice('check_gemini_reset:'.length)
+      : null;
     getLocalStorage(['customizerSettings']).then(async (result) => {
       const isUsageEnabled = result.customizerSettings?.modules?.usageTrackerEnabled !== false;
       if (isUsageEnabled) {
         const tabs = await queryGeminiTabs();
         if (tabs.length > 0) {
           await runBackgroundUsageExtraction({
+            accountIndex: alarmAccount && /^\d+$/.test(alarmAccount) ? alarmAccount : null,
             force: false,
             isReset: true,
             trigger: 'reset_alarm'

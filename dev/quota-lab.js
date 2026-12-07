@@ -84,6 +84,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function formatClockHHMM(epochMs) {
+    if (utils && typeof utils.formatClockHHMM === 'function') {
+      return utils.formatClockHHMM(epochMs);
+    }
     if (!epochMs || !Number.isFinite(epochMs)) return '';
     const d = new Date(epochMs);
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -603,6 +606,7 @@ document.addEventListener('DOMContentLoaded', () => {
   clearCooldownBtn.addEventListener('click', async () => {
     await sendLabMessage({
       action: 'DEV_QUOTA_LAB_RESET_STATS',
+      resetStats: false,
       clearCooldown: true
     });
     await refreshState();
@@ -611,13 +615,14 @@ document.addEventListener('DOMContentLoaded', () => {
   resetProgressBtn.addEventListener('click', async () => {
     await sendLabMessage({
       action: 'DEV_QUOTA_LAB_RESET_STATS',
+      resetStats: false,
       resetPromptProgress: true
     });
     await refreshState();
   });
 
   resetStatsBtn.addEventListener('click', async () => {
-    await sendLabMessage({ action: 'DEV_QUOTA_LAB_RESET_STATS' });
+    await sendLabMessage({ action: 'DEV_QUOTA_LAB_RESET_STATS', resetStats: true });
     await refreshState();
   });
 

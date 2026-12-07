@@ -139,12 +139,10 @@
               ? s.bubbles.user.bgColor
               : '#60a5fa';
         const { r, g, b } = settingsLib.parseHexRgb(accentHex);
-        const ar = Math.min(255, Math.round(r * 0.45 + b * 0.55 + 32));
-        const ag = Math.min(255, Math.round(g * 0.5 + r * 0.25 + 24));
-        const ab = Math.min(255, Math.round(b * 0.65 + g * 0.35 + 48));
+        const altRgb = settingsLib.computeCompanionRgb(r, g, b);
         const intensity = Math.min(100, Math.max(5, Number(s.chatBg?.patternIntensity) || 45)) / 100;
         previewStage.style.setProperty('--gem-bg-accent-rgb', `${r}, ${g}, ${b}`);
-        previewStage.style.setProperty('--gem-bg-accent-alt-rgb', `${ar}, ${ag}, ${ab}`);
+        previewStage.style.setProperty('--gem-bg-accent-alt-rgb', altRgb);
         previewStage.style.setProperty('--gem-bg-intensity', intensity.toFixed(2));
       } else {
         previewStage.style.removeProperty('--gem-bg-accent-rgb');

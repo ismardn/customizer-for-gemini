@@ -150,13 +150,15 @@
     if (raw === null || raw === undefined || raw === '') return 0;
     const num = Number(raw);
     if (!Number.isFinite(num) || num <= 0) return 0;
-    const pct = num <= 1 ? num * 100 : num;
-    return Math.min(100, Math.max(0, Math.round(pct)));
+    const isRatio = num <= 1;
+    const pct = isRatio ? num * 100 : num;
+    const rounded = Math.round(pct);
+    // Avoid rounding 0.996 (or 99.6%) up to 100% while quota is not yet strictly exhausted
+    if (pct < 100 && rounded >= 100) return 99;
+    return Math.min(100, Math.max(0, rounded));
   }
 
-  function extractPoolRefreshEpochMs(pool) {
-    const raw =
-      pool?.gxu?.windowRefreshesAt ?? pool?.windowRefreshesAt ?? pool?.resetsAt ?? null;
+  function parseEpochCandidate(raw) {
     if (typeof raw === 'number' && Number.isFinite(raw)) {
       return raw > 1e12 ? raw : raw * 1000;
     }
@@ -167,7 +169,34 @@
     return null;
   }
 
+  function extractPoolRefreshEpochMs(pool) {
+    if (!pool || typeof pool !== 'object') return null;
+    const directCandidates = [
+      pool.gxu?.windowRefreshesAt,
+      pool.windowRefreshesAt,
+      pool.resetsAt,
+      pool.refreshAt
+    ];
+    for (const raw of directCandidates) {
+      const parsed = parseEpochCandidate(raw);
+      if (parsed !== null) return parsed;
+    }
+    // Support non-GXU pool shapes that nest windowRefreshesAt / resetsAt in another sub-object
+    for (const val of Object.values(pool)) {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        const nested = parseEpochCandidate(
+          val.windowRefreshesAt ?? val.resetsAt ?? val.refreshAt ?? null
+        );
+        if (nested !== null) return nested;
+      }
+    }
+    return null;
+  }
+
   function formatLocalClockHHMM(epochMs) {
+    if (utils && typeof utils.formatClockHHMM === 'function') {
+      return utils.formatClockHHMM(epochMs);
+    }
     if (!epochMs || !Number.isFinite(epochMs)) return '';
     const d = new Date(epochMs);
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -184,13 +213,20 @@
     const info = extractUsageInfoObjectFromHtml(html);
     if (!info || !Array.isArray(info.pools) || info.pools.length === 0) return null;
 
+    const isOveragePool = (p) => /OVERAGE|ADDON|BONUS/i.test(String(p?.poolType || ''));
+    const eligiblePools = info.pools.filter((p) => p && typeof p === 'object' && !isOveragePool(p));
+
     const fiveHourlyPool =
-      info.pools.find((p) => String(p?.poolType || '').toUpperCase() === 'GXU_FIVE_HOURLY') ||
-      info.pools.find((p) => /FIVE_HOURLY|HOURLY|CURRENT/i.test(String(p?.poolType || '')));
+      eligiblePools.find((p) => String(p.poolType || '').toUpperCase() === 'GXU_FIVE_HOURLY') ||
+      eligiblePools.find(
+        (p) =>
+          !/WEEK|7_?D|SEVEN_DAY/i.test(String(p.poolType || '')) &&
+          /FIVE_HOUR|5_?H|HOURLY|CURRENT|ROLLING/i.test(String(p.poolType || ''))
+      );
 
     const weeklyPool =
-      info.pools.find((p) => String(p?.poolType || '').toUpperCase() === 'GXU_WEEKLY') ||
-      info.pools.find((p) => /WEEKLY/i.test(String(p?.poolType || '')));
+      eligiblePools.find((p) => String(p.poolType || '').toUpperCase() === 'GXU_WEEKLY') ||
+      eligiblePools.find((p) => /WEEK|7_?D|SEVEN_DAY/i.test(String(p.poolType || '')));
 
     if (!fiveHourlyPool && !weeklyPool) return null;
 
@@ -280,50 +316,46 @@
     }
   }
 
-  async function closeTrackedExtractionTab(tabIdToClose = null) {
-    const session = await getSessionState();
-    const targetTabId = tabIdToClose ?? session.extractionTabId;
-    const targetAccount = session.extractionAccountIndex ?? null;
-    if (targetTabId !== null && targetTabId !== undefined) {
-      try {
-        await chrome.tabs.remove(targetTabId);
-      } catch (_) {}
-    }
-    chrome.alarms.clear('cleanup_extraction_tab');
-    await setSessionState({
-      extractionLockUntil: 0,
-      extractionTabId: null,
-      extractionAccountIndex: null
-    });
-    return targetAccount;
-  }
-
-  async function commitUsageData(usageData, accountIndex, senderTabId = null) {
-    const session = await getSessionState();
+  async function commitUsageData(usageData, accountIndex) {
+    const safeAccount = /^\d+$/.test(String(accountIndex ?? '')) ? String(accountIndex) : '0';
+    const [session, prevLocal] = await Promise.all([
+      getSessionState(),
+      getLocalStorage(['last_updated_by_account'])
+    ]);
     const now = Date.now();
 
+    const nextLocalByAccount =
+      prevLocal.last_updated_by_account && typeof prevLocal.last_updated_by_account === 'object'
+        ? { ...prevLocal.last_updated_by_account }
+        : {};
+    nextLocalByAccount[safeAccount] = now;
+
     await setLocalStorage({
-      [`usage_${accountIndex}`]: usageData,
-      last_active_account: accountIndex,
-      last_updated: now
+      [`usage_${safeAccount}`]: usageData,
+      last_active_account: safeAccount,
+      last_updated: now,
+      last_updated_by_account: nextLocalByAccount
     });
 
-    scheduleResetAlarm(usageData.current);
+    scheduleResetAlarm(usageData.current, safeAccount);
 
-    if (senderTabId !== null && session.extractionTabId === senderTabId) {
-      await closeTrackedExtractionTab(senderTabId);
-    } else {
-      await setSessionState({
-        extractionLockUntil: 0,
-        extractionAccountIndex: null,
-        lastExtractionTimestamp: now
-      });
-    }
+    const nextSessionByAccount =
+      session.lastExtractionByAccount && typeof session.lastExtractionByAccount === 'object'
+        ? { ...session.lastExtractionByAccount }
+        : {};
+    nextSessionByAccount[safeAccount] = now;
+
+    await setSessionState({
+      extractionLockUntil: 0,
+      extractionAccountIndex: null,
+      lastExtractionTimestamp: now,
+      lastExtractionByAccount: nextSessionByAccount
+    });
 
     await broadcastToChatTabs({
       action: 'SYNC_USAGE_DATA',
       data: usageData,
-      accountIndex: String(accountIndex)
+      accountIndex: safeAccount
     });
   }
 
@@ -348,11 +380,18 @@
     const now = Date.now();
 
     try {
+      const targetAccount = await resolveTargetAccountIndex(accountIndex);
       const isDev = devLab ? await devLab.isDevModeEnabled() : false;
       const localKeys =
         isDev && devLab
-          ? ['last_updated', 'customizerSettings', devLab.DEV_QUOTA_SIM_KEY]
-          : ['last_updated', 'customizerSettings'];
+          ? [
+              'last_updated',
+              'last_updated_by_account',
+              'last_active_account',
+              'customizerSettings',
+              devLab.DEV_QUOTA_SIM_KEY
+            ]
+          : ['last_updated', 'last_updated_by_account', 'last_active_account', 'customizerSettings'];
       const [session, local] = await Promise.all([getSessionState(), getLocalStorage(localKeys)]);
 
       const isUsageEnabled = local.customizerSettings?.modules?.usageTrackerEnabled !== false;
@@ -361,9 +400,9 @@
           trigger,
           outcome: 'blocked',
           reason: 'disabled',
-          accountIndex: accountIndex ?? '0'
+          accountIndex: targetAccount
         });
-        return { started: false, reason: 'disabled' };
+        return { started: false, reason: 'disabled', accountIndex: targetAccount };
       }
 
       if (session.extractionLockUntil > now) {
@@ -371,26 +410,50 @@
           trigger,
           outcome: 'blocked',
           reason: 'in_progress',
-          accountIndex: accountIndex ?? '0'
+          accountIndex: targetAccount
         });
-        return { started: false, reason: 'in_progress' };
+        return { started: false, reason: 'in_progress', accountIndex: targetAccount };
       }
 
       if (!force) {
         const cooldownMs = isReset ? RESET_REFRESH_COOLDOWN_MS : EXTRACTION_COOLDOWN_MS;
-        const lastTs = Math.max(session.lastExtractionTimestamp || 0, local.last_updated || 0);
-        if (now - lastTs < cooldownMs) {
+        const sessionByAccount =
+          session.lastExtractionByAccount && typeof session.lastExtractionByAccount === 'object'
+            ? session.lastExtractionByAccount
+            : null;
+        const hasSessionMap = Boolean(sessionByAccount && Object.keys(sessionByAccount).length > 0);
+        const sessionAccountTs =
+          sessionByAccount && typeof sessionByAccount[targetAccount] === 'number'
+            ? sessionByAccount[targetAccount]
+            : !hasSessionMap &&
+                (!local.last_active_account || String(local.last_active_account) === targetAccount)
+              ? session.lastExtractionTimestamp || 0
+              : 0;
+
+        const localByAccount =
+          local.last_updated_by_account && typeof local.last_updated_by_account === 'object'
+            ? local.last_updated_by_account
+            : null;
+        const hasLocalMap = Boolean(localByAccount && Object.keys(localByAccount).length > 0);
+        const localAccountTs =
+          localByAccount && typeof localByAccount[targetAccount] === 'number'
+            ? localByAccount[targetAccount]
+            : !hasLocalMap &&
+                (!local.last_active_account || String(local.last_active_account) === targetAccount)
+              ? local.last_updated || 0
+              : 0;
+
+        const lastTs = Math.max(sessionAccountTs, localAccountTs);
+        if (lastTs > 0 && now - lastTs < cooldownMs) {
           await recordDevEvent({
             trigger,
             outcome: 'blocked',
             reason: 'cooldown',
-            accountIndex: accountIndex ?? '0'
+            accountIndex: targetAccount
           });
-          return { started: false, reason: 'cooldown' };
+          return { started: false, reason: 'cooldown', accountIndex: targetAccount };
         }
       }
-
-      const targetAccount = await resolveTargetAccountIndex(accountIndex);
 
       // Local unpacked dev-only Mock /usage Server swaps ONLY the HTTP transport;
       // the full fetch -> HTML getUsageInfo parser -> commitUsageData -> error recovery pipeline is 100% identical.
@@ -399,11 +462,17 @@
         simCfg && simCfg.enabled && typeof devLab?.fetchSimulatedUsageResponse === 'function'
       );
 
+      const nextSessionByAccount =
+        session.lastExtractionByAccount && typeof session.lastExtractionByAccount === 'object'
+          ? { ...session.lastExtractionByAccount }
+          : {};
+      nextSessionByAccount[targetAccount] = now;
+
       await setSessionState({
         extractionLockUntil: now + EXTRACTION_LOCK_TTL_MS,
-        extractionTabId: null,
         extractionAccountIndex: targetAccount,
-        lastExtractionTimestamp: now
+        lastExtractionTimestamp: now,
+        lastExtractionByAccount: nextSessionByAccount
       });
 
       broadcastToChatTabs({
@@ -435,7 +504,7 @@
         if (typeof wkPct === 'number') noteParts.push(`wk ${wkPct}%`);
         const defaultNote = noteParts.length ? `fetch (${noteParts.join(', ')})` : 'fetch';
 
-        await commitUsageData(fetchRes.usageData, targetAccount, null);
+        await commitUsageData(fetchRes.usageData, targetAccount);
         await recordDevEvent({
           trigger,
           outcome: 'started',
@@ -456,12 +525,12 @@
 
       await setSessionState({
         extractionLockUntil: 0,
-        extractionTabId: null,
         extractionAccountIndex: null
       });
       broadcastToChatTabs({
         action: 'USAGE_REFRESH_ENDED',
-        accountIndex: targetAccount
+        accountIndex: targetAccount,
+        reason: fetchRes.reason || 'fetch_failed'
       });
       await recordDevEvent({
         trigger,
@@ -549,19 +618,37 @@
       const step = advanceWeightedPromptProgress(currentProgress, effectiveThreshold);
 
       if (step.triggered) {
-        await setLocalStorage({ promptProgress: 0, promptCounter: 0 });
         const extractionRes = await runBackgroundUsageExtraction({
           accountIndex,
           force: false,
           trigger: resolved.matchedKey ? `prompt:${resolved.matchedKey}` : 'prompt'
         });
+        if (extractionRes.started) {
+          await setLocalStorage({ promptProgress: 0, promptCounter: 0 });
+          return {
+            counter: 0,
+            progress: 0,
+            threshold: effectiveThreshold,
+            isOverride: resolved.isOverride,
+            matchedKey: resolved.matchedKey,
+            triggered: true
+          };
+        }
+        // Preserve prompt progress if refresh was blocked (cooldown/in_progress) or failed
+        const retainedProgress = Math.min(0.999999, Math.max(currentProgress, 0.999999));
+        const approxCounter = Math.min(
+          effectiveThreshold,
+          Math.max(1, Math.round(retainedProgress * effectiveThreshold))
+        );
+        await setLocalStorage({ promptProgress: retainedProgress, promptCounter: approxCounter });
         return {
-          counter: 0,
-          progress: 0,
+          counter: approxCounter,
+          progress: retainedProgress,
           threshold: effectiveThreshold,
           isOverride: resolved.isOverride,
           matchedKey: resolved.matchedKey,
-          triggered: extractionRes.started
+          triggered: false,
+          reason: extractionRes.reason || ''
         };
       }
 
@@ -584,7 +671,6 @@
 
   globalRoot.GeminiQuotaEngine = {
     parseUsageInfoFromHtml,
-    closeTrackedExtractionTab,
     commitUsageData,
     runBackgroundUsageExtraction,
     handleIncrementPromptCounter

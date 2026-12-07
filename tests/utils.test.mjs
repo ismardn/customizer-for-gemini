@@ -104,6 +104,25 @@ describe('utils.js', () => {
 
     assert.equal(utils.calculateElapsedPercentageWeekly(null), null);
     assert.equal(utils.calculateElapsedPercentageWeekly({ resetTime: 'unparseable' }), null);
+
+    // B7: expired 0% windows should hide the elapsed marker (null) instead of showing 100%
+    const expiredTs = fixedNow.getTime() - 60000;
+    assert.equal(
+      utils.calculateElapsedPercentage5h({ percentage: 0, resetsAtEpochMs: expiredTs }),
+      null
+    );
+    assert.equal(
+      utils.calculateElapsedPercentage5h({ percentage: 45, resetsAtEpochMs: expiredTs }),
+      100
+    );
+    assert.equal(
+      utils.calculateElapsedPercentageWeekly({ percentage: 0, resetsAtEpochMs: expiredTs }),
+      null
+    );
+    assert.equal(
+      utils.calculateElapsedPercentageWeekly({ percentage: 25, resetsAtEpochMs: expiredTs }),
+      100
+    );
   });
 
   it('detects active account index from location pathname or <base> fallback', (t) => {
@@ -127,6 +146,11 @@ describe('utils.js', () => {
       location: { href: 'https://gemini.google.com/app', pathname: '/app', search: '' }
     });
     assert.equal(defaultZero.getActiveAccountIndex(), '0');
+
+    // B6: extractAccountIndexFromUrl maps Gemini /app without /u/N to '0', not null
+    assert.equal(defaultZero.extractAccountIndexFromUrl('https://gemini.google.com/app'), '0');
+    assert.equal(defaultZero.extractAccountIndexFromUrl('https://gemini.google.com/u/3/app'), '3');
+    assert.equal(defaultZero.extractAccountIndexFromUrl('https://example.com/foo'), null);
   });
 
   it('debounce() coalesces rapid calls and supports cancel()', async (t) => {

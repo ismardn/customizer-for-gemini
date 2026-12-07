@@ -44,9 +44,16 @@
     let pendingSaveWrite = null;
 
     function extractAccountIndexFromUrl(url) {
-      if (!url) return null;
-      const match = String(url).match(/\/u\/(\d+)/);
-      return match ? match[1] : null;
+      if (utils && typeof utils.extractAccountIndexFromUrl === 'function') {
+        return utils.extractAccountIndexFromUrl(url);
+      }
+      if (!url || typeof url !== 'string') return null;
+      const match = url.match(/\/u\/(\d+)(?:\/|\?|#|$)/);
+      if (match) return match[1];
+      if (/^https?:\/\/gemini\.google\.com(?:\/|\?|#|$)/i.test(url.trim())) {
+        return '0';
+      }
+      return null;
     }
 
     /**
@@ -282,8 +289,8 @@
         state.currentSettings.sidebarCleanup = {
           hideNotebooks: true,
           hideExtraNav: true,
-          hideActivity: true,
-          hideLocation: true
+          hideActivity: false,
+          hideLocation: false
         };
       }
       return state.currentSettings.sidebarCleanup;

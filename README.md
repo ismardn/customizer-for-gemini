@@ -25,7 +25,7 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 
 ### 2. Usage Quota Tracker (`Quota` menu)
 - **Sidebar & Collapsed Header Integration**: Progress bar with elapsed-time pacing needle when the sidebar is open, or a compact circular gauge when collapsed.
-- **Detailed Modal & Auto-Refresh**: 5-hour rolling window, weekly limit, configurable interval & prompt-count triggers (with optional per-model prompt frequency overrides using weighted cumulative progress), and automatic reset refresh via a short-lived background tab (no security headers stripped).
+- **Detailed Modal & Auto-Refresh**: 5-hour rolling window, weekly limit, configurable interval & prompt-count triggers (with optional per-model prompt frequency overrides using weighted cumulative progress), and automatic reset refresh via a silent authenticated `fetch()` of Gemini's `/usage` page (zero background tabs opened, no security headers stripped).
 
 ### 3. Dynamic Model & Thinking Level Switcher (`Models` menu)
 - **URL GET Parameter (`?model=...`)**: Pass `?model=pro_high`, `?model=flash`, `?model=auto` (or `?model=pro&thinking=high`) in any Gemini link or bookmark to automatically select the matching model and thinking level on load — the parameter is then cleanly stripped from the address bar.

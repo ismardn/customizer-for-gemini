@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 9;
+  const CONTENT_VERSION = 10;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -170,7 +170,20 @@
           trigger: trigger || (force ? 'manual' : isReset ? 'content_reset' : 'content')
         },
         (response) => {
-          if (chrome.runtime.lastError || !response || !response.started) {
+          const runtimeErr = chrome.runtime.lastError;
+          if (runtimeErr || !response || !response.started) {
+            isExtractionInProgress = false;
+            setSidebarRefreshSpinning(false);
+            usageModal.setRefreshSpinning(false);
+            if (force && typeof utils.showToast === 'function') {
+              const errMsg =
+                typeof utils.formatUsageRefreshError === 'function'
+                  ? utils.formatUsageRefreshError(runtimeErr ? 'fetch_error' : response?.reason)
+                  : 'Could not refresh Gemini quota.';
+              utils.showToast(errMsg, { variant: 'error', duration: 3500 });
+            }
+          } else if (response.mode === 'fetch') {
+            // Silent fetch completes and broadcasts SYNC_USAGE_DATA before sendResponse fires
             isExtractionInProgress = false;
             setSidebarRefreshSpinning(false);
             usageModal.setRefreshSpinning(false);
@@ -708,6 +721,11 @@
 
   function stopUsageTrackerRuntime() {
     usageModal.dismiss();
+    isExtractionInProgress = false;
+    isPromptGenerating = false;
+    promptStartModelInfo = null;
+    setSidebarRefreshSpinning(false);
+    usageModal.setRefreshSpinning(false);
     if (countdownIntervalId) {
       clearInterval(countdownIntervalId);
       countdownIntervalId = null;
@@ -720,6 +738,26 @@
       clearTimeout(bootRefreshTimerId);
       bootRefreshTimerId = null;
     }
+    if (promptEvalTimer) {
+      clearTimeout(promptEvalTimer);
+      promptEvalTimer = null;
+    }
+    if (mountDebounceTimer) {
+      clearTimeout(mountDebounceTimer);
+      mountDebounceTimer = null;
+    }
+    if (resetRefreshTimeoutId) {
+      clearTimeout(resetRefreshTimeoutId);
+      resetRefreshTimeoutId = null;
+    }
+    if (sidebarSpinTimer) {
+      clearTimeout(sidebarSpinTimer);
+      sidebarSpinTimer = null;
+    }
+    if (sidebarSyncRafId !== null) {
+      cancelAnimationFrame(sidebarSyncRafId);
+      sidebarSyncRafId = null;
+    }
     if (sidebarClassObserver) {
       sidebarClassObserver.disconnect();
       sidebarClassObserver = null;
@@ -730,6 +768,42 @@
       observedInputContainer = null;
     }
     synchronizeSidebarWidgetVisibility();
+  }
+
+  function scheduleInitialOrStaleRefresh(storageResult = null, delayMs = 3000) {
+    const evaluate = (res) => {
+      if (tornDown || !isUsageTrackerEnabled || !res) return;
+      const accountKey = `usage_${activeAccountIndex}`;
+      const savedAccountUsage = res[accountKey] || null;
+      const savedTs = savedAccountUsage?.timestamp || 0;
+      const ageMs = savedTs ? Date.now() - savedTs : Infinity;
+      const refreshIntervalMin = parseInt(res.refreshInterval, 10) || 0;
+      const intervalStaleMs =
+        refreshIntervalMin > 0 ? refreshIntervalMin * 60 * 1000 : 5 * 3600 * 1000;
+
+      if (!savedAccountUsage || ageMs >= intervalStaleMs) {
+        if (bootRefreshTimerId) {
+          clearTimeout(bootRefreshTimerId);
+          bootRefreshTimerId = null;
+        }
+        bootRefreshTimerId = setTimeout(() => {
+          bootRefreshTimerId = null;
+          if (!tornDown && isUsageTrackerEnabled) {
+            requestUsageRefresh({ force: false, trigger: 'boot' });
+          }
+        }, delayMs);
+      }
+    };
+
+    if (storageResult) {
+      evaluate(storageResult);
+      return;
+    }
+    const accountKey = `usage_${activeAccountIndex}`;
+    chrome.storage.local.get(['refreshInterval', accountKey], (res) => {
+      if (chrome.runtime.lastError || !res) return;
+      evaluate(res);
+    });
   }
 
   function onStorageChanged(changes, areaName) {
@@ -745,6 +819,7 @@
           stopUsageTrackerRuntime();
         } else {
           startUsageTrackerRuntime();
+          scheduleInitialOrStaleRefresh(null, 500);
         }
       }
     }
@@ -815,11 +890,9 @@
     tornDown = true;
     stopUsageTrackerRuntime();
     usageModal.teardown();
-    if (promptEvalTimer) clearTimeout(promptEvalTimer);
-    if (mountDebounceTimer) clearTimeout(mountDebounceTimer);
-    if (resetRefreshTimeoutId) clearTimeout(resetRefreshTimeoutId);
-    if (sidebarSpinTimer) clearTimeout(sidebarSpinTimer);
-    if (sidebarSyncRafId !== null) cancelAnimationFrame(sidebarSyncRafId);
+    document.getElementById('gem-usage-sidebar-widget')?.remove();
+    document.getElementById('gem-usage-circle-widget')?.remove();
+    document.documentElement?.removeAttribute('data-gem-sidebar-open');
     if (onWindowResize.cancel) onWindowResize.cancel();
     if (unsubscribeSpaNav) unsubscribeSpaNav();
     chrome.storage.onChanged.removeListener(onStorageChanged);
@@ -846,22 +919,7 @@
         }
 
         startUsageTrackerRuntime();
-
-        const savedAccountUsage = storageResult[accountKey] || null;
-        const savedTs = savedAccountUsage?.timestamp || 0;
-        const ageMs = savedTs ? Date.now() - savedTs : Infinity;
-        const refreshIntervalMin = parseInt(storageResult.refreshInterval, 10) || 0;
-        const intervalStaleMs =
-          refreshIntervalMin > 0 ? refreshIntervalMin * 60 * 1000 : 5 * 3600 * 1000;
-
-        if (!savedAccountUsage || ageMs >= intervalStaleMs) {
-          bootRefreshTimerId = setTimeout(() => {
-            bootRefreshTimerId = null;
-            if (!tornDown && isUsageTrackerEnabled) {
-              requestUsageRefresh({ force: false, trigger: 'boot' });
-            }
-          }, 3000);
-        }
+        scheduleInitialOrStaleRefresh(storageResult, 3000);
       }
     );
   }

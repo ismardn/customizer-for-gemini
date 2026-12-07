@@ -57,6 +57,9 @@
     const resetAllBtn = document.getElementById('reset-all-btn');
 
     function getFolderSyncStorage() {
+      if (ctx.foldersCommon && typeof ctx.foldersCommon.getFolderStorage === 'function') {
+        return ctx.foldersCommon.getFolderStorage();
+      }
       return chrome.storage && chrome.storage.sync ? chrome.storage.sync : chrome.storage.local;
     }
 
@@ -75,8 +78,8 @@
       const sbCfg = s.sidebarCleanup || {
         hideNotebooks: true,
         hideExtraNav: true,
-        hideActivity: true,
-        hideLocation: true
+        hideActivity: false,
+        hideLocation: false
       };
 
       modBubblesEnabledInput.checked = bubblesEnabled;
@@ -129,8 +132,8 @@
       if (modSidebarCleanupInput) modSidebarCleanupInput.checked = sidebarCleanupEnabled;
       if (sbHideNotebooksInput) sbHideNotebooksInput.checked = sbCfg.hideNotebooks !== false;
       if (sbHideExtraNavInput) sbHideExtraNavInput.checked = sbCfg.hideExtraNav !== false;
-      if (sbHideActivityInput) sbHideActivityInput.checked = sbCfg.hideActivity !== false;
-      if (sbHideLocationInput) sbHideLocationInput.checked = sbCfg.hideLocation !== false;
+      if (sbHideActivityInput) sbHideActivityInput.checked = Boolean(sbCfg.hideActivity);
+      if (sbHideLocationInput) sbHideLocationInput.checked = Boolean(sbCfg.hideLocation);
       if (sidebarCleanupOptionsEl) {
         sidebarCleanupOptionsEl.style.opacity = sidebarCleanupEnabled ? '1' : '0.48';
       }

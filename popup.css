@@ -1081,6 +1081,23 @@ select.compact-select {
   color: var(--text-muted);
 }
 
+.quota-refresh-status {
+  display: none;
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.quota-refresh-status.visible {
+  display: block;
+}
+
+.quota-refresh-status.is-error {
+  color: #f87171;
+}
+
 /* Quick Switcher Pills Builder */
 #quick-pills-controls.is-disabled {
   opacity: 0.55;

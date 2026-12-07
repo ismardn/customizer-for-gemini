@@ -26,21 +26,25 @@
     let isConvContextMenuOpen = false;
 
     function positionFloatingMenu(menu, clientX, clientY) {
+      if (utils && typeof utils.positionFloatingMenu === 'function') {
+        utils.positionFloatingMenu(menu, clientX, clientY);
+        return;
+      }
       menu.classList.remove('visible');
       menu.style.left = `${clientX}px`;
       menu.style.top = `${clientY}px`;
       menu.style.display = 'block';
-
-      const rect = menu.getBoundingClientRect();
-      const margin = 8;
-      const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
-      const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
-      menu.style.left = `${Math.min(Math.max(margin, clientX), maxLeft)}px`;
-      menu.style.top = `${Math.min(Math.max(margin, clientY), maxTop)}px`;
-
       requestAnimationFrame(() => {
         menu.classList.add('visible');
       });
+    }
+
+    function notifyCloseOtherMenus() {
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(
+          new CustomEvent('gem-close-context-menus', { detail: { source: 'forker' } })
+        );
+      }
     }
 
     function hideContextMenu() {
@@ -339,11 +343,7 @@
 
     function showContextMenu(clientX, clientY) {
       hideConvContextMenu();
-      const folderCtx = document.getElementById('gem-folder-context-menu');
-      if (folderCtx) {
-        folderCtx.classList.remove('visible');
-        folderCtx.style.display = 'none';
-      }
+      notifyCloseOtherMenus();
       const menu = ensureContextMenuDom();
       const copySelBtn = menu.querySelector('#gem-ctx-copy-selection-action');
       const copyLabel = menu.querySelector('#gem-ctx-copy-label');
@@ -466,13 +466,7 @@
 
     function showConvContextMenu(clientX, clientY) {
       hideContextMenu();
-      for (const id of ['gem-folder-picker', 'gem-folder-context-menu']) {
-        const other = document.getElementById(id);
-        if (other) {
-          other.classList.remove('visible');
-          other.style.display = 'none';
-        }
-      }
+      notifyCloseOtherMenus();
       const menu = ensureConvContextMenuDom();
       positionFloatingMenu(menu, clientX, clientY);
       isConvContextMenuOpen = true;
@@ -566,11 +560,18 @@
       if (isConvContextMenuOpen) hideConvContextMenu();
     }
 
+    function onExternalCloseMenus(e) {
+      if (e?.detail?.source === 'forker') return;
+      if (isContextMenuOpen) hideContextMenu();
+      if (isConvContextMenuOpen) hideConvContextMenu();
+    }
+
     document.addEventListener('contextmenu', onContextMenu, true);
     document.addEventListener('pointerdown', onDocumentPointerDown, true);
     document.addEventListener('scroll', onDismissAll, { capture: true, passive: true });
     window.addEventListener('blur', onDismissAll);
     window.addEventListener('resize', onDismissAll);
+    window.addEventListener('gem-close-context-menus', onExternalCloseMenus);
 
     return {
       resolveTargetModelResponse,
@@ -589,6 +590,7 @@
         document.removeEventListener('scroll', onDismissAll, true);
         window.removeEventListener('blur', onDismissAll);
         window.removeEventListener('resize', onDismissAll);
+        window.removeEventListener('gem-close-context-menus', onExternalCloseMenus);
         hideContextMenu();
         hideConvContextMenu();
         if (contextMenuEl) contextMenuEl.remove();

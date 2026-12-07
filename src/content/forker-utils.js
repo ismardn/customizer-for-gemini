@@ -493,12 +493,23 @@
   }
 
   function findNativeRenameDialog(convItem) {
+    const utils = globalRoot.GeminiCustomizerUtils;
     const dialogs = document.querySelectorAll(
       'mat-dialog-container, [role="dialog"], [aria-modal="true"], dialog[open], edit-title-dialog'
     );
     for (const dialog of dialogs) {
-      if (dialog.id === 'gem-usage-modal' || dialog.id === 'gem-fork-rename-modal') continue;
-      if (dialog.closest('#gem-usage-modal-backdrop, #gem-fork-rename-backdrop')) continue;
+      if (
+        utils?.isExtensionDialog
+          ? utils.isExtensionDialog(dialog)
+          : Boolean(
+              dialog.closest?.(
+                '[data-gem-ext-dialog="true"], #gem-usage-modal-backdrop, #gem-fork-rename-backdrop, #gem-folder-modal-backdrop, #gem-folder-delete-backdrop'
+              )
+            )
+      ) {
+        continue;
+      }
+      if (utils?.isDialogElementVisible && !utils.isDialogElementVisible(dialog)) continue;
       const input = dialog.querySelector(
         'input[data-test-id="edit-title-input"], input[type="text"], input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]), textarea'
       );

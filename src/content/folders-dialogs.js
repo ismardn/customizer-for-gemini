@@ -134,8 +134,9 @@
 
       backdrop = document.createElement('div');
       backdrop.id = 'gem-folder-modal-backdrop';
+      backdrop.setAttribute('data-gem-ext-dialog', 'true');
       backdrop.innerHTML = `
-        <div id="gem-folder-modal" role="dialog" aria-modal="true" aria-labelledby="gem-folder-modal-title">
+        <div id="gem-folder-modal" data-gem-ext-dialog="true" role="dialog" aria-modal="true" aria-labelledby="gem-folder-modal-title">
           <div class="gem-modal-header">
             <div class="gem-fork-modal-title-group">
               <span class="gem-modal-title" id="gem-folder-modal-title"></span>
@@ -327,32 +328,27 @@
 
     function showFolderContextMenu(folderId, clientX, clientY) {
       hideFolderPicker();
-      for (const id of ['gem-conv-context-menu', 'gem-fork-context-menu']) {
-        const other = document.getElementById(id);
-        if (other) {
-          other.classList.remove('visible');
-          other.style.display = 'none';
-        }
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(
+          new CustomEvent('gem-close-context-menus', { detail: { source: 'folders' } })
+        );
       }
 
       const menu = ensureFolderContextMenu();
       folderCtxFolderId = folderId;
 
-      menu.classList.remove('visible');
-      menu.style.left = `${clientX}px`;
-      menu.style.top = `${clientY}px`;
-      menu.style.display = 'block';
-
-      const rect = menu.getBoundingClientRect();
-      const margin = 8;
-      const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
-      const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
-      menu.style.left = `${Math.min(Math.max(margin, clientX), maxLeft)}px`;
-      menu.style.top = `${Math.min(Math.max(margin, clientY), maxTop)}px`;
-
-      requestAnimationFrame(() => {
-        menu.classList.add('visible');
-      });
+      const utils = globalRoot.GeminiCustomizerUtils;
+      if (utils && typeof utils.positionFloatingMenu === 'function') {
+        utils.positionFloatingMenu(menu, clientX, clientY);
+      } else {
+        menu.classList.remove('visible');
+        menu.style.left = `${clientX}px`;
+        menu.style.top = `${clientY}px`;
+        menu.style.display = 'block';
+        requestAnimationFrame(() => {
+          menu.classList.add('visible');
+        });
+      }
     }
 
     function hideFolderContextMenu() {
@@ -370,8 +366,9 @@
 
       backdrop = document.createElement('div');
       backdrop.id = 'gem-folder-delete-backdrop';
+      backdrop.setAttribute('data-gem-ext-dialog', 'true');
       backdrop.innerHTML = `
-        <div id="gem-folder-delete-modal" role="dialog" aria-modal="true" aria-labelledby="gem-folder-delete-title">
+        <div id="gem-folder-delete-modal" data-gem-ext-dialog="true" role="dialog" aria-modal="true" aria-labelledby="gem-folder-delete-title">
           <div class="gem-modal-header">
             <div class="gem-delete-modal-title-group">
               <span class="gem-delete-modal-icon-badge" aria-hidden="true">
@@ -482,7 +479,20 @@
       return true;
     }
 
+    function onExternalCloseMenus(e) {
+      if (e?.detail?.source === 'folders') return;
+      hideFolderPicker();
+      hideFolderContextMenu();
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('gem-close-context-menus', onExternalCloseMenus);
+    }
+
     function teardown() {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('gem-close-context-menus', onExternalCloseMenus);
+      }
       if (modalFocusTimerId) {
         clearTimeout(modalFocusTimerId);
         modalFocusTimerId = null;

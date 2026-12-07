@@ -49,14 +49,6 @@
     return { color: chatBgConfig.color || '#0f0f0f' };
   }
 
-  function computeCompanionRgb(r, g, b) {
-    // Rotate hue subtly toward an analogous companion accent for dual-tone glows (aurora / horizon)
-    const ar = Math.min(255, Math.round(r * 0.45 + b * 0.55 + 32));
-    const ag = Math.min(255, Math.round(g * 0.5 + r * 0.25 + 24));
-    const ab = Math.min(255, Math.round(b * 0.65 + g * 0.35 + 48));
-    return `${ar}, ${ag}, ${ab}`;
-  }
-
   function computeBgPatternStyle(settings, masterEnabled) {
     const chatBg = settings?.chatBg;
     if (!masterEnabled || !chatBg || !chatBg.pattern || chatBg.pattern === 'none') {
@@ -73,7 +65,7 @@
     return {
       pattern: chatBg.pattern,
       accentRgb: `${r}, ${g}, ${b}`,
-      accentAltRgb: computeCompanionRgb(r, g, b),
+      accentAltRgb: settingsLib.computeCompanionRgb(r, g, b),
       intensity: +(intensityPct / 100).toFixed(2),
       animate: Boolean(chatBg.patternAnimate)
     };
@@ -636,8 +628,8 @@
     const sbCfg = settings.sidebarCleanup || {};
     const hideNotebooks = sbMaster && sbCfg.hideNotebooks !== false;
     const hideExtra = sbMaster && sbCfg.hideExtraNav !== false;
-    const hideActivity = sbMaster && sbCfg.hideActivity !== false;
-    const hideLocation = sbMaster && sbCfg.hideLocation !== false;
+    const hideActivity = sbMaster && Boolean(sbCfg.hideActivity);
+    const hideLocation = sbMaster && Boolean(sbCfg.hideLocation);
 
     root.setAttribute('data-gem-hide-sb-notebooks', hideNotebooks ? 'true' : 'false');
     root.setAttribute('data-gem-hide-sb-extra', hideExtra ? 'true' : 'false');

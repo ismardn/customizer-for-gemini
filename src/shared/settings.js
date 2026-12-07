@@ -33,8 +33,8 @@
     sidebarCleanup: {
       hideNotebooks: true,
       hideExtraNav: true,
-      hideActivity: true,
-      hideLocation: true
+      hideActivity: false,
+      hideLocation: false
     },
     fork: {
       autoRenameModal: true,
@@ -402,6 +402,14 @@
     };
   }
 
+  function computeCompanionRgb(r, g, b) {
+    // Rotate hue subtly toward an analogous companion accent for dual-tone glows (aurora / horizon)
+    const ar = Math.min(255, Math.round(r * 0.45 + b * 0.55 + 32));
+    const ag = Math.min(255, Math.round(g * 0.5 + r * 0.25 + 24));
+    const ab = Math.min(255, Math.round(b * 0.65 + g * 0.35 + 48));
+    return `${ar}, ${ag}, ${ab}`;
+  }
+
   function hexToRgba(hex, opacityPct) {
     const { r, g, b } = parseHexRgb(hex);
     const clamped = Math.min(100, Math.max(0, Number(opacityPct) || 0));
@@ -449,6 +457,7 @@
     cloneDefaults,
     mergeSettings,
     parseHexRgb,
+    computeCompanionRgb,
     hexToRgba,
     resolveBorderColor,
     resolveTextColor

@@ -36,8 +36,14 @@
           nativeProgressElement.getAttribute('aria-valuemax') ??
           nativeProgressElement.getAttribute('max');
         const parsedMax = rawMax !== null && rawMax !== '' ? parseFloat(rawMax) : NaN;
+        const isNativeProgressWithoutAria =
+          String(nativeProgressElement.tagName || '').toLowerCase() === 'progress' &&
+          nativeProgressElement.getAttribute('aria-valuenow') === null;
         if (!isNaN(parsedMax) && parsedMax > 0) {
           pct = Math.round((parsedNumeric / parsedMax) * 100);
+        } else if (isNativeProgressWithoutAria && parsedNumeric >= 0 && parsedNumeric <= 1) {
+          // HTML <progress> defaults to max=1 when the max attribute is omitted
+          pct = Math.round(parsedNumeric * 100);
         } else if (parsedNumeric > 0 && parsedNumeric < 1) {
           pct = Math.round(parsedNumeric * 100);
         } else {

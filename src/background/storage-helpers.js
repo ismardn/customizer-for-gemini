@@ -15,9 +15,9 @@
   // Fallback in-memory session state when chrome.storage.session is unavailable
   const memorySessionState = {
     extractionLockUntil: 0,
-    extractionTabId: null,
     extractionAccountIndex: null,
-    lastExtractionTimestamp: 0
+    lastExtractionTimestamp: 0,
+    lastExtractionByAccount: {}
   };
 
   function ensureSessionStorageAccessLevel() {
@@ -41,26 +41,35 @@
         chrome.storage.session.get(
           [
             'extractionLockUntil',
-            'extractionTabId',
             'extractionAccountIndex',
-            'lastExtractionTimestamp'
+            'lastExtractionTimestamp',
+            'lastExtractionByAccount'
           ],
           (res) => {
             if (chrome.runtime.lastError || !res) {
-              resolve({ ...memorySessionState });
+              resolve({
+                ...memorySessionState,
+                lastExtractionByAccount: { ...memorySessionState.lastExtractionByAccount }
+              });
               return;
             }
             resolve({
               extractionLockUntil: res.extractionLockUntil || 0,
-              extractionTabId: res.extractionTabId ?? null,
               extractionAccountIndex: res.extractionAccountIndex ?? null,
-              lastExtractionTimestamp: res.lastExtractionTimestamp || 0
+              lastExtractionTimestamp: res.lastExtractionTimestamp || 0,
+              lastExtractionByAccount:
+                res.lastExtractionByAccount && typeof res.lastExtractionByAccount === 'object'
+                  ? { ...res.lastExtractionByAccount }
+                  : {}
             });
           }
         );
         return;
       }
-      resolve({ ...memorySessionState });
+      resolve({
+        ...memorySessionState,
+        lastExtractionByAccount: { ...memorySessionState.lastExtractionByAccount }
+      });
     });
   }
 
@@ -112,9 +121,16 @@
   }
 
   function extractAccountIndexFromUrl(url) {
-    if (!url) return null;
-    const match = String(url).match(/\/u\/(\d+)/);
-    return match ? match[1] : null;
+    if (utils && typeof utils.extractAccountIndexFromUrl === 'function') {
+      return utils.extractAccountIndexFromUrl(url);
+    }
+    if (!url || typeof url !== 'string') return null;
+    const match = url.match(/\/u\/(\d+)(?:\/|\?|#|$)/);
+    if (match) return match[1];
+    if (/^https?:\/\/gemini\.google\.com(?:\/|\?|#|$)/i.test(url.trim())) {
+      return '0';
+    }
+    return null;
   }
 
   async function resolveTargetAccountIndex(preferredAccountIndex = null) {
@@ -138,12 +154,12 @@
       );
     });
     const fromFocused = extractAccountIndexFromUrl(focusedTabs[0]?.url);
-    if (fromFocused) return fromFocused;
+    if (fromFocused !== null) return fromFocused;
 
     const tabs = await queryGeminiTabs();
     const activeTab = tabs.find((t) => t.active) || tabs[0];
     const fromTab = extractAccountIndexFromUrl(activeTab?.url);
-    if (fromTab) return fromTab;
+    if (fromTab !== null) return fromTab;
 
     const local = await getLocalStorage(['last_active_account']);
     return local.last_active_account || '0';
@@ -170,13 +186,19 @@
     });
   }
 
-  function scheduleResetAlarm(currentMetrics) {
+  function scheduleResetAlarm(currentMetrics, accountIndex = '0') {
+    const safeAccount = /^\d+$/.test(String(accountIndex ?? '')) ? String(accountIndex) : '0';
+    const alarmName = `check_gemini_reset:${safeAccount}`;
+    // Clear legacy unscoped alarm if present
     chrome.alarms.clear('check_gemini_reset', () => {
+      void chrome.runtime.lastError;
+    });
+    chrome.alarms.clear(alarmName, () => {
       if (!currentMetrics) return;
       const epochMs = calculateResetEpochMs(currentMetrics);
       const now = Date.now();
       if (epochMs && epochMs > now) {
-        chrome.alarms.create('check_gemini_reset', {
+        chrome.alarms.create(alarmName, {
           when: epochMs + 2000
         });
       }
