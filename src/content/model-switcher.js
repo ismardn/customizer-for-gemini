@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 22;
+  const MODEL_SWITCHER_VERSION = 23;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -97,9 +97,18 @@
   let unsubscribeSpaNav = null;
   let userSwitchVerifyTimer = null;
   let newChatApplyTimer = null;
+  let defaultVerifyTimer = null;
   let bootTimeoutId = null;
   let lastUserMenuItemClickTs = 0;
+  let lastManualSwitchTs = 0;
   let tornDown = false;
+
+  function cancelDefaultVerifyTimer() {
+    if (defaultVerifyTimer) {
+      clearTimeout(defaultVerifyTimer);
+      defaultVerifyTimer = null;
+    }
+  }
 
   function beginOperationLock() {
     isOperationRunning = true;
@@ -134,7 +143,7 @@
     : () => null;
 
   function isNewChatPathname(pathname = window.location.pathname) {
-    return /^\/(?:u\/\d+\/)?app\/?$/.test(pathname);
+    return /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(pathname);
   }
 
   function isChatRoutePathname(pathname = window.location.pathname) {
@@ -431,35 +440,57 @@
 
   async function applyTargetModel({ modelQuery = '', levelQuery = '', source = 'url' }) {
     if (!modelQuery && !levelQuery) return { ok: true, skipped: true };
+    if (source === 'manual' || source === 'url') {
+      lastManualSwitchTs = Date.now();
+      cancelDefaultVerifyTimer();
+    }
     if (isOperationRunning) {
       await waitForOperationLock(3000);
       if (isOperationRunning) return { ok: false, error: 'Model switcher busy.' };
     }
 
-    const modeBtn = await waitForCondition(() => findModeSwitcherButton(), 8000, 100, {
+    let modeBtn = await waitForCondition(() => findModeSwitcherButton(), 8000, 100, {
       root: getComposerWaitRoot()
     });
     if (!modeBtn) {
       return { ok: false, error: 'Model selector button not found.' };
     }
 
+    if (source === 'default' && !getCurrentButtonLabel(modeBtn)) {
+      await waitForCondition(
+        () => {
+          const liveBtn =
+            modeBtn.isConnected === false ? findModeSwitcherButton() || modeBtn : modeBtn;
+          return Boolean(getCurrentButtonLabel(liveBtn));
+        },
+        1200,
+        50,
+        { root: getComposerWaitRoot() }
+      );
+      const refreshedBtn = findModeSwitcherButton();
+      if (refreshedBtn) modeBtn = refreshedBtn;
+    }
+
     const prevFocus = captureEditableFocus();
 
     if (source === 'default') {
+      const userHasTyped = Boolean(
+        prevFocus && (prevFocus.value || prevFocus.innerText || '').trim().length > 0
+      );
+      if (userHasTyped) {
+        return { ok: true, skipped: true, reason: 'user_typed' };
+      }
       const hasOpenUi =
         isNativeDialogOpen() ||
         modeBtn.getAttribute('aria-expanded') === 'true' ||
         Boolean(findOpenModeMenu(modeBtn)) ||
         Boolean(
           document.querySelector(
-            '.cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"]'
+            '.cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"] [role="menu"], gem-menu[data-visible="true"]'
           )
         );
-      const userHasTyped = Boolean(
-        prevFocus && (prevFocus.value || prevFocus.innerText || '').trim().length > 0
-      );
-      if (hasOpenUi || userHasTyped) {
-        return { ok: true, skipped: true };
+      if (hasOpenUi) {
+        return { ok: true, skipped: true, reason: 'open_ui' };
       }
     }
 
@@ -470,11 +501,23 @@
 
     try {
       let modeMenu = await openModeMenu(modeBtn);
+      if (!modeMenu && source === 'default') {
+        await sleep(220);
+        const refreshedBtn = findModeSwitcherButton();
+        if (refreshedBtn) modeBtn = refreshedBtn;
+        modeMenu = await openModeMenu(modeBtn);
+      }
       if (!modeMenu) {
         return { ok: false, error: 'Could not open model menu.' };
       }
 
       let modelOptions = extractModeItems(modeMenu);
+      if (modelOptions.length === 0) {
+        await waitForCondition(() => extractModeItems(modeMenu).length > 0, 400, 20, {
+          root: modeMenu
+        });
+        modelOptions = extractModeItems(modeMenu);
+      }
       const { modelQuery: resolvedModelQuery, levelQuery: resolvedLevelQuery } =
         splitModelAndLevelQuery(modelQuery, levelQuery, modelOptions);
 
@@ -537,7 +580,7 @@
         if (modeMenu) {
           thinkingTrigger = await waitForCondition(
             () => findThinkingTrigger(modeMenu),
-            350,
+            500,
             16,
             { root: modeMenu }
           );
@@ -548,7 +591,7 @@
               modelOptions = extractModeItems(modeMenu);
               thinkingTrigger = await waitForCondition(
                 () => findThinkingTrigger(modeMenu),
-                350,
+                500,
                 16,
                 { root: modeMenu }
               );
@@ -633,7 +676,7 @@
         levelChanged
       });
 
-      return { ok: true, modelChanged, levelChanged, catalog };
+      return { ok: true, modelChanged, levelChanged, catalog, chosenModel, btnLabel };
     } catch (err) {
       console.error('[Customizer for Gemini] Failed to apply model:', err);
       return { ok: false, error: 'Failed to switch model.' };
@@ -678,6 +721,7 @@
 
     periodicGuard.armPeriodicAudioMute(1800);
     lastUserMenuItemClickTs = Date.now();
+    cancelDefaultVerifyTimer();
     periodicGuard.attachObserver();
 
     const modeBtn = findModeSwitcherButton();
@@ -807,33 +851,98 @@
       (isInitialBoot || prevPathname !== window.location.pathname);
 
     if (hasDefault && enteredNewChat) {
-      const sig = `default|${window.location.pathname}|${switcherSettings.defaultModel}|${switcherSettings.defaultThinkingLevel}`;
-      if (lastAppliedRouteSignature !== sig) {
-        lastAppliedRouteSignature = sig;
-        await applyTargetModel({
-          modelQuery: switcherSettings.defaultModel,
-          levelQuery: switcherSettings.defaultThinkingLevel,
-          source: 'default'
-        });
+      await applyDefaultModelForNewChat({ allowVerifyRetry: true });
+    }
+  }
+
+  function doesButtonLabelMatchExpected(liveBtnLabel, expectedModelOpt, expectedBtnLabel) {
+    const cleanLive = cleanText(liveBtnLabel);
+    if (!cleanLive) return true;
+    if (expectedBtnLabel && normalizeText(cleanLive) === normalizeText(expectedBtnLabel)) {
+      return true;
+    }
+    if (expectedModelOpt) {
+      const matched = matchButtonLabelToCatalog(cleanLive);
+      if (matched) {
+        if (expectedModelOpt.modeId && matched.modeId === expectedModelOpt.modeId) return true;
+        if (expectedModelOpt.slug && matched.slug === expectedModelOpt.slug) return true;
+        return false;
+      }
+      if (matcher.scoreModelMatch(cleanLive, { ...expectedModelOpt, isLocked: false }) >= 500) {
+        return true;
       }
     }
+    return false;
+  }
+
+  async function applyDefaultModelForNewChat({ allowVerifyRetry = true } = {}) {
+    if (tornDown || !switcherSettings.enabled) return;
+    if (!switcherSettings.defaultModel && !switcherSettings.defaultThinkingLevel) return;
+    if (!isNewChatPathname(window.location.pathname)) return;
+
+    const sig = `default|${window.location.pathname}|${switcherSettings.defaultModel}|${switcherSettings.defaultThinkingLevel}`;
+    if (allowVerifyRetry && lastAppliedRouteSignature === sig) return;
+
+    cancelDefaultVerifyTimer();
+    const attemptStartedAt = Date.now();
+    const result = await applyTargetModel({
+      modelQuery: switcherSettings.defaultModel,
+      levelQuery: switcherSettings.defaultThinkingLevel,
+      source: 'default'
+    });
+
+    if (tornDown || !isNewChatPathname(window.location.pathname)) return;
+
+    if (result?.ok && !result.skipped) {
+      lastAppliedRouteSignature = sig;
+    }
+
+    if (!allowVerifyRetry || result?.reason === 'user_typed') return;
+
+    const verifyDelayMs = result?.ok && !result.skipped ? 750 : 650;
+    const expectedModel = result?.chosenModel || null;
+    const expectedBtnLabel = result?.btnLabel || '';
+
+    defaultVerifyTimer = setTimeout(async () => {
+      defaultVerifyTimer = null;
+      if (tornDown || !switcherSettings.enabled || isOperationRunning) return;
+      if (!isNewChatPathname(window.location.pathname)) return;
+      if (lastUserMenuItemClickTs >= attemptStartedAt || lastManualSwitchTs >= attemptStartedAt) {
+        return;
+      }
+      const prevFocus = captureEditableFocus();
+      if (prevFocus && (prevFocus.value || prevFocus.innerText || '').trim().length > 0) {
+        return;
+      }
+
+      const needsRetry =
+        !result?.ok ||
+        result?.skipped ||
+        (Boolean(expectedModel || expectedBtnLabel) &&
+          !doesButtonLabelMatchExpected(
+            getCurrentButtonLabel(findModeSwitcherButton()),
+            expectedModel,
+            expectedBtnLabel
+          ));
+
+      if (!needsRetry) return;
+
+      lastAppliedRouteSignature = null;
+      await applyDefaultModelForNewChat({ allowVerifyRetry: false });
+    }, verifyDelayMs);
   }
 
   function scheduleNewChatDefaultApply(delayMs = 260) {
     if (!switcherSettings.enabled) return;
     if (!switcherSettings.defaultModel && !switcherSettings.defaultThinkingLevel) return;
     if (newChatApplyTimer) clearTimeout(newChatApplyTimer);
+    cancelDefaultVerifyTimer();
     lastAppliedRouteSignature = null;
     newChatApplyTimer = setTimeout(() => {
       newChatApplyTimer = null;
       if (!switcherSettings.enabled || !isNewChatPathname(window.location.pathname)) return;
       stripModelUrlParams();
-      lastAppliedRouteSignature = `default|${window.location.pathname}|${switcherSettings.defaultModel}|${switcherSettings.defaultThinkingLevel}`;
-      applyTargetModel({
-        modelQuery: switcherSettings.defaultModel,
-        levelQuery: switcherSettings.defaultThinkingLevel,
-        source: 'default'
-      });
+      applyDefaultModelForNewChat({ allowVerifyRetry: true });
     }, delayMs);
   }
 
@@ -868,6 +977,8 @@
         scheduleNewChatDefaultApply(260);
         return;
       }
+    } else if (!isNewChatPathname(pathname)) {
+      cancelDefaultVerifyTimer();
     }
     evaluateAndApplyForCurrentRoute(false, prevPathname);
   }
@@ -969,6 +1080,7 @@
     if (bootTimeoutId) clearTimeout(bootTimeoutId);
     if (userSwitchVerifyTimer) clearTimeout(userSwitchVerifyTimer);
     if (newChatApplyTimer) clearTimeout(newChatApplyTimer);
+    cancelDefaultVerifyTimer();
     document.removeEventListener('click', onUserModeMenuClick, true);
     document.removeEventListener('click', onNewChatSameTabClick, true);
     document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -989,6 +1101,7 @@
     bootTimeoutId = setTimeout(async () => {
       bootTimeoutId = null;
       if (tornDown) return;
+      const bootPathname = window.location.pathname;
       try {
         await evaluateAndApplyForCurrentRoute(true, null);
       } finally {
@@ -1000,6 +1113,14 @@
           periodicGuard.attachObserver();
           quickPills.scheduleActiveSync(500);
           startRouteWatcher();
+          if (
+            window.location.pathname !== bootPathname &&
+            isNewChatPathname(window.location.pathname) &&
+            switcherSettings.enabled &&
+            (switcherSettings.defaultModel || switcherSettings.defaultThinkingLevel)
+          ) {
+            scheduleNewChatDefaultApply(200);
+          }
         }
       }
     }, 300);

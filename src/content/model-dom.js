@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const DOM_HELPER_VERSION = 2;
+  const DOM_HELPER_VERSION = 3;
   if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
     return;
   }
@@ -411,13 +411,21 @@
   }
 
   async function openModeMenu(modeBtn, hooks = {}) {
-    if (!modeBtn) return null;
+    let activeBtn =
+      modeBtn && modeBtn.isConnected === false ? findModeSwitcherButton() || modeBtn : modeBtn;
+    if (!activeBtn) return null;
     const onBeforeOpen = typeof hooks.onBeforeOpen === 'function' ? hooks.onBeforeOpen : null;
     const onWaitTick = typeof hooks.onWaitTick === 'function' ? hooks.onWaitTick : null;
+    const resolveLiveBtn = () => {
+      if (activeBtn && activeBtn.isConnected !== false) return activeBtn;
+      const fresh = findModeSwitcherButton();
+      if (fresh) activeBtn = fresh;
+      return activeBtn;
+    };
 
     if (onBeforeOpen) onBeforeOpen(1800);
     if (onWaitTick) onWaitTick();
-    const already = findOpenModeMenu(modeBtn);
+    const already = findOpenModeMenu(activeBtn);
     if (already) return already;
 
     const hadDialogBefore = isNativeDialogOpen();
@@ -428,10 +436,10 @@
     };
     const findMenuOrDismissPeriodic = () => {
       if (onWaitTick) onWaitTick();
-      return findOpenModeMenu(modeBtn);
+      return findOpenModeMenu(resolveLiveBtn());
     };
 
-    modeBtn.click();
+    activeBtn.click();
     let menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 16, waitOpts);
     if (menu) return menu;
 
@@ -442,23 +450,25 @@
       await sleep(120);
     }
 
-    if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
+    const retryBtn1 = resolveLiveBtn();
+    if (retryBtn1 && retryBtn1.isConnected !== false && !findOpenModeMenu(retryBtn1)) {
       await sleep(80);
       if (onBeforeOpen) onBeforeOpen(1800);
-      modeBtn.click();
+      retryBtn1.click();
       menu = await waitForCondition(findMenuOrDismissPeriodic, 1000, 20, waitOpts);
       if (menu) return menu;
     }
 
-    if (modeBtn.isConnected && !findOpenModeMenu(modeBtn)) {
+    const retryBtn2 = resolveLiveBtn();
+    if (retryBtn2 && retryBtn2.isConnected !== false && !findOpenModeMenu(retryBtn2)) {
       try {
-        modeBtn.focus({ preventScroll: true });
+        retryBtn2.focus({ preventScroll: true });
       } catch (_) {}
       if (onBeforeOpen) onBeforeOpen(1800);
-      modeBtn.dispatchEvent(
+      retryBtn2.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
       );
-      modeBtn.dispatchEvent(
+      retryBtn2.dispatchEvent(
         new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
       );
       menu = await waitForCondition(findMenuOrDismissPeriodic, 900, 20, waitOpts);

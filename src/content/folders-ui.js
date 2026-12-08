@@ -13,7 +13,7 @@
     parseConversationFromPath,
     findNativeConversationRow
   }) {
-    const { FOLDER_COLORS, buildGeminiBookmarkUrl } = common;
+    const { FOLDER_COLORS } = common;
     const dialogsLib = globalRoot.GeminiFoldersDialogs;
     const escapeCssIdent =
       utils && typeof utils.escapeCssIdent === 'function'
@@ -40,6 +40,7 @@
     let draggingFolderId = null;
     let draggingConv = null;
     let alignRafId = null;
+    let navFallbackTimer = null;
     let lastAlignKey = '';
     let tornDown = false;
 
@@ -276,17 +277,70 @@
       });
     }
 
+    function cancelNavFallbackTimer() {
+      if (navFallbackTimer !== null) {
+        clearTimeout(navFallbackTimer);
+        navFallbackTimer = null;
+      }
+    }
+
+    function isSafeConversationClickTarget(el) {
+      if (!el || typeof el.click !== 'function') return false;
+      if (
+        typeof el.closest === 'function' &&
+        el.closest(
+          '.gem-recents-folder-btn, [data-test-id="actions-menu-button"], button.mat-mdc-menu-trigger, button[aria-haspopup="menu"]'
+        )
+      ) {
+        return false;
+      }
+      return true;
+    }
+
     function navigateToConversation(item, event) {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
         return;
       }
+      const currentConv = parseConversationFromPath(window.location.pathname);
+      if (currentConv && currentConv.id === item.id) {
+        event.preventDefault();
+        return;
+      }
+
       const nativeRow = findNativeConversationRow(item.id);
-      const nativeLink = nativeRow?.matches('a[href]')
+      if (!nativeRow) return;
+
+      const nativeLink = nativeRow.matches('a[href]')
         ? nativeRow
-        : nativeRow?.querySelector('a[href]');
-      if (nativeLink) {
+        : nativeRow.querySelector('a[href]');
+      if (nativeLink && isSafeConversationClickTarget(nativeLink)) {
         event.preventDefault();
         nativeLink.click();
+        return;
+      }
+
+      const nativeClickable =
+        (nativeRow.matches('[data-test-id="conversation"]')
+          ? nativeRow
+          : nativeRow.querySelector('[data-test-id="conversation"]')) ||
+        nativeRow.querySelector('a, [role="link"], .title-text, .conversation-title');
+
+      if (nativeClickable && isSafeConversationClickTarget(nativeClickable)) {
+        event.preventDefault();
+        const prevHref = window.location.href;
+        const targetHref =
+          event.currentTarget?.getAttribute?.('href') ||
+          `/u/${store.getActiveAccountIndex()}${item.path}`;
+        nativeClickable.click();
+        cancelNavFallbackTimer();
+        navFallbackTimer = setTimeout(() => {
+          navFallbackTimer = null;
+          if (tornDown) return;
+          const afterConv = parseConversationFromPath(window.location.pathname);
+          if (window.location.href === prevHref && afterConv?.id !== item.id) {
+            window.location.assign(targetHref);
+          }
+        }, 180);
       }
     }
 
@@ -295,6 +349,26 @@
       sectionEl
         .querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-target')
         .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-target'));
+    }
+
+    function setConversationDragGhost(dataTransfer, title) {
+      if (!dataTransfer || typeof dataTransfer.setDragImage !== 'function' || !document.body) {
+        return;
+      }
+      const ghost = document.createElement('div');
+      ghost.className = 'gem-drag-ghost';
+      ghost.appendChild(createSvg(ICONS.chat, 'gem-drag-ghost-icon', 13));
+      const label = document.createElement('span');
+      label.className = 'gem-drag-ghost-title';
+      label.textContent = title || 'Untitled chat';
+      ghost.appendChild(label);
+      document.body.appendChild(ghost);
+      try {
+        dataTransfer.setDragImage(ghost, 14, 16);
+      } catch (_) {}
+      setTimeout(() => {
+        ghost.remove();
+      }, 0);
     }
 
     function buildFolderItemsElement(folder, folderBlock, activeConvId) {
@@ -324,7 +398,11 @@
           if (!e.dataTransfer) return;
           e.stopPropagation();
           draggingConv = { id: item.id, folderId: folder.id };
-          e.dataTransfer.effectAllowed = 'copyMove';
+          // Keep payload strictly in-page so browsers don't trigger Split View drop overlays
+          try {
+            e.dataTransfer.clearData();
+          } catch (_) {}
+          e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData(
             DRAG_MIME,
             JSON.stringify({
@@ -334,11 +412,7 @@
               fromFolderId: folder.id
             })
           );
-          const fullUrl = buildGeminiBookmarkUrl(activeAccountIndex, item.path, item.id);
-          if (fullUrl) {
-            e.dataTransfer.setData('text/uri-list', fullUrl);
-            e.dataTransfer.setData('text/plain', fullUrl);
-          }
+          setConversationDragGhost(e.dataTransfer, item.title);
           itemRow.classList.add('is-dragging');
         });
 
@@ -716,6 +790,7 @@
       DRAG_MIME,
       ICONS,
       createSvg,
+      setConversationDragGhost,
       findSidebarMountTarget,
       scheduleFoldersHorizontalAlignment,
       resetAlignmentCache: () => {
@@ -747,6 +822,7 @@
       },
       teardown() {
         tornDown = true;
+        cancelNavFallbackTimer();
         if (alignRafId !== null) {
           cancelAnimationFrame(alignRafId);
           alignRafId = null;

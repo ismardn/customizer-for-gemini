@@ -4,7 +4,7 @@
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
   if (globalRoot.GeminiFoldersStore) return;
 
-  function createFoldersStore({ common, utils, T, hooks }) {
+  function createFoldersStore({ common, utils, T, hooks, getCurrentConversationId = null }) {
     const {
       EMAIL_META_PREFIX,
       ITEM_PREFIX,
@@ -22,6 +22,7 @@
       normalizeAccountEmail,
       normalizeHashedAccountKey,
       hashAccountEmail,
+      isHashedAccountKey,
       sanitizeAccountIndex,
       sanitizeAccountKey,
       getMetaKeyForAccount,
@@ -45,8 +46,10 @@
     let folderOrder = [];
     let foldersById = new Map();
     let filedConvIds = new Set();
-    let collapsedByFolderId = {}; // session-only UI state (folders always start collapsed on load)
+    let collapsedByFolderId = {}; // per-tab sessionStorage UI state (fresh tabs start collapsed)
     let collapsedStateAccountKey = null;
+    let collapsedStateAccountIndex = null;
+    const pendingInitialConvFilter = new Set();
 
     let titleSyncTimer = null;
     const pendingTitleUpdates = new Map();
@@ -58,6 +61,47 @@
     const sanitizeColor = (hex) => (isValidHexColor(hex) ? hex.toLowerCase() : '#3b82f6');
     const getMetaKey = (acc = activeAccountKey) => getMetaKeyForAccount(acc);
     const getItemKey = (folderId) => `${ITEM_PREFIX}${folderId}`;
+    const getSessionOpenKey = (acc = activeAccountKey) =>
+      `gem_f_session_open_${sanitizeAccountKey(acc)}`;
+
+    function readSessionCollapsedState(acc) {
+      const out = {};
+      try {
+        const storage = globalRoot.sessionStorage;
+        if (!storage) return out;
+        const raw = storage.getItem(getSessionOpenKey(acc));
+        if (!raw) return out;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const id of parsed) {
+            if (typeof id === 'string' && id) out[id] = false;
+          }
+        }
+      } catch (_) {}
+      return out;
+    }
+
+    function writeSessionCollapsedState(acc = activeAccountKey, stateMap = collapsedByFolderId) {
+      try {
+        const storage = globalRoot.sessionStorage;
+        if (!storage) return;
+        const key = getSessionOpenKey(acc);
+        const openIds = Object.keys(stateMap).filter((id) => stateMap[id] === false);
+        if (openIds.length === 0) {
+          storage.removeItem(key);
+        } else {
+          storage.setItem(key, JSON.stringify(openIds));
+        }
+      } catch (_) {}
+    }
+
+    function clearSessionCollapsedState(acc) {
+      try {
+        const storage = globalRoot.sessionStorage;
+        if (!storage) return;
+        storage.removeItem(getSessionOpenKey(acc));
+      } catch (_) {}
+    }
 
     function storageGet(keys) {
       return commonStorageGet(getFolderStorage(), keys);
@@ -279,8 +323,33 @@
       if (tornDown || myGen !== loadGeneration || safeAcc !== activeAccountKey) return;
 
       if (collapsedStateAccountKey !== safeAcc) {
+        const prevAccKey = collapsedStateAccountKey;
+        const prevAccIdx = collapsedStateAccountIndex;
+        const prevState = collapsedByFolderId;
+        const sessionState = readSessionCollapsedState(safeAcc);
+
+        const isSameAccountHashUpgrade =
+          prevAccKey !== null &&
+          prevAccIdx === activeAccountIndex &&
+          prevAccKey === activeAccountIndex &&
+          isHashedAccountKey(safeAcc);
+
         collapsedStateAccountKey = safeAcc;
-        collapsedByFolderId = {};
+        collapsedStateAccountIndex = activeAccountIndex;
+        pendingInitialConvFilter.clear();
+        for (const fid of Object.keys(sessionState)) {
+          if (sessionState[fid] === false && !(isSameAccountHashUpgrade && fid in prevState)) {
+            pendingInitialConvFilter.add(fid);
+          }
+        }
+        collapsedByFolderId = isSameAccountHashUpgrade
+          ? { ...sessionState, ...prevState }
+          : sessionState;
+
+        if (isSameAccountHashUpgrade) {
+          writeSessionCollapsedState(safeAcc, collapsedByFolderId);
+          clearSessionCollapsedState(prevAccKey);
+        }
       }
 
       const meta = metaRes[metaKey];
@@ -333,6 +402,33 @@
 
       folderOrder = nextOrder;
       foldersById = nextMap;
+      let sessionStateChanged = false;
+      for (const fid of Object.keys(collapsedByFolderId)) {
+        if (!nextMap.has(fid)) {
+          delete collapsedByFolderId[fid];
+          pendingInitialConvFilter.delete(fid);
+          sessionStateChanged = true;
+        }
+      }
+      if (pendingInitialConvFilter.size > 0 && typeof getCurrentConversationId === 'function') {
+        const activeConvId = sanitizeConvId(getCurrentConversationId());
+        for (const fid of pendingInitialConvFilter) {
+          const folder = nextMap.get(fid);
+          if (!folder || folder.collapsed) continue;
+          const containsActive = Boolean(
+            activeConvId && folder.items.some((it) => it.id === activeConvId)
+          );
+          if (!containsActive) {
+            folder.collapsed = true;
+            collapsedByFolderId[fid] = true;
+            sessionStateChanged = true;
+          }
+        }
+        pendingInitialConvFilter.clear();
+      }
+      if (sessionStateChanged) {
+        writeSessionCollapsedState(safeAcc, collapsedByFolderId);
+      }
       rebuildFiledIndex();
       hooks.onFullRender();
       hooks.onSyncRecents();
@@ -476,6 +572,8 @@
       folderOrder = folderOrder.filter((id) => id !== folderId);
       foldersById.delete(folderId);
       delete collapsedByFolderId[folderId];
+      pendingInitialConvFilter.delete(folderId);
+      writeSessionCollapsedState(activeAccountKey, collapsedByFolderId);
       await storageRemove([getItemKey(folderId)]);
       await persistMeta();
       rebuildFiledIndex();
@@ -489,8 +587,37 @@
       if (!folder) return;
       folder.collapsed = !folder.collapsed;
       collapsedByFolderId[folderId] = folder.collapsed;
+      pendingInitialConvFilter.delete(folderId);
+      writeSessionCollapsedState(activeAccountKey, collapsedByFolderId);
       // Incremental single-block DOM update (preserves keyboard focus & sibling folders)
       hooks.onFolderCollapseToggled(folderId);
+    }
+
+    function collapseFoldersExcludingConversation(convId) {
+      const targetConvId = convId ? sanitizeConvId(convId) : null;
+      const collapsedIds = [];
+
+      for (const folderId of folderOrder) {
+        const folder = foldersById.get(folderId);
+        if (!folder || folder.collapsed) continue;
+        const containsConv = Boolean(
+          targetConvId && folder.items.some((it) => it.id === targetConvId)
+        );
+        if (!containsConv) {
+          folder.collapsed = true;
+          collapsedByFolderId[folderId] = true;
+          pendingInitialConvFilter.delete(folderId);
+          collapsedIds.push(folderId);
+        }
+      }
+
+      if (collapsedIds.length > 0) {
+        writeSessionCollapsedState(activeAccountKey, collapsedByFolderId);
+        for (const folderId of collapsedIds) {
+          hooks.onFolderCollapseToggled(folderId);
+        }
+      }
+      return collapsedIds;
     }
 
     async function reorderFolder(sourceId, targetId, position = 'before') {
@@ -604,6 +731,8 @@
 
       folder.collapsed = false;
       collapsedByFolderId[folderId] = false;
+      pendingInitialConvFilter.delete(folderId);
+      writeSessionCollapsedState(activeAccountKey, collapsedByFolderId);
       folder.items = nextItems;
 
       if (moveFromFolderId && moveFromFolderId !== folderId) {
@@ -683,6 +812,7 @@
       updateFolderMeta,
       deleteFolder,
       toggleFolderCollapsed,
+      collapseFoldersExcludingConversation,
       reorderFolder,
       reorderConversationInFolder,
       addConversationToFolder,

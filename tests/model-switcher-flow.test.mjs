@@ -82,7 +82,8 @@ function createSwitcherFlowEnv(
     href = 'https://gemini.google.com/app',
     localStorage = {},
     activeElement = null,
-    hasTopBar = true
+    hasTopBar = true,
+    querySelectorOverride = null
   } = {}
 ) {
   const parsedUrl = new URL(href);
@@ -135,6 +136,10 @@ function createSwitcherFlowEnv(
       return el;
     },
     querySelector(sel) {
+      if (typeof querySelectorOverride === 'function') {
+        const custom = querySelectorOverride(sel);
+        if (custom !== undefined) return custom;
+      }
       if (sel === '.top-bar-actions .right-section') return topBarRight;
       return null;
     },
@@ -269,7 +274,13 @@ function createSwitcherFlowEnv(
     replacedUrls,
     clickedItems,
     openMenuCalls,
-    proEl
+    proEl,
+    setSelectedSlug(slug) {
+      selectedSlug = slug;
+    },
+    getSelectedSlug() {
+      return selectedSlug;
+    }
   };
 }
 
@@ -434,5 +445,55 @@ describe('model-switcher.js & model-pills.js flow', () => {
     });
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(onUsage.doc.getElementById('gem-quick-model-pills'), null);
+  });
+
+  it('applies defaultModel on root /u/0/ pathname and ignores non-menu CDK popovers/tooltips', async (t) => {
+    const fakeTooltipPopover = makeSimpleEl('div');
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/u/0/',
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', showToast: false }
+        }
+      },
+      querySelectorOverride: (sel) => {
+        // Only match legacy broad popover selector, NOT role="menu"
+        if (sel === '.cdk-overlay-popover[data-visible="true"]') return fakeTooltipPopover;
+        return undefined;
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(env.clickedItems.length, 1);
+    assert.equal(env.clickedItems[0], env.proEl);
+    assert.equal(env.getSelectedSlug(), 'pro');
+  });
+
+  it('recovers once if Gemini asynchronously resets New Chat model back to Flash after initial apply', async (t) => {
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app',
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', showToast: false }
+        }
+      }
+    });
+
+    // Wait for initial apply to switch Flash -> Pro
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(env.getSelectedSlug(), 'pro');
+    assert.equal(env.openMenuCalls.length, 1);
+
+    // Simulate Gemini finishing New Chat hydration late and resetting picker back to Flash
+    env.setSelectedSlug('flash');
+
+    // Wait for the +750ms post-hydration verifier to detect mismatch and re-apply once
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(env.getSelectedSlug(), 'pro');
+    assert.equal(env.openMenuCalls.length, 2);
   });
 });

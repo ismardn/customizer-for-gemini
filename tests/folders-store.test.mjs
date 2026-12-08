@@ -2,12 +2,39 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createExtensionSandbox, toHost } from './helpers/sandbox.mjs';
 
+function createMemorySessionStorage(seed = {}) {
+  const map = new Map(Object.entries(seed));
+  return {
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(String(k), String(v));
+    },
+    removeItem(k) {
+      map.delete(String(k));
+    },
+    dump() {
+      return Object.fromEntries(map.entries());
+    }
+  };
+}
+
 function createStoreEnv(
   t,
-  { syncStorage = {}, localStorage = {}, accountIndex = '0', accountEmail = null, fixedNow = 1700000000000 } = {}
+  {
+    syncStorage = {},
+    localStorage = {},
+    sessionStorage = null,
+    accountIndex = '0',
+    accountEmail = null,
+    currentConvId = undefined,
+    fixedNow = 1700000000000
+  } = {}
 ) {
   let currentAccountIndex = String(accountIndex);
   let currentEmail = accountEmail;
+  let activeConvId = currentConvId;
   const toasts = [];
   const hookCalls = {
     fullRender: 0,
@@ -22,6 +49,9 @@ function createStoreEnv(
     fixedNow
   });
   t.after(() => env.cleanup());
+  if (sessionStorage) {
+    env.context.sessionStorage = sessionStorage;
+  }
 
   const T = {
     folderFull: 'Folder is full',
@@ -59,7 +89,8 @@ function createStoreEnv(
     common: env.context.GeminiFoldersCommon,
     utils,
     T,
-    hooks
+    hooks,
+    getCurrentConversationId: activeConvId === undefined ? null : () => activeConvId
   });
 
   t.after(() => store.teardown());
@@ -74,6 +105,9 @@ function createStoreEnv(
     setAccount(idx, email = null) {
       currentAccountIndex = String(idx);
       currentEmail = email;
+    },
+    setCurrentConvId(convId) {
+      activeConvId = convId;
     }
   };
 }
@@ -286,5 +320,182 @@ describe('folders-store.js', () => {
     await store.resolveActiveAccountAndLoad();
     const names = Array.from(store.getFoldersById().values()).map((f) => f.name);
     assert.deepEqual(names, ['Personal Only']);
+  });
+
+  it('keeps open folders expanded across same-tab page reloads via sessionStorage while fresh tabs start collapsed', async (t) => {
+    const tabSession = createMemorySessionStorage();
+    const first = createStoreEnv(t, {
+      accountIndex: '0',
+      accountEmail: 'alice@example.com',
+      sessionStorage: tabSession
+    });
+    await first.store.resolveActiveAccountAndLoad();
+
+    const f1 = await first.store.createFolder('Open Me', '#3b82f6');
+    const f2 = await first.store.createFolder('Stay Closed', '#10b981');
+    assert.equal(first.store.getFoldersById().get(f1.id).collapsed, true);
+    assert.equal(first.store.getFoldersById().get(f2.id).collapsed, true);
+
+    // User opens f1 in this tab
+    first.store.toggleFolderCollapsed(f1.id);
+    assert.equal(first.store.getFoldersById().get(f1.id).collapsed, false);
+
+    const persistedSync = first.chrome.storage.sync.dump();
+    const persistedLocal = first.chrome.storage.local.dump();
+
+    // Simulate a full page reload within the same tab (same sessionStorage)
+    const reloaded = createStoreEnv(t, {
+      syncStorage: persistedSync,
+      localStorage: persistedLocal,
+      sessionStorage: tabSession,
+      accountIndex: '0',
+      accountEmail: 'alice@example.com'
+    });
+    await reloaded.store.resolveActiveAccountAndLoad();
+    assert.equal(reloaded.store.getFoldersById().get(f1.id).collapsed, false);
+    assert.equal(reloaded.store.getFoldersById().get(f2.id).collapsed, true);
+
+    // Collapsing f1 clears it from sessionStorage so subsequent reloads keep it collapsed
+    reloaded.store.toggleFolderCollapsed(f1.id);
+    const reloadedAgain = createStoreEnv(t, {
+      syncStorage: persistedSync,
+      localStorage: persistedLocal,
+      sessionStorage: tabSession,
+      accountIndex: '0',
+      accountEmail: 'alice@example.com'
+    });
+    await reloadedAgain.store.resolveActiveAccountAndLoad();
+    assert.equal(reloadedAgain.store.getFoldersById().get(f1.id).collapsed, true);
+
+    // Re-open in tab 1, then open a brand-new tab (fresh empty sessionStorage) -> starts collapsed
+    reloadedAgain.store.toggleFolderCollapsed(f1.id);
+    const freshTab = createStoreEnv(t, {
+      syncStorage: persistedSync,
+      localStorage: persistedLocal,
+      sessionStorage: createMemorySessionStorage(),
+      accountIndex: '0',
+      accountEmail: 'alice@example.com'
+    });
+    await freshTab.store.resolveActiveAccountAndLoad();
+    assert.equal(freshTab.store.getFoldersById().get(f1.id).collapsed, true);
+  });
+
+  it('preserves open folder state when numeric fallback account upgrades to hashed email key on the same account index', async (t) => {
+    const tabSession = createMemorySessionStorage();
+    const env = createStoreEnv(t, {
+      accountIndex: '0',
+      accountEmail: null,
+      sessionStorage: tabSession,
+      syncStorage: {
+        gem_f_meta_u0: { v: 1, order: ['f_work'] },
+        gem_f_item_f_work: {
+          id: 'f_work',
+          acc: '0',
+          name: 'Work',
+          color: '#3b82f6',
+          items: [{ id: 'conv_1234', title: 'Chat 1', path: '/app/conv_1234' }]
+        }
+      }
+    });
+
+    await env.store.resolveActiveAccountAndLoad();
+    assert.equal(env.store.getActiveAccountKey(), '0');
+
+    // User opens folder before OneBar email finishes loading
+    env.store.toggleFolderCollapsed('f_work');
+    assert.equal(env.store.getFoldersById().get('f_work').collapsed, false);
+
+    // Late email detection resolves the hashed account key for the same /u/0 index
+    env.setAccount('0', 'late@example.com');
+    await env.store.resolveActiveAccountAndLoad();
+    assert.equal(env.store.getActiveAccountKey(), env.common.hashAccountEmail('late@example.com'));
+    assert.equal(
+      env.store.getFoldersById().get('f_work').collapsed,
+      false,
+      'folder opened before email resolution should remain open after hash upgrade'
+    );
+  });
+
+  it('auto-collapses non-matching folders on SPA navigation and on full-page reload', async (t) => {
+    const tabSession = createMemorySessionStorage();
+    const env = createStoreEnv(t, {
+      accountIndex: '0',
+      accountEmail: 'nav@example.com',
+      sessionStorage: tabSession,
+      currentConvId: 'conv_a1'
+    });
+    await env.store.resolveActiveAccountAndLoad();
+
+    const fA = await env.store.createFolder('Folder A', '#3b82f6');
+    const fB = await env.store.createFolder('Folder B', '#10b981');
+    await env.store.addConversationToFolder(
+      fA.id,
+      { id: 'conv_a1', title: 'A1', path: '/app/conv_a1' },
+      { silent: true }
+    );
+    await env.store.addConversationToFolder(
+      fA.id,
+      { id: 'conv_a2', title: 'A2', path: '/app/conv_a2' },
+      { silent: true }
+    );
+    await env.store.addConversationToFolder(
+      fB.id,
+      { id: 'conv_b1', title: 'B1', path: '/app/conv_b1' },
+      { silent: true }
+    );
+
+    // Both folders are currently open
+    assert.equal(env.store.getFoldersById().get(fA.id).collapsed, false);
+    assert.equal(env.store.getFoldersById().get(fB.id).collapsed, false);
+
+    // Navigate to another conv in Folder A -> Folder A stays open, Folder B collapses
+    const collapsed1 = env.store.collapseFoldersExcludingConversation('conv_a2');
+    assert.deepEqual(toHost(collapsed1), [fB.id]);
+    assert.equal(env.store.getFoldersById().get(fA.id).collapsed, false);
+    assert.equal(env.store.getFoldersById().get(fB.id).collapsed, true);
+
+    // Re-open Folder B, then navigate to conv_b1 -> Folder B stays open, Folder A collapses
+    env.store.toggleFolderCollapsed(fB.id);
+    const collapsed2 = env.store.collapseFoldersExcludingConversation('conv_b1');
+    assert.deepEqual(toHost(collapsed2), [fA.id]);
+    assert.equal(env.store.getFoldersById().get(fA.id).collapsed, true);
+    assert.equal(env.store.getFoldersById().get(fB.id).collapsed, false);
+
+    // Navigate to an unfiled conversation -> all folders collapse
+    const collapsed3 = env.store.collapseFoldersExcludingConversation('conv_unfiled');
+    assert.deepEqual(toHost(collapsed3), [fB.id]);
+    assert.equal(env.store.getFoldersById().get(fA.id).collapsed, true);
+    assert.equal(env.store.getFoldersById().get(fB.id).collapsed, true);
+
+    // Open both folders, then simulate full-page reload onto conv_a2 -> only Folder A stays open
+    env.store.toggleFolderCollapsed(fA.id);
+    env.store.toggleFolderCollapsed(fB.id);
+    const persistedSync = env.chrome.storage.sync.dump();
+    const persistedLocal = env.chrome.storage.local.dump();
+
+    const reloadedInA = createStoreEnv(t, {
+      syncStorage: persistedSync,
+      localStorage: persistedLocal,
+      sessionStorage: tabSession,
+      accountIndex: '0',
+      accountEmail: 'nav@example.com',
+      currentConvId: 'conv_a2'
+    });
+    await reloadedInA.store.resolveActiveAccountAndLoad();
+    assert.equal(reloadedInA.store.getFoldersById().get(fA.id).collapsed, false);
+    assert.equal(reloadedInA.store.getFoldersById().get(fB.id).collapsed, true);
+
+    // Simulate full-page reload onto New Chat (/app, convId=null) -> all folders collapse
+    const reloadedOnHome = createStoreEnv(t, {
+      syncStorage: persistedSync,
+      localStorage: persistedLocal,
+      sessionStorage: tabSession,
+      accountIndex: '0',
+      accountEmail: 'nav@example.com',
+      currentConvId: null
+    });
+    await reloadedOnHome.store.resolveActiveAccountAndLoad();
+    assert.equal(reloadedOnHome.store.getFoldersById().get(fA.id).collapsed, true);
+    assert.equal(reloadedOnHome.store.getFoldersById().get(fB.id).collapsed, true);
   });
 });

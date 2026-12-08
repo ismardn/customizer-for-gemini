@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 15;
+  const FOLDERS_VERSION = 19;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -23,8 +23,7 @@
     isHashedAccountKey,
     sanitizeAccountIndex,
     sanitizeAccountKey,
-    sanitizeConvId,
-    buildGeminiBookmarkUrl
+    sanitizeConvId
   } = common;
 
   const STORAGE_KEY = settingsLib ? settingsLib.STORAGE_KEY : 'customizerSettings';
@@ -97,19 +96,23 @@
     if (!convId) return null;
     const safeId = escapeCssIdent(convId);
     const byAttr = document.querySelector(
-      `conversations-list gem-nav-list-item[data-conversation-id="c_${safeId}"], ` +
-        `conversations-list gem-nav-list-item[data-conversation-id="${safeId}"]`
+      `conversations-list [data-conversation-id="c_${safeId}"], ` +
+        `conversations-list [data-conversation-id="${safeId}"]`
     );
-    if (byAttr) return byAttr;
+    if (byAttr) {
+      return byAttr.closest('gem-nav-list-item, [data-test-id="conversation"]') || byAttr;
+    }
     const byHref = document.querySelector(`conversations-list a[href*="/${safeId}"]`);
     return byHref?.closest('gem-nav-list-item, [data-test-id="conversation"]') || byHref || null;
   }
 
   let ui = null;
+  let lastNavigatedConvId = parseConversationFromPath(window.location.pathname)?.id || null;
   const store = storeFactory.createFoldersStore({
     common,
     utils,
     T,
+    getCurrentConversationId: () => parseConversationFromPath(window.location.pathname)?.id || null,
     hooks: {
       onFullRender: () => ui && ui.renderFoldersSection(),
       onFolderCollapseToggled: (folderId) => ui && ui.updateFolderBlockCollapsedUI(folderId),
@@ -191,6 +194,10 @@
           row.removeAttribute('draggable');
           delete row.dataset.gemDragBound;
         }
+        row.querySelectorAll('[data-gem-link-nodrag]').forEach((a) => {
+          a.removeAttribute('draggable');
+          a.removeAttribute('data-gem-link-nodrag');
+        });
       });
     }
     document.querySelectorAll('[data-gem-native-conv-heading]').forEach((el) => {
@@ -243,21 +250,23 @@
       if (!row.dataset.gemDragBound) {
         row.dataset.gemDragBound = '1';
         row.setAttribute('draggable', 'true');
+        if (!row.matches('a[href]')) {
+          row.querySelectorAll('a[href]').forEach((a) => {
+            a.setAttribute('draggable', 'false');
+            a.setAttribute('data-gem-link-nodrag', '1');
+          });
+        }
         const onDragStart = (e) => {
           if (!foldersEnabled || !e.dataTransfer) return;
           const liveInfo = extractConvInfoFromNativeRow(row);
           if (!liveInfo) return;
-          e.dataTransfer.effectAllowed = 'copyMove';
+          // Strip URL drag payloads so browsers don't open Split View / link drop zones
+          try {
+            e.dataTransfer.clearData();
+          } catch (_) {}
+          e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData(ui.DRAG_MIME, JSON.stringify(liveInfo));
-          const fullUrl = buildGeminiBookmarkUrl(
-            store.getActiveAccountIndex(),
-            liveInfo.path,
-            liveInfo.id
-          );
-          if (fullUrl) {
-            e.dataTransfer.setData('text/uri-list', fullUrl);
-            e.dataTransfer.setData('text/plain', fullUrl);
-          }
+          ui.setConversationDragGhost(e.dataTransfer, liveInfo.title);
         };
         nativeRowDragHandlers.set(row, onDragStart);
         row.addEventListener('dragstart', onDragStart);
@@ -483,14 +492,22 @@
     }
   }
 
-  function handleSpaNavigation() {
+  function handleSpaNavigation(payload) {
     const nextIdx = sanitizeAccountIndex(getActiveAccountIndex());
+    const nextConvId =
+      parseConversationFromPath(payload?.pathname || window.location.pathname)?.id || null;
+    const convChanged = nextConvId !== lastNavigatedConvId;
+    lastNavigatedConvId = nextConvId;
+
     if (
       nextIdx !== store.getActiveAccountIndex() ||
       (!isHashedAccountKey(store.getActiveAccountKey()) && getActiveAccountEmail())
     ) {
       store.resolveActiveAccountAndLoad();
     } else if (foldersEnabled) {
+      if (convChanged) {
+        store.collapseFoldersExcludingConversation(nextConvId);
+      }
       ui.updateActiveFolderItemHighlight();
       if (!observedRecentsRoot || !observedRecentsRoot.isConnected || !ui.isSectionConnected()) {
         attachRecentsObserver(0, { forceRender: !ui.isSectionConnected() });

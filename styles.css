@@ -1540,6 +1540,40 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   opacity: 0.45;
 }
 
+.gem-drag-ghost {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  height: 32px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--gem-tracker-modal-bg);
+  border: 1px solid var(--gem-tracker-modal-border);
+  color: var(--gem-tracker-text-main);
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.gem-drag-ghost-icon {
+  flex-shrink: 0;
+  color: var(--gem-tracker-text-subtle);
+}
+
+.gem-drag-ghost-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .gem-folder-item.is-drop-before::before,
 .gem-folder-item.is-drop-after::after {
   content: '';
