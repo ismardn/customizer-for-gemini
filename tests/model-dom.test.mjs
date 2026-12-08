@@ -271,4 +271,22 @@ describe('model-dom.js', () => {
       false
     );
   });
+
+  test('findModeSwitcherButton respects includeDisabled option for read-only tracking', (t) => {
+    const disabledBtn = createMockElement('button', {
+      'data-test-id': 'bard-mode-menu-button',
+      'aria-disabled': 'true'
+    });
+    disabledBtn.disabled = true;
+
+    const { dom } = createModelDomEnv(t, {
+      docOverrides: {
+        querySelector: (sel) => (sel.includes('bard-mode-menu-button') ? disabledBtn : null)
+      }
+    });
+
+    assert.equal(dom.findModeSwitcherButton(), null);
+    assert.equal(dom.findModeSwitcherButton({ includeDisabled: false }), null);
+    assert.equal(dom.findModeSwitcherButton({ includeDisabled: true }), disabledBtn);
+  });
 });

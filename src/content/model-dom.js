@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const DOM_HELPER_VERSION = 3;
+  const DOM_HELPER_VERSION = 4;
   if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
     return;
   }
@@ -65,7 +65,7 @@
   }
 
   // --- DOM Discovery for <bard-mode-switcher> ---
-  function findModeSwitcherButton() {
+  function findModeSwitcherButton({ includeDisabled = false } = {}) {
     const btn = document.querySelector(
       'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
         'button[data-test-id="bard-mode-menu-button"], ' +
@@ -73,7 +73,9 @@
         'bard-mode-switcher button[aria-controls]'
     );
     if (!btn) return null;
-    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return null;
+    if (!includeDisabled && (btn.disabled || btn.getAttribute('aria-disabled') === 'true')) {
+      return null;
+    }
     return btn;
   }
 
@@ -121,18 +123,42 @@
     return cleanText(parts.join(' '));
   }
 
-  function getCurrentButtonLabel(modeBtn) {
-    if (!modeBtn) return '';
-    const primary = modeBtn.querySelector(
+  function getCurrentButtonParts(modeBtn) {
+    if (!modeBtn) return { fullLabel: '', primary: '', secondary: '' };
+    const primaryEl = modeBtn.querySelector(
       '[data-test-id="logo-pill-label-container"], .picker-primary-text'
     );
-    const secondary = modeBtn.querySelector('.picker-secondary-text');
-    if (primary && secondary && !primary.contains(secondary)) {
-      const p = extractSpacedText(primary);
-      const s = extractSpacedText(secondary);
-      return cleanText([p, s].filter(Boolean).join(' '));
+    const secondaryEl = modeBtn.querySelector('.picker-secondary-text');
+    if (primaryEl && secondaryEl && !primaryEl.contains(secondaryEl)) {
+      const p = extractSpacedText(primaryEl);
+      const s = extractSpacedText(secondaryEl);
+      return {
+        fullLabel: cleanText([p, s].filter(Boolean).join(' ')),
+        primary: p,
+        secondary: s
+      };
     }
-    return extractSpacedText(primary || modeBtn);
+    if (primaryEl && secondaryEl && primaryEl.contains(secondaryEl)) {
+      const s = extractSpacedText(secondaryEl);
+      const full = extractSpacedText(primaryEl);
+      const primaryOnlyEl = primaryEl.querySelector('.picker-primary-text');
+      const p = primaryOnlyEl
+        ? extractSpacedText(primaryOnlyEl)
+        : s && full.endsWith(s)
+          ? cleanText(full.slice(0, full.length - s.length))
+          : cleanText(full.replace(s, ''));
+      return {
+        fullLabel: full,
+        primary: p,
+        secondary: s
+      };
+    }
+    const text = extractSpacedText(primaryEl || modeBtn);
+    return { fullLabel: text, primary: text, secondary: '' };
+  }
+
+  function getCurrentButtonLabel(modeBtn) {
+    return getCurrentButtonParts(modeBtn).fullLabel;
   }
 
   function isElementVisibleMenu(el, triggerBtn = null) {
@@ -211,10 +237,12 @@
       const labelNorm = normalizeText(label);
       const subWords = subNorm ? subNorm.split(' ') : [];
       const subLooksLikeModelName =
-        Boolean(subNorm) &&
-        subWords.length <= 4 &&
-        !/['’]/.test(sublabel) &&
-        labelNorm !== 'auto';
+        typeof matcher.doesSublabelLookLikeModelName === 'function'
+          ? matcher.doesSublabelLookLikeModelName(sublabel, label)
+          : Boolean(subNorm) &&
+            subWords.length <= 4 &&
+            !/['’]/.test(sublabel) &&
+            labelNorm !== 'auto';
 
       const shortBase = subLooksLikeModelName
         ? stripLeadingNumber(subNorm) || subNorm
@@ -377,7 +405,7 @@
     ) {
       return true;
     }
-    const modeBtn = findModeSwitcherButton();
+    const modeBtn = findModeSwitcherButton({ includeDisabled: true });
     const controlledId = modeBtn?.getAttribute('aria-controls');
     if (controlledId) {
       const controlled = document.getElementById(controlledId);
@@ -781,7 +809,7 @@
           periodicAutoCloseTimer = setTimeout(() => {
             periodicAutoCloseTimer = null;
             if (isTornDown() || isOperationRunning()) return;
-            const modeBtn = findModeSwitcherButton();
+            const modeBtn = findModeSwitcherButton({ includeDisabled: true });
             if (modeBtn && findOpenModeMenu(modeBtn)) {
               closeModeMenu(modeBtn);
             }
@@ -935,6 +963,7 @@
     findModeSwitcherButton,
     isNativeDialogOpen,
     extractSpacedText,
+    getCurrentButtonParts,
     getCurrentButtonLabel,
     isElementVisibleMenu,
     findOpenModeMenu,

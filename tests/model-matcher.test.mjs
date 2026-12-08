@@ -139,4 +139,98 @@ describe('model-matcher.js', () => {
     assert.equal(matcher.doesPillMatchModel(flashPill, activeInfo, catalog), false);
     assert.equal(matcher.doesPillMatchLevel(flashPill, activeInfo), true);
   });
+
+  it('never false-matches distinct catalog models via fuzzy sublabel or token fall-through', (t) => {
+    const matcher = loadMatcher(t);
+    const catalog = matcher.normalizeCatalogOptions([
+      {
+        modeId: 'flash_3',
+        label: 'Rapide',
+        sublabel: '3 Flash',
+        slug: '3_flash'
+      },
+      {
+        modeId: 'flash_thinking',
+        label: 'Raisonnement',
+        sublabel: '3 Flash Thinking',
+        slug: '3_flash_thinking'
+      },
+      {
+        modeId: 'pro_mode',
+        label: 'Pro',
+        sublabel: 'Raisonnement, mathématiques et code avancés',
+        slug: 'pro'
+      }
+    ]);
+
+    // Active is "3 Flash Thinking" -> a "flash" pill targeting "3 Flash" must NOT match
+    const activeFlashThinking = {
+      modelModeId: 'flash_thinking',
+      modelSlug: '3_flash_thinking',
+      label: 'Raisonnement',
+      sublabel: '3 Flash Thinking',
+      buttonLabel: '3 Flash Thinking'
+    };
+    assert.equal(
+      matcher.doesPillMatchModel({ model: '3_flash' }, activeFlashThinking, catalog),
+      false
+    );
+    assert.equal(
+      matcher.doesPillMatchModel({ model: '3_flash_thinking' }, activeFlashThinking, catalog),
+      true
+    );
+
+    // Active is "Pro" whose sublabel mentions "Raisonnement" -> "raisonnement" pill must NOT match Pro
+    const activePro = {
+      modelModeId: 'pro_mode',
+      modelSlug: 'pro',
+      label: 'Pro',
+      sublabel: 'Raisonnement, mathématiques et code avancés',
+      buttonLabel: 'Pro'
+    };
+    assert.equal(matcher.doesPillMatchModel({ model: 'raisonnement' }, activePro, catalog), false);
+    assert.equal(matcher.doesPillMatchModel({ model: 'pro' }, activePro, catalog), true);
+  });
+
+  it('parses live button labels containing thinking levels, primary/secondary parts, or Gemini brand prefix', (t) => {
+    const matcher = loadMatcher(t);
+    const catalog = matcher.normalizeCatalogOptions([
+      { modeId: 'neon_mode', label: 'Pro', sublabel: '4 Neon', slug: 'neon' },
+      { modeId: 'fast_mode', label: 'Fast', sublabel: 'Answers quickly', slug: 'fast' },
+      { modeId: 'pro_25', label: 'Pro', sublabel: '2.5 Pro', slug: '2_5_pro' }
+    ]);
+
+    // Combined label with trailing thinking level ("4 Neon High", "4 Neon Élevé")
+    const neonHigh = toHost(matcher.parseButtonModelAndLevel('4 Neon High', catalog));
+    assert.equal(neonHigh.matchedModel.modeId, 'neon_mode');
+    assert.equal(neonHigh.levelCanonical, 'high');
+
+    const neonEleve = toHost(matcher.parseButtonModelAndLevel('4 Neon Élevé', catalog));
+    assert.equal(neonEleve.matchedModel.modeId, 'neon_mode');
+    assert.equal(neonEleve.levelCanonical, 'high');
+
+    // Explicit primary + secondary DOM parts
+    const partsLow = toHost(
+      matcher.parseButtonModelAndLevel(
+        { fullLabel: '4 Neon Low', primary: '4 Neon', secondary: 'Low' },
+        catalog
+      )
+    );
+    assert.equal(partsLow.matchedModel.modeId, 'neon_mode');
+    assert.equal(partsLow.levelCanonical, 'low');
+
+    // Leading "Gemini " brand prefix
+    const geminiPro = toHost(matcher.parseButtonModelAndLevel('Gemini 2.5 Pro', catalog));
+    assert.equal(geminiPro.matchedModel.modeId, 'pro_25');
+    assert.equal(geminiPro.levelCanonical, null);
+
+    // "Gemini Fast" must match Fast model (not model="gemini" + level="low"), even without catalog
+    const geminiFast = toHost(matcher.parseButtonModelAndLevel('Gemini Fast', catalog));
+    assert.equal(geminiFast.matchedModel.modeId, 'fast_mode');
+    assert.equal(geminiFast.levelCanonical, null);
+
+    const geminiFastNoCatalog = toHost(matcher.parseButtonModelAndLevel('Gemini Fast', []));
+    assert.equal(geminiFastNoCatalog.modelText, 'Fast');
+    assert.equal(geminiFastNoCatalog.levelCanonical, null);
+  });
 });

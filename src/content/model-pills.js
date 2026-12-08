@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const PILLS_VERSION = 4;
+  const PILLS_VERSION = 5;
   if (globalRoot.GeminiModelPills && globalRoot.GeminiModelPills.version >= PILLS_VERSION) {
     return;
   }
@@ -18,6 +18,7 @@
     getCachedCatalog,
     getActiveModelInfo,
     applyTargetModel,
+    onModeMenuOpened = null,
     topBarWaitTimeoutMs = 3000
   }) {
     const { normalizeCatalogOptions, resolvePillTargetModel, doesPillMatchModel, doesPillMatchLevel } =
@@ -30,12 +31,28 @@
         : 3000;
 
     let quickPillsSyncTimer = null;
+    let navSyncTimers = [];
+    let menuOpenSyncTimer = null;
     let modeButtonWaitGen = 0;
     let topBarWaitGen = 0;
     let topBarWaitActive = false;
     let modeButtonObserver = null;
+    let hostParentObserver = null;
     let observedModeButton = null;
+    let observedModeTarget = null;
+    let observedHostParent = null;
     let switchingPillId = null;
+
+    function findLiveModeButton() {
+      return findModeSwitcherButton({ includeDisabled: true });
+    }
+
+    function clearNavSyncTimers() {
+      for (const id of navSyncTimers) {
+        clearTimeout(id);
+      }
+      navSyncTimers = [];
+    }
 
     function shouldShow() {
       const settings = getSwitcherSettings();
@@ -98,6 +115,20 @@
       });
     }
 
+    function disconnectModeObservers() {
+      if (modeButtonObserver) {
+        modeButtonObserver.disconnect();
+        modeButtonObserver = null;
+      }
+      if (hostParentObserver) {
+        hostParentObserver.disconnect();
+        hostParentObserver = null;
+      }
+      observedModeButton = null;
+      observedModeTarget = null;
+      observedHostParent = null;
+    }
+
     function teardownObservers() {
       modeButtonWaitGen++;
       topBarWaitGen++;
@@ -106,11 +137,12 @@
         clearTimeout(quickPillsSyncTimer);
         quickPillsSyncTimer = null;
       }
-      if (modeButtonObserver) {
-        modeButtonObserver.disconnect();
-        modeButtonObserver = null;
-        observedModeButton = null;
+      clearNavSyncTimers();
+      if (menuOpenSyncTimer) {
+        clearTimeout(menuOpenSyncTimer);
+        menuOpenSyncTimer = null;
       }
+      disconnectModeObservers();
     }
 
     function remove() {
@@ -119,34 +151,101 @@
       if (existing) existing.remove();
     }
 
+    function scheduleMenuOpenedPassiveSync() {
+      if (typeof onModeMenuOpened !== 'function' || isTornDown() || isOperationRunning()) return;
+      if (menuOpenSyncTimer) clearTimeout(menuOpenSyncTimer);
+      menuOpenSyncTimer = setTimeout(() => {
+        menuOpenSyncTimer = null;
+        if (isTornDown() || isOperationRunning()) return;
+        try {
+          onModeMenuOpened();
+        } catch (_) {}
+      }, 70);
+    }
+
     function attachModeButtonObserver() {
       if (!shouldShow()) return false;
-      const modeBtn = findModeSwitcherButton();
+      const modeBtn = findLiveModeButton();
       if (!modeBtn) return false;
-      if (observedModeButton === modeBtn && modeButtonObserver) return true;
 
-      if (modeButtonObserver) {
-        modeButtonObserver.disconnect();
-        modeButtonObserver = null;
+      const switcherHost =
+        typeof modeBtn.closest === 'function' ? modeBtn.closest('bard-mode-switcher') : null;
+      const observeTarget = switcherHost || modeBtn;
+      const hostParent = observeTarget.parentElement || null;
+      const canObserveParent =
+        Boolean(hostParent) &&
+        hostParent !== document.body &&
+        hostParent !== document.documentElement &&
+        String(hostParent.tagName || '').toUpperCase() !== 'MAIN';
+
+      if (
+        observedModeButton === modeBtn &&
+        observedModeTarget === observeTarget &&
+        modeBtn.isConnected !== false &&
+        modeButtonObserver
+      ) {
+        return true;
       }
 
+      disconnectModeObservers();
+
       observedModeButton = modeBtn;
+      observedModeTarget = observeTarget;
       modeButtonObserver = new MutationObserver(() => {
+        if (isTornDown()) return;
+        const currentBtn = findLiveModeButton();
+        if (!currentBtn || currentBtn !== observedModeButton || observedModeButton.isConnected === false) {
+          if (!attachModeButtonObserver()) {
+            ensureModeButtonObservedOnce(6000);
+          }
+        }
+        if (currentBtn && currentBtn.getAttribute('aria-expanded') === 'true' && !isOperationRunning()) {
+          scheduleMenuOpenedPassiveSync();
+        }
         scheduleActiveSync(80);
       });
-      modeButtonObserver.observe(modeBtn, {
+      modeButtonObserver.observe(observeTarget, {
         childList: true,
         subtree: true,
-        characterData: true
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['aria-label', 'disabled', 'aria-disabled', 'aria-expanded']
       });
+
+      if (canObserveParent) {
+        observedHostParent = hostParent;
+        hostParentObserver = new MutationObserver(() => {
+          if (isTornDown()) return;
+          const currentBtn = findLiveModeButton();
+          if (!currentBtn || currentBtn !== observedModeButton || observedModeButton?.isConnected === false) {
+            if (!attachModeButtonObserver()) {
+              ensureModeButtonObservedOnce(6000);
+            }
+            scheduleActiveSync(100);
+          }
+        });
+        hostParentObserver.observe(hostParent, {
+          childList: true,
+          subtree: false
+        });
+      }
+
       return true;
     }
 
     // One-shot waiter (no permanent setInterval): waits until <bard-mode-switcher> mounts once,
-    // attaches MutationObserver to the button, then disconnects completely for 0 idle CPU usage.
+    // attaches MutationObserver to the button/host, then disconnects completely for 0 idle CPU usage.
     function ensureModeButtonObservedOnce(timeoutMs = 8000) {
       if (!shouldShow()) return;
-      if (observedModeButton?.isConnected && modeButtonObserver) return;
+      const liveBtn = findLiveModeButton();
+      if (
+        liveBtn &&
+        observedModeButton === liveBtn &&
+        observedModeButton.isConnected !== false &&
+        modeButtonObserver
+      ) {
+        return;
+      }
       if (attachModeButtonObserver()) {
         const bar = document.getElementById('gem-quick-model-pills');
         if (bar) mountBarElement(bar);
@@ -155,7 +254,7 @@
       }
       const myGen = ++modeButtonWaitGen;
       waitForCondition(
-        () => (isTornDown() || myGen !== modeButtonWaitGen ? '__abort__' : findModeSwitcherButton()),
+        () => (isTornDown() || myGen !== modeButtonWaitGen ? '__abort__' : findLiveModeButton()),
         timeoutMs,
         150,
         {
@@ -176,23 +275,39 @@
       });
     }
 
+    function runActiveSyncNow() {
+      if (!shouldShow()) return;
+      const bar = document.getElementById('gem-quick-model-pills');
+      if (!bar || !bar.isConnected) {
+        render();
+        return;
+      }
+      mountBarElement(bar);
+      if (!attachModeButtonObserver()) {
+        ensureModeButtonObservedOnce(4000);
+      }
+      updateActiveState();
+    }
+
     function scheduleActiveSync(delayMs = 120) {
       if (!shouldShow()) return;
       if (quickPillsSyncTimer) clearTimeout(quickPillsSyncTimer);
       quickPillsSyncTimer = setTimeout(() => {
         quickPillsSyncTimer = null;
-        if (!shouldShow()) return;
-        const bar = document.getElementById('gem-quick-model-pills');
-        if (!bar || !bar.isConnected) {
-          render();
-          return;
-        }
-        mountBarElement(bar);
-        if (!attachModeButtonObserver()) {
-          ensureModeButtonObservedOnce(4000);
-        }
-        updateActiveState();
+        runActiveSyncNow();
       }, delayMs);
+    }
+
+    function scheduleNavigationSync(delays = [350, 1100]) {
+      if (!shouldShow()) return;
+      clearNavSyncTimers();
+      for (const delayMs of delays) {
+        const id = setTimeout(() => {
+          navSyncTimers = navSyncTimers.filter((t) => t !== id);
+          runActiveSyncNow();
+        }, delayMs);
+        navSyncTimers.push(id);
+      }
     }
 
     function updateActiveState() {
@@ -247,6 +362,7 @@
       } finally {
         switchingPillId = null;
         updateActiveState();
+        scheduleNavigationSync([300, 900]);
       }
     }
 
@@ -334,11 +450,10 @@
         render();
       } else {
         mountBarElement(bar);
-        if (!observedModeButton?.isConnected) {
+        if (!attachModeButtonObserver()) {
           ensureModeButtonObservedOnce(4000);
-        } else {
-          updateActiveState();
         }
+        updateActiveState();
       }
     }
 
@@ -348,6 +463,7 @@
       remove,
       updateActiveState,
       scheduleActiveSync,
+      scheduleNavigationSync,
       ensureModeButtonObservedOnce,
       onTabVisible,
       teardown: remove

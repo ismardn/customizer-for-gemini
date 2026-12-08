@@ -498,4 +498,233 @@ describe('folders-store.js', () => {
     assert.equal(reloadedOnHome.store.getFoldersById().get(fA.id).collapsed, true);
     assert.equal(reloadedOnHome.store.getFoldersById().get(fB.id).collapsed, true);
   });
+
+  it('nudges sidebar infinite scroll automatically and on downward wheel when hideFiledInRecents shrinks list below viewport', async (t) => {
+    const docListeners = new Map();
+    const scrollEvents = [];
+    const spacersAdded = [];
+
+    const makeEl = (tag) => {
+      const attrs = new Map();
+      const children = [];
+      const el = {
+        tagName: tag.toUpperCase(),
+        dataset: {},
+        style: {},
+        classList: {
+          add() {},
+          remove() {},
+          toggle() {},
+          contains: () => false
+        },
+        children,
+        parentElement: null,
+        isConnected: true,
+        scrollTop: 0,
+        clientHeight: 0,
+        scrollHeight: 0,
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        hasAttribute: (k) => attrs.has(k),
+        removeAttribute: (k) => attrs.delete(k),
+        addEventListener() {},
+        removeEventListener() {},
+        matches: (sel) => {
+          if (sel.includes('.overflow-container') && el === scrollContainer) return true;
+          if (sel.includes('bard-sidenav') && el === sidenav) return true;
+          return false;
+        },
+        closest: (sel) => {
+          let cur = el;
+          while (cur) {
+            if (cur.matches?.(sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        appendChild(ch) {
+          ch.parentElement = el;
+          children.push(ch);
+          if (ch.hasAttribute?.('data-gem-scroll-nudge-spacer')) {
+            spacersAdded.push(ch);
+          }
+          return ch;
+        },
+        remove() {
+          if (!this.parentElement) return;
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx !== -1) this.parentElement.children.splice(idx, 1);
+          this.parentElement = null;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        dispatchEvent(evt) {
+          if (evt?.type === 'scroll') {
+            scrollEvents.push({
+              target: el,
+              scrollTop: el.scrollTop,
+              hadSpacer: children.some((c) => c.hasAttribute?.('data-gem-scroll-nudge-spacer'))
+            });
+          }
+          return true;
+        }
+      };
+      return el;
+    };
+
+    const sidenav = makeEl('bard-sidenav');
+    const scrollContainer = makeEl('div');
+    scrollContainer.clientHeight = 700;
+    scrollContainer.scrollHeight = 320; // Under-filled after hiding filed chats!
+    sidenav.appendChild(scrollContainer);
+
+    const convList = makeEl('conversations-list');
+    scrollContainer.appendChild(convList);
+
+    const row1 = makeEl('gem-nav-list-item');
+    row1.setAttribute('data-conversation-id', 'c_conv1');
+    const row2 = makeEl('gem-nav-list-item');
+    row2.setAttribute('data-conversation-id', 'c_conv2');
+    convList.appendChild(row1);
+    convList.appendChild(row2);
+
+    convList.querySelectorAll = (sel) => {
+      if (sel.includes('gem-nav-list-item')) return [row1, row2];
+      if (sel === '[data-gem-filed="true"]') {
+        return [row1, row2].filter((r) => r.getAttribute('data-gem-filed') === 'true');
+      }
+      return [];
+    };
+    convList.querySelector = (sel) => {
+      if (sel === '[data-gem-filed="true"]') {
+        return [row1, row2].find((r) => r.getAttribute('data-gem-filed') === 'true') || null;
+      }
+      return null;
+    };
+
+    const rootEl = makeEl('html');
+    const doc = {
+      documentElement: rootEl,
+      body: makeEl('body'),
+      createElement: (tag) => makeEl(tag),
+      querySelector: (sel) => (sel === 'conversations-list' ? convList : null),
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = docListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      }
+    };
+
+    const env = createExtensionSandbox({
+      scripts: [
+        'src/shared/utils.js',
+        'src/shared/settings.js',
+        'src/shared/folders-common.js',
+        'src/content/folders-store.js'
+      ],
+      chromeOptions: {
+        localStorage: {
+          customizerSettings: {
+            schemaVersion: 13,
+            modules: { foldersEnabled: true },
+            folders: { hideFiledInRecents: true }
+          }
+        },
+        syncStorage: {
+          gem_f_meta_u0: { v: 1, order: ['f1'] },
+          gem_f_item_f1: {
+            id: 'f1',
+            acc: '0',
+            name: 'Work',
+            color: '#3b82f6',
+            items: [{ id: 'conv1', title: 'Filed chat', path: '/app/conv1' }]
+          }
+        }
+      },
+      document: doc,
+      location: { href: 'https://gemini.google.com/app', pathname: '/app', search: '' }
+    });
+    t.after(() => env.cleanup());
+
+    env.context.window = env.context;
+    env.context.top = env.context;
+    env.context.Event = Event;
+    env.context.addEventListener = () => {};
+    env.context.removeEventListener = () => {};
+    env.context.getComputedStyle = () => ({ overflowY: 'auto' });
+    env.context.MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    env.context.GeminiFoldersUI = {
+      createFoldersUI: () => ({
+        DRAG_MIME: 'application/x-gem-conv',
+        ICONS: { folderPlus: '' },
+        createSvg: () => makeEl('svg'),
+        setConversationDragGhost() {},
+        findSidebarMountTarget: () => null,
+        scheduleFoldersHorizontalAlignment() {},
+        resetAlignmentCache() {},
+        ensureSectionMounted: () => true,
+        isSectionConnected: () => true,
+        hasSectionContent: () => true,
+        renderFoldersSection() {},
+        updateFolderBlockCollapsedUI() {},
+        updateConversationTitleInUI() {},
+        updateActiveFolderItemHighlight() {},
+        openFolderPicker() {},
+        hideFolderPicker() {},
+        hideFolderContextMenu() {},
+        closeFolderModal() {},
+        closeDeleteModal() {},
+        handlePointerDown() {},
+        handleEscapeKey: () => false,
+        cancelAlignmentRaf() {},
+        removeSection() {},
+        teardown() {}
+      })
+    };
+
+    env.loadScript('src/content/folders.js');
+    t.after(() => env.context.__gemFoldersTeardown?.());
+
+    // Wait for initial sync + auto scroll nudge (120ms)
+    await new Promise((r) => setTimeout(r, 200));
+
+    assert.equal(row1.getAttribute('data-gem-filed'), 'true');
+    assert.equal(row2.getAttribute('data-gem-filed'), null);
+    assert.equal(scrollEvents.length, 1, 'Should auto-nudge scroll container once when under-filled');
+    assert.equal(scrollEvents[0].scrollTop, 4, 'Should temporarily set scrollTop > 0 during nudge');
+    assert.equal(scrollEvents[0].hadSpacer, true, 'Should append transient spacer while emitting scroll');
+    assert.equal(scrollContainer.scrollTop, 0, 'Should restore scrollTop synchronously after nudge');
+    assert.equal(
+      scrollContainer.children.some((c) => c.hasAttribute?.('data-gem-scroll-nudge-spacer')),
+      false,
+      'Transient spacer must be removed synchronously'
+    );
+
+    // Wait past wheel throttle (400ms), then simulate user scrolling down with mouse wheel on sidebar
+    await new Promise((r) => setTimeout(r, 450));
+    const wheelHandlers = docListeners.get('wheel') || [];
+    assert.ok(wheelHandlers.length > 0);
+    for (const fn of wheelHandlers) {
+      fn({ deltaY: 100, target: convList });
+    }
+    assert.equal(scrollEvents.length, 2, 'Downward wheel at bottom of under-filled sidebar should re-nudge pagination');
+
+    // When container HAS plenty of room to scroll natively, wheel should NOT nudge
+    await new Promise((r) => setTimeout(r, 450));
+    scrollContainer.scrollHeight = 1400;
+    scrollContainer.scrollTop = 0;
+    for (const fn of wheelHandlers) {
+      fn({ deltaY: 100, target: convList });
+    }
+    assert.equal(scrollEvents.length, 2, 'Should not nudge when native scroll still has room');
+  });
 });

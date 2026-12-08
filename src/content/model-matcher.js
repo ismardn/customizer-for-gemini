@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const MATCHER_VERSION = 1;
+  const MATCHER_VERSION = 2;
   if (
     globalRoot.GeminiModelMatcher &&
     globalRoot.GeminiModelMatcher.version >= MATCHER_VERSION
@@ -239,12 +239,23 @@
     return { modelQuery: norm, levelQuery: '' };
   }
 
+  function doesSublabelLookLikeModelName(sublabel, label = '') {
+    const subNorm = normalizeText(sublabel);
+    const labelNorm = normalizeText(label);
+    if (!subNorm || labelNorm === 'auto') return false;
+    const subWords = subNorm.split(' ').filter(Boolean);
+    return subWords.length <= 4 && !/['’]/.test(String(sublabel || ''));
+  }
+
   function normalizeCatalogOptions(models) {
     if (!Array.isArray(models)) return [];
     return models.map((m) => {
       const labelNorm = normalizeText(m.label || '');
       const subNorm = normalizeText(m.sublabel || '');
-      const shortBase = stripLeadingNumber(subNorm) || labelNorm;
+      const subLooksLikeModelName = doesSublabelLookLikeModelName(m.sublabel, m.label);
+      const shortBase = subLooksLikeModelName
+        ? stripLeadingNumber(subNorm) || subNorm
+        : labelNorm;
       return {
         ...m,
         labelNorm,
@@ -253,6 +264,165 @@
         isLocked: false
       };
     });
+  }
+
+  function stripLeadingGeminiBrand(raw) {
+    const cleaned = cleanText(raw);
+    if (!cleaned) return '';
+    return cleaned.replace(/^gemini\s+/i, '').trim();
+  }
+
+  function extractTrailingKnownLevel(rawText) {
+    const cleaned = cleanText(rawText);
+    const norm = normalizeText(cleaned);
+    if (!norm) return { modelText: '', levelText: '', levelCanonical: null };
+
+    const tokens = norm.split(' ').filter(Boolean);
+    if (tokens.length < 2) {
+      return { modelText: cleaned, levelText: '', levelCanonical: null };
+    }
+
+    for (const tailLen of [2, 1]) {
+      if (tokens.length <= tailLen) continue;
+      const tail = tokens.slice(tokens.length - tailLen).join(' ');
+      const canonical = getCanonicalLevelKey(tail);
+      if (canonical) {
+        const head = tokens.slice(0, tokens.length - tailLen).join(' ');
+        if (!head || head === 'gemini') continue;
+        return { modelText: head, levelText: tail, levelCanonical: canonical };
+      }
+    }
+
+    return { modelText: cleaned, levelText: '', levelCanonical: null };
+  }
+
+  function matchCandidateToCatalog(candidate, catalogOpts, minScore = 500) {
+    const cleaned = cleanText(candidate);
+    if (!cleaned || !Array.isArray(catalogOpts) || catalogOpts.length === 0) return null;
+    if (!normalizeText(cleaned)) return null;
+
+    const direct = findBestModel(cleaned, catalogOpts);
+    if (direct && direct.score >= minScore) return direct.option;
+
+    const withoutBrand = stripLeadingGeminiBrand(cleaned);
+    if (withoutBrand && normalizeText(withoutBrand) !== normalizeText(cleaned)) {
+      const strippedMatch = findBestModel(withoutBrand, catalogOpts);
+      if (strippedMatch && strippedMatch.score >= minScore) return strippedMatch.option;
+    }
+
+    return null;
+  }
+
+  function parseButtonModelAndLevel(buttonInput, catalogOpts = []) {
+    const isObj = buttonInput && typeof buttonInput === 'object';
+    const fullLabel = cleanText(isObj ? buttonInput.fullLabel : buttonInput);
+    const primary = cleanText(isObj ? buttonInput.primary : '');
+    const secondary = cleanText(isObj ? buttonInput.secondary : '');
+
+    if (!fullLabel) {
+      return { matchedModel: null, modelText: '', levelText: '', levelCanonical: null };
+    }
+
+    const opts = Array.isArray(catalogOpts) ? catalogOpts : [];
+
+    // 1. If secondary text is explicitly a thinking level (e.g. primary="4 Neon", secondary="High"),
+    //    unless primary is just the "Gemini" brand (e.g. primary="Gemini", secondary="Fast").
+    if (secondary && normalizeText(primary) !== 'gemini') {
+      const secCanonical = getCanonicalLevelKey(secondary);
+      if (secCanonical) {
+        const modelText = primary || fullLabel;
+        const matchedModel = matchCandidateToCatalog(modelText, opts);
+        return {
+          matchedModel,
+          modelText,
+          levelText: secondary,
+          levelCanonical: secCanonical
+        };
+      }
+    }
+
+    // 2. Direct full-label match against catalog (exact model name without extra level token)
+    const directFull = matchCandidateToCatalog(fullLabel, opts);
+    if (directFull) {
+      return {
+        matchedModel: directFull,
+        modelText: fullLabel,
+        levelText: '',
+        levelCanonical: null
+      };
+    }
+
+    // 3. Split trailing thinking level from fullLabel (e.g. "4 Neon High", "Gemini 3 Pro Élevé").
+    //    Check brand-stripped text first so "Gemini Fast" becomes "Fast" instead of model="gemini" + level="fast".
+    const candidatesToSplit = [];
+    const fullWithoutBrand = stripLeadingGeminiBrand(fullLabel);
+    if (fullWithoutBrand && normalizeText(fullWithoutBrand) !== normalizeText(fullLabel)) {
+      candidatesToSplit.push(fullWithoutBrand);
+    }
+    candidatesToSplit.push(fullLabel);
+
+    for (const candidate of candidatesToSplit) {
+      if (opts.length > 0) {
+        const split = splitModelAndLevelQuery(candidate, '', opts);
+        if (split.modelQuery && split.levelQuery) {
+          const levelCanonical = getCanonicalLevelKey(split.levelQuery);
+          const matchedModel = matchCandidateToCatalog(split.modelQuery, opts);
+          if (matchedModel && levelCanonical) {
+            return {
+              matchedModel,
+              modelText: split.modelQuery,
+              levelText: split.levelQuery,
+              levelCanonical
+            };
+          }
+        }
+      }
+      const trailing = extractTrailingKnownLevel(candidate);
+      if (trailing.levelCanonical && trailing.modelText) {
+        const matchedModel = matchCandidateToCatalog(trailing.modelText, opts);
+        if (matchedModel || opts.length === 0) {
+          return {
+            matchedModel,
+            modelText: trailing.modelText,
+            levelText: trailing.levelText,
+            levelCanonical: trailing.levelCanonical
+          };
+        }
+      }
+    }
+
+    // 4. Separate primary/secondary model candidates (e.g. primary="Pro", secondary="4 Neon" or primary="Gemini", secondary="2.5 Pro")
+    if (secondary) {
+      const secMatch = matchCandidateToCatalog(secondary, opts);
+      if (secMatch) {
+        return {
+          matchedModel: secMatch,
+          modelText: secondary,
+          levelText: '',
+          levelCanonical: null
+        };
+      }
+    }
+    if (primary) {
+      const priMatch = matchCandidateToCatalog(primary, opts);
+      if (priMatch) {
+        return {
+          matchedModel: priMatch,
+          modelText: primary,
+          levelText: '',
+          levelCanonical: null
+        };
+      }
+    }
+
+    // 5. No catalog match: still preserve any trailing thinking level (e.g. "4 Neon High")
+    const fallbackSplit = extractTrailingKnownLevel(fullWithoutBrand || fullLabel);
+    return {
+      matchedModel: null,
+      modelText: fallbackSplit.modelText || fullLabel,
+      levelText: fallbackSplit.levelText,
+      levelCanonical: fallbackSplit.levelCanonical
+    };
   }
 
   function resolvePillTargetModel(pill, catalogOpts) {
@@ -264,18 +434,43 @@
     return null;
   }
 
+  function findCatalogOptionForActive(activeInfo, catalogOpts) {
+    if (!activeInfo || !Array.isArray(catalogOpts) || catalogOpts.length === 0) return null;
+    if (activeInfo.modelModeId) {
+      const targetId = activeInfo.modelModeId.toLowerCase();
+      const byModeId = catalogOpts.find(
+        (opt) => opt.modeId && opt.modeId.toLowerCase() === targetId
+      );
+      if (byModeId) return byModeId;
+    }
+    if (activeInfo.modelSlug) {
+      const targetSlug = activeInfo.modelSlug.toLowerCase();
+      const bySlug = catalogOpts.find((opt) => opt.slug && opt.slug.toLowerCase() === targetSlug);
+      if (bySlug) return bySlug;
+    }
+    return null;
+  }
+
   function doesPillMatchModel(pill, activeInfo, catalogOpts) {
     if (!pill || !pill.model || !activeInfo) return false;
     const pillCatalogOpt = resolvePillTargetModel(pill, catalogOpts);
 
     if (pillCatalogOpt) {
-      if (
-        activeInfo.modelModeId &&
-        pillCatalogOpt.modeId &&
-        activeInfo.modelModeId.toLowerCase() === pillCatalogOpt.modeId.toLowerCase()
-      ) {
-        return true;
+      if (activeInfo.modelModeId && pillCatalogOpt.modeId) {
+        return activeInfo.modelModeId.toLowerCase() === pillCatalogOpt.modeId.toLowerCase();
       }
+
+      const activeCatalogOpt = findCatalogOptionForActive(activeInfo, catalogOpts);
+      if (activeCatalogOpt) {
+        if (activeCatalogOpt.modeId && pillCatalogOpt.modeId) {
+          return activeCatalogOpt.modeId.toLowerCase() === pillCatalogOpt.modeId.toLowerCase();
+        }
+        if (activeCatalogOpt.slug && pillCatalogOpt.slug) {
+          return activeCatalogOpt.slug.toLowerCase() === pillCatalogOpt.slug.toLowerCase();
+        }
+        return activeCatalogOpt === pillCatalogOpt;
+      }
+
       if (
         activeInfo.modelSlug &&
         pillCatalogOpt.slug &&
@@ -285,14 +480,17 @@
       }
     }
 
+    const activeLabel = activeInfo.label || activeInfo.buttonLabel || '';
+    const activeSublabel = activeInfo.sublabel || '';
+    const subLooksLikeModelName = doesSublabelLookLikeModelName(activeSublabel, activeLabel);
     const activeOption = {
       modeId: activeInfo.modelModeId || '',
-      label: activeInfo.label || '',
-      sublabel: activeInfo.sublabel || '',
-      labelNorm: normalizeText(activeInfo.label || activeInfo.buttonLabel || ''),
-      subNorm: normalizeText(activeInfo.sublabel || ''),
+      label: activeLabel,
+      sublabel: subLooksLikeModelName ? activeSublabel : '',
+      labelNorm: normalizeText(activeLabel),
+      subNorm: subLooksLikeModelName ? normalizeText(activeSublabel) : '',
       shortBase: stripLeadingNumber(
-        normalizeText(activeInfo.sublabel || activeInfo.buttonLabel || '')
+        normalizeText((subLooksLikeModelName ? activeSublabel : '') || activeLabel)
       ),
       slug: activeInfo.modelSlug || slugify(activeInfo.buttonLabel || ''),
       isLocked: false
@@ -329,7 +527,9 @@
     scoreThinkingLevelMatch,
     findBestThinkingLevel,
     splitModelAndLevelQuery,
+    doesSublabelLookLikeModelName,
     normalizeCatalogOptions,
+    parseButtonModelAndLevel,
     resolvePillTargetModel,
     doesPillMatchModel,
     doesPillMatchLevel

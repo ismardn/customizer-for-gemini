@@ -294,4 +294,93 @@ describe('customizer.js', () => {
     assert.equal(rootEl.getAttribute('data-gem-bg-pattern'), 'none');
     assert.equal(rootEl.style.getPropertyValue('--gem-bg-accent-rgb'), '');
   });
+
+  it('never hides pagination/show-more buttons inside expandable-section[storagekey="chats"] during sidebar cleanup', (t) => {
+    const attrsByEl = new WeakMap();
+    const makeNode = (tag, { attrs = {}, text = '', closestMatch = null } = {}) => {
+      const map = new Map(Object.entries(attrs));
+      const el = {
+        tagName: tag.toUpperCase(),
+        textContent: text,
+        children: [],
+        parentElement: null,
+        className: '',
+        getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+        setAttribute: (k, v) => map.set(k, String(v)),
+        hasAttribute: (k) => map.has(k),
+        removeAttribute: (k) => map.delete(k),
+        matches: () => false,
+        closest: (sel) => (closestMatch ? closestMatch(sel) : null),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      attrsByEl.set(el, map);
+      return el;
+    };
+
+    const showMoreInChats = makeNode('button', {
+      text: 'Afficher plus',
+      closestMatch: (sel) => (sel.includes('expandable-section[storagekey="chats"]') ? {} : null)
+    });
+    const extraNavBtn = makeNode('button', {
+      text: 'Afficher plus',
+      closestMatch: () => null
+    });
+
+    const sidebarRoot = makeNode('bard-sidenav');
+    sidebarRoot.querySelectorAll = (sel) => {
+      if (sel.includes('side-nav-action-button')) return [showMoreInChats, extraNavBtn];
+      return [];
+    };
+
+    const rootEl = createMockRootElement();
+    const mockDocument = {
+      body: {},
+      documentElement: rootEl,
+      querySelector: (sel) => (sel === 'bard-sidenav' ? sidebarRoot : null),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const env = createExtensionSandbox({
+      scripts: ['src/shared/utils.js', 'src/shared/settings.js'],
+      chromeOptions: {
+        localStorage: {
+          customizerSettings: {
+            schemaVersion: 13,
+            modules: { sidebarCleanupEnabled: true },
+            sidebarCleanup: { hideExtraNav: true }
+          }
+        }
+      },
+      document: mockDocument,
+      location: { href: 'https://gemini.google.com/app', pathname: '/app', search: '' }
+    });
+    t.after(() => env.cleanup());
+    env.context.window = env.context;
+    env.context.top = env.context;
+    env.context.addEventListener = () => {};
+    env.context.removeEventListener = () => {};
+    env.context.dispatchEvent = () => {};
+    env.context.MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    env.chrome.runtime.onMessage = { addListener() {}, removeListener() {} };
+
+    env.loadScript('src/content/customizer.js');
+    t.after(() => env.context.__gemCustomizerTeardown?.());
+
+    assert.equal(
+      showMoreInChats.getAttribute('data-gem-sb-role'),
+      null,
+      'Pagination button inside chats section must never be tagged as extra-nav'
+    );
+    assert.equal(
+      extraNavBtn.getAttribute('data-gem-sb-role'),
+      'extra-nav',
+      'Extra nav "Afficher plus" outside chats section should still be tagged'
+    );
+  });
 });

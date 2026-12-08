@@ -8,12 +8,32 @@ function makeSimpleEl(tag = 'div', id = '') {
   const styleMap = new Map();
   const children = [];
   const listeners = new Map();
+  let textVal = '';
   const el = {
     tagName: tag.toUpperCase(),
     id,
     title: '',
     type: '',
-    textContent: '',
+    get textContent() {
+      return textVal;
+    },
+    set textContent(v) {
+      textVal = String(v ?? '');
+      if (textVal === '') {
+        for (const ch of children) ch.parentElement = null;
+        children.length = 0;
+      }
+    },
+    get className() {
+      return Array.from(classes).join(' ');
+    },
+    set className(v) {
+      classes.clear();
+      String(v || '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .forEach((c) => classes.add(c));
+    },
     value: '',
     innerText: '',
     isContentEditable: false,
@@ -161,11 +181,24 @@ function createSwitcherFlowEnv(
   });
   t.after(() => env.cleanup());
 
-  const modeBtn = makeSimpleEl('button');
+  const modeHost = makeSimpleEl('bard-mode-switcher');
+  const composerWrapper = makeSimpleEl('div');
+  composerWrapper.appendChild(modeHost);
+  body.appendChild(composerWrapper);
+
+  let modeBtn = makeSimpleEl('button');
+  modeBtn.closest = (sel) => (sel === 'bard-mode-switcher' ? modeHost : null);
+  modeHost.appendChild(modeBtn);
+  let modeBtnDisabled = false;
+  let customButtonLabel = null;
+  let customButtonParts = null;
+
   const modeMenu = makeSimpleEl('gem-menu');
   const proEl = makeSimpleEl('gem-menu-item');
   const flashEl = makeSimpleEl('gem-menu-item');
   let selectedSlug = 'flash';
+
+  const observers = [];
 
   const stubModelDom = {
     version: 99,
@@ -173,9 +206,24 @@ function createSwitcherFlowEnv(
     getComposerWaitRoot: () => body,
     captureEditableFocus: () => (doc.activeElement && (doc.activeElement.isContentEditable || doc.activeElement.tagName === 'TEXTAREA') ? doc.activeElement : null),
     restoreEditableFocus() {},
-    findModeSwitcherButton: () => modeBtn,
+    findModeSwitcherButton: ({ includeDisabled = false } = {}) => {
+      if (!modeBtn) return null;
+      if (!includeDisabled && modeBtnDisabled) return null;
+      return modeBtn;
+    },
     isNativeDialogOpen: () => false,
-    getCurrentButtonLabel: () => (selectedSlug === 'pro' ? 'Pro' : 'Flash'),
+    getCurrentButtonParts: (btn) => {
+      if (!btn) return { fullLabel: '', primary: '', secondary: '' };
+      if (customButtonParts) return customButtonParts;
+      const fullLabel =
+        customButtonLabel !== null ? customButtonLabel : selectedSlug === 'pro' ? 'Pro' : 'Flash';
+      return { fullLabel, primary: fullLabel, secondary: '' };
+    },
+    getCurrentButtonLabel: (btn) => {
+      if (!btn) return '';
+      if (customButtonParts) return customButtonParts.fullLabel;
+      return customButtonLabel !== null ? customButtonLabel : selectedSlug === 'pro' ? 'Pro' : 'Flash';
+    },
     findOpenModeMenu: () => null,
     extractModeItems: () => [
       {
@@ -238,8 +286,20 @@ function createSwitcherFlowEnv(
   env.context.addEventListener = () => {};
   env.context.removeEventListener = () => {};
   env.context.MutationObserver = class {
-    observe() {}
-    disconnect() {}
+    constructor(cb) {
+      this._cb = cb;
+      this._target = null;
+      this._connected = false;
+      observers.push(this);
+    }
+    observe(target) {
+      this._target = target;
+      this._connected = true;
+    }
+    disconnect() {
+      this._connected = false;
+      this._target = null;
+    }
   };
   env.context.requestAnimationFrame = (cb) => {
     cb();
@@ -275,11 +335,38 @@ function createSwitcherFlowEnv(
     clickedItems,
     openMenuCalls,
     proEl,
+    flashEl,
+    modeHost,
+    composerWrapper,
     setSelectedSlug(slug) {
       selectedSlug = slug;
     },
     getSelectedSlug() {
       return selectedSlug;
+    },
+    setButtonDisabled(val) {
+      modeBtnDisabled = Boolean(val);
+    },
+    setCustomButtonLabel(label) {
+      customButtonLabel = label;
+      customButtonParts = null;
+    },
+    setCustomButtonParts(parts) {
+      customButtonParts = parts;
+    },
+    replaceModeButton() {
+      if (modeBtn) modeBtn.remove();
+      modeBtn = makeSimpleEl('button');
+      modeBtn.closest = (sel) => (sel === 'bard-mode-switcher' ? modeHost : null);
+      modeHost.appendChild(modeBtn);
+      return modeBtn;
+    },
+    notifyMutationOn(target) {
+      for (const obs of [...observers]) {
+        if (obs._connected && obs._target === target) {
+          obs._cb([]);
+        }
+      }
     }
   };
 }
@@ -495,5 +582,155 @@ describe('model-switcher.js & model-pills.js flow', () => {
     await new Promise((r) => setTimeout(r, 900));
     assert.equal(env.getSelectedSlug(), 'pro');
     assert.equal(env.openMenuCalls.length, 2);
+  });
+
+  it('tracks pills accurately when button label includes a thinking level or button is temporarily disabled', async (t) => {
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app/conv123',
+      localStorage: {
+        discoveredGeminiModels: {
+          updatedAt: Date.now(),
+          accountIndex: '0',
+          currentButtonLabel: 'Pro High',
+          models: [
+            { modeId: 'pro', label: 'Pro', sublabel: '2.5 Pro', displayName: '2.5 Pro (Pro)', slug: 'pro', selected: true },
+            { modeId: 'flash', label: 'Flash', sublabel: '2.5 Flash', displayName: '2.5 Flash (Flash)', slug: 'flash', selected: false }
+          ],
+          thinkingLevels: [
+            { label: 'Low', slug: 'low', canonical: 'low', selected: false },
+            { label: 'High', slug: 'high', canonical: 'high', selected: true }
+          ]
+        },
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: {
+            quickPillsEnabled: true,
+            quickPills: [
+              { id: 'p-pro-low', label: 'Pro Low', model: 'pro', thinkingLevel: 'low', color: '#3b82f6' },
+              { id: 'p-pro-high', label: 'Pro High', model: 'pro', thinkingLevel: 'high', color: '#8b5cf6' },
+              { id: 'p-flash', label: 'Flash', model: 'flash', thinkingLevel: '', color: '#10b981' }
+            ]
+          }
+        }
+      }
+    });
+
+    env.setSelectedSlug('pro');
+    env.setCustomButtonParts({ fullLabel: '2.5 Pro High', primary: '2.5 Pro', secondary: 'High' });
+    env.notifyMutationOn(env.modeHost);
+    await new Promise((r) => setTimeout(r, 130));
+
+    const getActiveIds = () => {
+      const bar = env.doc.getElementById('gem-quick-model-pills');
+      return bar
+        .querySelectorAll('.gem-quick-pill')
+        .filter((b) => b.classList.contains('is-active'))
+        .map((b) => b.getAttribute('data-pill-id'));
+    };
+
+    assert.deepEqual(getActiveIds(), ['p-pro-high']);
+
+    // Gemini changes thinking level on button to Low while button is temporarily disabled (e.g. streaming)
+    env.setButtonDisabled(true);
+    env.setCustomButtonParts({ fullLabel: '2.5 Pro Low', primary: '2.5 Pro', secondary: 'Low' });
+    env.notifyMutationOn(env.modeHost);
+    await new Promise((r) => setTimeout(r, 130));
+    assert.deepEqual(getActiveIds(), ['p-pro-low']);
+
+    // Angular replaces the <button> inside <bard-mode-switcher> and switches to Flash
+    env.setButtonDisabled(false);
+    env.setSelectedSlug('flash');
+    env.setCustomButtonLabel('Flash');
+    env.replaceModeButton();
+    env.notifyMutationOn(env.modeHost);
+    await new Promise((r) => setTimeout(r, 130));
+    assert.deepEqual(getActiveIds(), ['p-flash']);
+  });
+
+  it('cancels New Chat defaultVerifyTimer when the user switches via a Quick Pill', async (t) => {
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app',
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: {
+            defaultModel: 'pro',
+            showToast: false,
+            quickPillsEnabled: true,
+            quickPills: [
+              { id: 'p-flash', label: 'Flash', model: 'flash', thinkingLevel: '', color: '#3b82f6' },
+              { id: 'p-pro', label: 'Pro', model: 'pro', thinkingLevel: '', color: '#10b981' }
+            ]
+          }
+        }
+      }
+    });
+
+    // Wait for New Chat default apply (Flash -> Pro) which arms +750ms verifier
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(env.getSelectedSlug(), 'pro');
+
+    // Immediately click the Flash quick pill BEFORE the +750ms verifier fires
+    const bar = env.doc.getElementById('gem-quick-model-pills');
+    const flashPillBtn = bar
+      .querySelectorAll('.gem-quick-pill')
+      .find((b) => b.getAttribute('data-pill-id') === 'p-flash');
+    flashPillBtn.click();
+
+    await new Promise((r) => setTimeout(r, 950));
+    assert.equal(
+      env.getSelectedSlug(),
+      'flash',
+      'Quick pill click must cancel defaultVerifyTimer instead of being reverted back to defaultModel'
+    );
+    assert.equal(flashPillBtn.classList.contains('is-active'), true);
+  });
+
+  it('does not bleed stale thinking level from Pro High onto Flash when switching models', async (t) => {
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app/conv456',
+      localStorage: {
+        discoveredGeminiModels: {
+          updatedAt: Date.now(),
+          accountIndex: '0',
+          currentButtonLabel: 'Pro',
+          models: [
+            { modeId: 'pro', label: 'Pro', sublabel: '2.5 Pro', displayName: '2.5 Pro (Pro)', slug: 'pro', selected: true },
+            { modeId: 'flash', label: 'Flash', sublabel: '2.5 Flash', displayName: '2.5 Flash (Flash)', slug: 'flash', selected: false }
+          ],
+          thinkingLevels: [
+            { label: 'High', slug: 'high', canonical: 'high', selected: true }
+          ]
+        },
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: {
+            quickPillsEnabled: true,
+            quickPills: [
+              { id: 'p-pro-high', label: 'Pro High', model: 'pro', thinkingLevel: 'high', color: '#8b5cf6' },
+              { id: 'p-flash-high', label: 'Flash High', model: 'flash', thinkingLevel: 'high', color: '#f59e0b' },
+              { id: 'p-flash', label: 'Flash', model: 'flash', thinkingLevel: '', color: '#10b981' }
+            ]
+          }
+        }
+      }
+    });
+
+    env.setSelectedSlug('flash');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const activeInfo = env.env.context.GeminiModelSwitcher.getActiveModelInfo();
+    assert.equal(activeInfo.modelSlug, 'flash');
+    assert.equal(activeInfo.levelSlug, '', 'Flash must not inherit Pro High thinking level from catalog');
+
+    const bar = env.doc.getElementById('gem-quick-model-pills');
+    const activeIds = bar
+      .querySelectorAll('.gem-quick-pill')
+      .filter((b) => b.classList.contains('is-active'))
+      .map((b) => b.getAttribute('data-pill-id'));
+    assert.deepEqual(activeIds, ['p-flash']);
   });
 });

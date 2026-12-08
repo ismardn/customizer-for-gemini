@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 19;
+  const FOLDERS_VERSION = 20;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -71,9 +71,18 @@
   let recentsObserver = null;
   let observedRecentsRoot = null;
   let recentsSyncTimer = null;
+  let scrollNudgeTimer = null;
   let mountRetryTimer = null;
   let unsubscribeSpaNav = null;
   let tornDown = false;
+  let lastNudgeTs = 0;
+  let lastNudgedTotalRows = -1;
+  let autoNudgesForSameCount = 0;
+  let consecutiveAutoPages = 0;
+  const MAX_AUTO_NUDGES_SAME_COUNT = 2;
+  const MAX_CONSECUTIVE_AUTO_PAGES = 6;
+  const AUTO_NUDGE_COOLDOWN_MS = 500;
+  const WHEEL_NUDGE_COOLDOWN_MS = 400;
   const nativeRowDragHandlers = new WeakMap();
 
   function parseConversationFromPath(pathname) {
@@ -115,7 +124,20 @@
     getCurrentConversationId: () => parseConversationFromPath(window.location.pathname)?.id || null,
     hooks: {
       onFullRender: () => ui && ui.renderFoldersSection(),
-      onFolderCollapseToggled: (folderId) => ui && ui.updateFolderBlockCollapsedUI(folderId),
+      onFolderCollapseToggled: (folderId) => {
+        if (ui) ui.updateFolderBlockCollapsedUI(folderId);
+        const folder = store.getFoldersById().get(folderId);
+        if (folder?.collapsed && hideFiledInRecents) {
+          const convList = document.querySelector('conversations-list');
+          if (convList) {
+            const totalRows = convList.querySelectorAll(
+              'gem-nav-list-item, [data-test-id="conversation"]'
+            ).length;
+            const hiddenCount = convList.querySelectorAll('[data-gem-filed="true"]').length;
+            maybeScheduleScrollNudge(convList, totalRows, hiddenCount, { forceReset: true });
+          }
+        }
+      },
       onConversationTitleUpdated: (convId, newTitle) =>
         ui && ui.updateConversationTitleInUI(convId, newTitle),
       onSyncRecents: () => syncRecentsList()
@@ -218,6 +240,8 @@
     const filedConvIds = store.getFiledConvIds();
     const folderOrder = store.getFolderOrder();
     const foldersById = store.getFoldersById();
+    let totalRows = 0;
+    let hiddenCount = 0;
 
     for (const row of rows) {
       if (row.parentElement?.closest('gem-nav-list-item, [data-test-id="conversation"]')) {
@@ -226,9 +250,11 @@
 
       const info = extractConvInfoFromNativeRow(row);
       if (!info) continue;
+      totalRows++;
 
       const isFiled = filedConvIds.has(info.id);
       if (isFiled) {
+        hiddenCount++;
         if (row.getAttribute('data-gem-filed') !== 'true') {
           row.setAttribute('data-gem-filed', 'true');
         }
@@ -291,6 +317,194 @@
     }
 
     ui.scheduleFoldersHorizontalAlignment(convList);
+    maybeScheduleScrollNudge(convList, totalRows, hiddenCount);
+  }
+
+  function findSidebarScrollContainer(convList) {
+    if (!convList) return null;
+    const innerScroller = convList.querySelector?.('infinite-scroller, .overflow-container');
+    if (innerScroller && innerScroller.clientHeight > 0) {
+      return innerScroller;
+    }
+
+    let fallback = null;
+    let cur = convList;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const isKnownScroller =
+        typeof cur.matches === 'function' &&
+        cur.matches('infinite-scroller, .overflow-container, .conversations-container');
+      let hasScrollableOverflow = false;
+      if (typeof window.getComputedStyle === 'function') {
+        try {
+          const ovY = window.getComputedStyle(cur)?.overflowY || '';
+          hasScrollableOverflow = ovY === 'auto' || ovY === 'scroll' || ovY === 'overlay';
+        } catch (_) {}
+      }
+      if (isKnownScroller || hasScrollableOverflow) {
+        if (cur.clientHeight > 0) return cur;
+        if (!fallback) fallback = cur;
+      }
+      if (
+        typeof cur.matches === 'function' &&
+        cur.matches('bard-sidenav, .sidenav-with-history-container')
+      ) {
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    return fallback;
+  }
+
+  function dispatchScrollNudge(scrollEl, convList, { allowTemporaryOverflow = true } = {}) {
+    if (!scrollEl || tornDown) return false;
+    const targets = new Set([scrollEl]);
+    if (convList && convList !== scrollEl && convList.matches?.('infinite-scroller')) {
+      targets.add(convList);
+    }
+    const ancestorInf = scrollEl.closest?.('infinite-scroller');
+    if (ancestorInf) targets.add(ancestorInf);
+    const childInf = scrollEl.querySelector?.('infinite-scroller');
+    if (childInf) targets.add(childInf);
+
+    const prevScrollTop = Number(scrollEl.scrollTop) || 0;
+    const clientH = Number(scrollEl.clientHeight) || 0;
+    const scrollH = Number(scrollEl.scrollHeight) || 0;
+    const isUnderFilled = clientH > 0 && scrollH <= clientH + 2;
+    const isAtBottom = clientH > 0 && scrollH - prevScrollTop - clientH <= 2;
+
+    const emitScroll = () => {
+      for (const target of targets) {
+        try {
+          target.dispatchEvent(new Event('scroll', { bubbles: false }));
+        } catch (_) {}
+      }
+    };
+
+    // When hiding filed chats collapses scrollHeight <= clientHeight, browsers clamp scrollTop to 0
+    // and never emit native scroll events. A synchronous transient spacer lets Angular's scroll
+    // listener observe scrollTop > 0 near the bottom before paint (zero flicker, zero leftover DOM).
+    if (isUnderFilled && allowTemporaryOverflow && typeof document.createElement === 'function') {
+      const spacer = document.createElement('div');
+      spacer.setAttribute('data-gem-scroll-nudge-spacer', '1');
+      spacer.style.height = `${Math.max(8, clientH - scrollH + 12)}px`;
+      spacer.style.width = '1px';
+      spacer.style.pointerEvents = 'none';
+      spacer.style.visibility = 'hidden';
+      spacer.style.flexShrink = '0';
+      try {
+        scrollEl.appendChild(spacer);
+        scrollEl.scrollTop = 4;
+        emitScroll();
+      } catch (_) {
+        emitScroll();
+      } finally {
+        try {
+          scrollEl.scrollTop = prevScrollTop;
+        } catch (_) {}
+        spacer.remove();
+      }
+      return true;
+    }
+
+    if (isAtBottom && prevScrollTop > 0) {
+      try {
+        scrollEl.scrollTop = Math.max(0, prevScrollTop - 2);
+        scrollEl.scrollTop = prevScrollTop;
+      } catch (_) {}
+    }
+    emitScroll();
+    return true;
+  }
+
+  function clearScrollNudgeTimer() {
+    if (scrollNudgeTimer) {
+      clearTimeout(scrollNudgeTimer);
+      scrollNudgeTimer = null;
+    }
+  }
+
+  function maybeScheduleScrollNudge(convList, totalRows, hiddenCount, { forceReset = false } = {}) {
+    if (!foldersEnabled || !hideFiledInRecents || tornDown || !convList || hiddenCount <= 0) {
+      clearScrollNudgeTimer();
+      if (hiddenCount <= 0) {
+        consecutiveAutoPages = 0;
+        autoNudgesForSameCount = 0;
+        lastNudgedTotalRows = -1;
+      }
+      return;
+    }
+
+    if (forceReset) {
+      autoNudgesForSameCount = 0;
+      consecutiveAutoPages = 0;
+    } else if (lastNudgedTotalRows >= 0 && totalRows > lastNudgedTotalRows) {
+      autoNudgesForSameCount = 0;
+      consecutiveAutoPages++;
+    }
+
+    if (
+      autoNudgesForSameCount >= MAX_AUTO_NUDGES_SAME_COUNT ||
+      consecutiveAutoPages >= MAX_CONSECUTIVE_AUTO_PAGES
+    ) {
+      return;
+    }
+
+    const scrollEl = findSidebarScrollContainer(convList);
+    if (!scrollEl || !(scrollEl.clientHeight > 0)) return;
+
+    const remainingBelow =
+      (Number(scrollEl.scrollHeight) || 0) -
+      (Number(scrollEl.scrollTop) || 0) -
+      (Number(scrollEl.clientHeight) || 0);
+    if (remainingBelow > 80) return;
+
+    if (scrollNudgeTimer) return;
+    const elapsed = Date.now() - lastNudgeTs;
+    const delayMs = elapsed >= AUTO_NUDGE_COOLDOWN_MS ? 120 : AUTO_NUDGE_COOLDOWN_MS - elapsed;
+
+    scrollNudgeTimer = setTimeout(() => {
+      scrollNudgeTimer = null;
+      if (!foldersEnabled || !hideFiledInRecents || tornDown) return;
+      if (!convList.isConnected) return;
+      const liveScrollEl = findSidebarScrollContainer(convList);
+      if (!liveScrollEl || !(liveScrollEl.clientHeight > 0)) return;
+      const liveHiddenCount = convList.querySelectorAll('[data-gem-filed="true"]').length;
+      if (liveHiddenCount <= 0) return;
+      const liveRemaining =
+        (Number(liveScrollEl.scrollHeight) || 0) -
+        (Number(liveScrollEl.scrollTop) || 0) -
+        (Number(liveScrollEl.clientHeight) || 0);
+      if (liveRemaining > 80) return;
+
+      lastNudgeTs = Date.now();
+      lastNudgedTotalRows = totalRows;
+      autoNudgesForSameCount++;
+      dispatchScrollNudge(liveScrollEl, convList, { allowTemporaryOverflow: true });
+    }, delayMs);
+  }
+
+  function onSidebarWheel(e) {
+    if (!foldersEnabled || !hideFiledInRecents || tornDown || !(e.deltaY > 0)) return;
+    if (!e.target?.closest?.('bard-sidenav, .sidenav-with-history-container')) return;
+    if (Date.now() - lastNudgeTs < WHEEL_NUDGE_COOLDOWN_MS) return;
+
+    const convList = document.querySelector('conversations-list');
+    if (!convList || !convList.querySelector('[data-gem-filed="true"]')) return;
+
+    const scrollEl = findSidebarScrollContainer(convList);
+    if (!scrollEl || !(scrollEl.clientHeight > 0)) return;
+
+    const remainingBelow =
+      (Number(scrollEl.scrollHeight) || 0) -
+      (Number(scrollEl.scrollTop) || 0) -
+      (Number(scrollEl.clientHeight) || 0);
+    if (remainingBelow > 48) return;
+
+    clearScrollNudgeTimer();
+    autoNudgesForSameCount = 0;
+    consecutiveAutoPages = 0;
+    lastNudgeTs = Date.now();
+    dispatchScrollNudge(scrollEl, convList, { allowTemporaryOverflow: true });
   }
 
   function isExtensionOnlyMutation(mutations) {
@@ -302,7 +516,8 @@
         if (n.nodeType !== 1) continue;
         if (
           !n.classList?.contains('gem-recents-folder-btn') &&
-          !n.classList?.contains('mat-ripple-element')
+          !n.classList?.contains('mat-ripple-element') &&
+          !n.hasAttribute?.('data-gem-scroll-nudge-spacer')
         ) {
           return false;
         }
@@ -333,6 +548,7 @@
       clearTimeout(recentsSyncTimer);
       recentsSyncTimer = null;
     }
+    clearScrollNudgeTimer();
     if (mountRetryTimer) {
       clearTimeout(mountRetryTimer);
       mountRetryTimer = null;
@@ -404,6 +620,7 @@
       : raw?.folders?.hideFiledInRecents !== false;
 
     const enabledChanged = nextEnabled !== foldersEnabled;
+    const hideFiledChanged = nextHideFiled !== hideFiledInRecents;
     foldersEnabled = nextEnabled;
     hideFiledInRecents = nextHideFiled;
 
@@ -433,6 +650,8 @@
       cleanupNativeRows();
     } else if (enabledChanged || !ui.isSectionConnected()) {
       attachRecentsObserver(0, { forceRender: true });
+    } else if (hideFiledChanged) {
+      syncRecentsList();
     }
   }
 
@@ -572,6 +791,7 @@
 
   document.addEventListener('pointerdown', onDocumentPointerDown, true);
   document.addEventListener('keydown', onDocumentKeyDown, true);
+  document.addEventListener('wheel', onSidebarWheel, { capture: true, passive: true });
   window.addEventListener('scroll', onDismissOverlays, { capture: true, passive: true });
   window.addEventListener('blur', onDismissOverlays);
   window.addEventListener('resize', onDismissOverlays);
@@ -596,6 +816,7 @@
     }
     document.removeEventListener('pointerdown', onDocumentPointerDown, true);
     document.removeEventListener('keydown', onDocumentKeyDown, true);
+    document.removeEventListener('wheel', onSidebarWheel, true);
     window.removeEventListener('scroll', onDismissOverlays, true);
     window.removeEventListener('blur', onDismissOverlays);
     window.removeEventListener('resize', onDismissOverlays);

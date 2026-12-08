@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CUSTOMIZER_VERSION = 15;
+  const CUSTOMIZER_VERSION = 16;
   if (window.__gemCustomizerVersion >= CUSTOMIZER_VERSION) return;
   if (typeof window.__gemCustomizerTeardown === 'function') {
     try {
@@ -363,7 +363,7 @@
     for (const item of navItems) {
       if (
         item.closest(
-          'conversations-list, #gem-usage-sidebar-widget, #gem-folders-section, expandable-section[storagekey="chats"] > .expandable-section-header-row, [data-test-id="chats-expandable-section"] > .expandable-section-header-row'
+          'conversations-list, #gem-usage-sidebar-widget, #gem-folders-section, expandable-section[storagekey="chats"], [data-test-id="chats-expandable-section"]'
         )
       ) {
         continue;
