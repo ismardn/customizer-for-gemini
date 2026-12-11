@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const MATCHER_VERSION = 2;
+  const MATCHER_VERSION = 3;
   if (
     globalRoot.GeminiModelMatcher &&
     globalRoot.GeminiModelMatcher.version >= MATCHER_VERSION
@@ -77,13 +77,20 @@
     const qNorm = normalizeText(queryStr);
     if (!qNorm) return 0;
 
-    if (qNorm === option.subNorm && option.subNorm) return 940;
+    const useSubNorm =
+      Boolean(option.subNorm) &&
+      (option.sublabel === undefined
+        ? option.labelNorm !== 'auto'
+        : doesSublabelLookLikeModelName(option.sublabel, option.label));
+    const effectiveSubNorm = useSubNorm ? option.subNorm : '';
+
+    if (qNorm === effectiveSubNorm && effectiveSubNorm) return 940;
     if (qNorm === option.labelNorm && option.labelNorm) return 920;
     if (qNorm === option.shortBase && option.shortBase) return 900;
     if (slugify(qNorm) === option.slug && option.slug) return 880;
 
     const qTokens = qNorm.split(' ').filter(Boolean);
-    const subWords = option.subNorm ? option.subNorm.split(' ') : [];
+    const subWords = effectiveSubNorm ? effectiveSubNorm.split(' ') : [];
     const labelWords = option.labelNorm ? option.labelNorm.split(' ') : [];
     const combinedWords = [...subWords, ...labelWords];
 
@@ -115,7 +122,10 @@
     }
 
     const allSubstringCombined = qTokens.every(
-      (t) => t.length >= 3 && (option.subNorm.includes(t) || option.labelNorm.includes(t))
+      (t) =>
+        t.length >= 3 &&
+        ((effectiveSubNorm && effectiveSubNorm.includes(t)) ||
+          (option.labelNorm && option.labelNorm.includes(t)))
     );
     if (allSubstringCombined) {
       return 300 + qTokens.length * 5;

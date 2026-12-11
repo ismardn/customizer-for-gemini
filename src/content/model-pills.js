@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const PILLS_VERSION = 5;
+  const PILLS_VERSION = 6;
   if (globalRoot.GeminiModelPills && globalRoot.GeminiModelPills.version >= PILLS_VERSION) {
     return;
   }
@@ -19,6 +19,7 @@
     getActiveModelInfo,
     applyTargetModel,
     onModeMenuOpened = null,
+    onActiveModelSynced = null,
     topBarWaitTimeoutMs = 3000
   }) {
     const { normalizeCatalogOptions, resolvePillTargetModel, doesPillMatchModel, doesPillMatchLevel } =
@@ -287,6 +288,11 @@
         ensureModeButtonObservedOnce(4000);
       }
       updateActiveState();
+      if (typeof onActiveModelSynced === 'function' && !isOperationRunning()) {
+        try {
+          onActiveModelSynced();
+        } catch (_) {}
+      }
     }
 
     function scheduleActiveSync(delayMs = 120) {

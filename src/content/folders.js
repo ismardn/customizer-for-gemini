@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 20;
+  const FOLDERS_VERSION = 21;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -35,6 +35,14 @@
     utils && typeof utils.escapeCssIdent === 'function'
       ? utils.escapeCssIdent
       : (str) => String(str).replace(/([^\w-])/g, '\\$1');
+  const isConversationRowPinned =
+    utils && typeof utils.isConversationRowPinned === 'function'
+      ? utils.isConversationRowPinned
+      : () => false;
+  const findNativePinIndicator =
+    utils && typeof utils.findNativePinIndicator === 'function'
+      ? utils.findNativePinIndicator
+      : () => null;
   const log = utils ? utils.log : () => {};
 
   const T = {
@@ -62,6 +70,7 @@
     alreadyIn: (name) => `Already in “${name}”`,
     folderCreated: (name) => `Created folder “${name}”`,
     folderDeleted: (name) => `Deleted folder “${name}”`,
+    pinned: 'Pinned',
     folderFull: 'This folder reached the 8 KB sync limit.',
     syncQuotaError: 'Sync storage quota reached. Consider exporting a JSON backup.'
   };
@@ -84,6 +93,7 @@
   const AUTO_NUDGE_COOLDOWN_MS = 500;
   const WHEEL_NUDGE_COOLDOWN_MS = 400;
   const nativeRowDragHandlers = new WeakMap();
+  let pinnedConvIds = new Set();
 
   function parseConversationFromPath(pathname) {
     if (!pathname) return null;
@@ -151,7 +161,8 @@
     store,
     getFoldersEnabled: () => foldersEnabled,
     parseConversationFromPath,
-    findNativeConversationRow
+    findNativeConversationRow,
+    isConversationPinned: (convId) => pinnedConvIds.has(convId)
   });
 
   function extractTitleFromNativeRow(row) {
@@ -201,12 +212,16 @@
   }
 
   function cleanupNativeRows() {
+    pinnedConvIds = new Set();
     const convList = document.querySelector('conversations-list');
     if (convList) {
       convList.querySelectorAll('gem-nav-list-item, [data-test-id="conversation"]').forEach((row) => {
         row.removeAttribute('data-gem-filed');
+        row.removeAttribute('data-gem-pinned');
         const btn = row.querySelector('.gem-recents-folder-btn');
         if (btn) btn.remove();
+        const pinBadge = row.querySelector('.gem-recents-pin-badge');
+        if (pinBadge) pinBadge.remove();
         const handler = nativeRowDragHandlers.get(row);
         if (handler) {
           row.removeEventListener('dragstart', handler);
@@ -240,6 +255,7 @@
     const filedConvIds = store.getFiledConvIds();
     const folderOrder = store.getFolderOrder();
     const foldersById = store.getFoldersById();
+    const nextPinnedIds = new Set();
     let totalRows = 0;
     let hiddenCount = 0;
 
@@ -251,6 +267,32 @@
       const info = extractConvInfoFromNativeRow(row);
       if (!info) continue;
       totalRows++;
+
+      const isPinned = Boolean(isConversationRowPinned(row));
+      if (isPinned) {
+        nextPinnedIds.add(info.id);
+        if (row.getAttribute('data-gem-pinned') !== 'true') {
+          row.setAttribute('data-gem-pinned', 'true');
+        }
+        const hasNativePin = Boolean(findNativePinIndicator(row));
+        const existingFallbackBadge = row.querySelector('.gem-recents-pin-badge');
+        if (!hasNativePin && !existingFallbackBadge && ui.ICONS?.pin) {
+          const pinBadge = document.createElement('span');
+          pinBadge.className = 'gem-recents-pin-badge';
+          pinBadge.title = T.pinned;
+          pinBadge.setAttribute('aria-label', T.pinned);
+          pinBadge.appendChild(ui.createSvg(ui.ICONS.pin, '', 13));
+          row.appendChild(pinBadge);
+        } else if (hasNativePin && existingFallbackBadge) {
+          existingFallbackBadge.remove();
+        }
+      } else {
+        if (row.hasAttribute('data-gem-pinned')) {
+          row.removeAttribute('data-gem-pinned');
+        }
+        const existingFallbackBadge = row.querySelector('.gem-recents-pin-badge');
+        if (existingFallbackBadge) existingFallbackBadge.remove();
+      }
 
       const isFiled = filedConvIds.has(info.id);
       if (isFiled) {
@@ -314,6 +356,20 @@
         });
         row.appendChild(btn);
       }
+    }
+
+    let pinnedChanged = nextPinnedIds.size !== pinnedConvIds.size;
+    if (!pinnedChanged) {
+      for (const id of nextPinnedIds) {
+        if (!pinnedConvIds.has(id)) {
+          pinnedChanged = true;
+          break;
+        }
+      }
+    }
+    if (pinnedChanged) {
+      pinnedConvIds = nextPinnedIds;
+      ui.updatePinnedIndicators?.(pinnedConvIds);
     }
 
     ui.scheduleFoldersHorizontalAlignment(convList);
@@ -516,6 +572,7 @@
         if (n.nodeType !== 1) continue;
         if (
           !n.classList?.contains('gem-recents-folder-btn') &&
+          !n.classList?.contains('gem-recents-pin-badge') &&
           !n.classList?.contains('mat-ripple-element') &&
           !n.hasAttribute?.('data-gem-scroll-nudge-spacer')
         ) {
@@ -789,6 +846,20 @@
     }
   }
 
+  function onExternalConvUnpinned(e) {
+    const convId = e?.detail?.convId;
+    if (!convId) return;
+    if (pinnedConvIds.delete(convId)) {
+      ui.updatePinnedIndicators?.(pinnedConvIds);
+    }
+    const nativeRow = findNativeConversationRow(convId);
+    if (nativeRow && !isConversationRowPinned(nativeRow)) {
+      nativeRow.removeAttribute('data-gem-pinned');
+      const existingFallbackBadge = nativeRow.querySelector('.gem-recents-pin-badge');
+      if (existingFallbackBadge) existingFallbackBadge.remove();
+    }
+  }
+
   document.addEventListener('pointerdown', onDocumentPointerDown, true);
   document.addEventListener('keydown', onDocumentKeyDown, true);
   document.addEventListener('wheel', onSidebarWheel, { capture: true, passive: true });
@@ -798,6 +869,7 @@
   window.addEventListener('gem-sidebar-cleanup-applied', onSidebarCleanupApplied);
   window.addEventListener('gem-conv-renamed', onExternalConvRenamed);
   window.addEventListener('gem-conv-deleted', onExternalConvDeleted);
+  window.addEventListener('gem-conv-unpinned', onExternalConvUnpinned);
   chrome.storage.onChanged.addListener(onStorageChanged);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
 
@@ -823,6 +895,7 @@
     window.removeEventListener('gem-sidebar-cleanup-applied', onSidebarCleanupApplied);
     window.removeEventListener('gem-conv-renamed', onExternalConvRenamed);
     window.removeEventListener('gem-conv-deleted', onExternalConvDeleted);
+    window.removeEventListener('gem-conv-unpinned', onExternalConvUnpinned);
     chrome.storage.onChanged.removeListener(onStorageChanged);
     chrome.runtime.onMessage.removeListener(onRuntimeMessage);
     ui.teardown();

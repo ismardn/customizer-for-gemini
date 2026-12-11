@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const FORKER_UTILS_VERSION = 1;
+  const FORKER_UTILS_VERSION = 2;
   if (
     globalRoot.GeminiForkerUtils &&
     globalRoot.GeminiForkerUtils.version >= FORKER_UTILS_VERSION
@@ -123,12 +123,35 @@
     if (!el) return '';
     return (
       el.getAttribute('fonticon') ||
+      el.getAttribute('fonticonname') ||
       el.getAttribute('data-mat-icon-name') ||
+      el.getAttribute('icon') ||
       el.textContent ||
       ''
     )
       .trim()
       .toLowerCase();
+  }
+
+  function getElementIconName(el) {
+    if (!el) return '';
+    const iconEl =
+      el.matches?.('mat-icon, gem-icon') ? el : el.querySelector?.('mat-icon, gem-icon');
+    const target = iconEl || el;
+    const attrName = (
+      target.getAttribute?.('fonticon') ||
+      target.getAttribute?.('fonticonname') ||
+      target.getAttribute?.('data-mat-icon-name') ||
+      target.getAttribute?.('icon') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    if (attrName) return attrName;
+    if (iconEl) {
+      return (iconEl.textContent || '').trim().toLowerCase();
+    }
+    return '';
   }
 
   function getControlLabelText(el) {
@@ -467,10 +490,68 @@
         '[role="menuitem"], button.mat-mdc-menu-item, gem-menu-item'
       );
       for (const item of items) {
-        const iconName = getMatIconName(item);
+        const iconName = getElementIconName(item);
         if (iconName && iconNames.includes(iconName)) return item;
         const label = `${item.textContent || ''} ${item.getAttribute('aria-label') || ''}`.trim();
         if (labelRegex.test(label)) return item;
+      }
+    }
+    return null;
+  }
+
+  function findUnpinMenuItem({ assumeRowPinned = false } = {}) {
+    const containers = document.querySelectorAll(
+      '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"], .cdk-overlay-popover [role="menu"], gem-menu[data-visible="true"]'
+    );
+    const unpinIconNames = ['keep_off', 'pin_off', 'push_pin_off', 'unpin'];
+    const unpinLabelRe =
+      /\b(unpin|d[ée]s[ée]pingler|retirer l['’][ée]pingle|nicht mehr anpinnen|nicht mehr anheften|losl[öo]sen|desfijar|desanclar|rimuovi (?:dalle? )?(?:chat )?fissat[ei]|sblocca|desafixar|losmaken|odpinac|odpinać|открепить)\b|固定を解除|ピン留めを外す|ピン留めを解除|取消置顶|取消固定|고정 해제/i;
+    const purePinLabelRe =
+      /^(?:pin|épingler|epingler|anpinnen|anheften|fijar|anclar|fissa|fixar|vastmaken|przypnij|закрепить|固定|ピン留め|置顶|고정)$/i;
+
+    for (const container of containers) {
+      if (!isMenuContainerOpen(container)) continue;
+
+      const byUnpinTestId = container.querySelector(
+        '[data-test-id="unpin-button"], [data-test-id*="unpin" i]'
+      );
+      if (byUnpinTestId && !byUnpinTestId.disabled && byUnpinTestId.getAttribute('aria-disabled') !== 'true') {
+        return byUnpinTestId;
+      }
+
+      const items = container.querySelectorAll(
+        '[role="menuitem"], button.mat-mdc-menu-item, gem-menu-item'
+      );
+      for (const item of items) {
+        if (item.disabled || item.getAttribute('aria-disabled') === 'true') continue;
+        const iconName = getElementIconName(item);
+        if (iconName && unpinIconNames.includes(iconName)) return item;
+        const label = `${item.textContent || ''} ${item.getAttribute('aria-label') || ''}`
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (unpinLabelRe.test(label)) return item;
+      }
+
+      const byPinTestId = container.querySelector('[data-test-id="pin-button"]');
+      if (
+        byPinTestId &&
+        !byPinTestId.disabled &&
+        byPinTestId.getAttribute('aria-disabled') !== 'true'
+      ) {
+        const iconName = getElementIconName(byPinTestId);
+        if (iconName && unpinIconNames.includes(iconName)) return byPinTestId;
+        const label = (
+          byPinTestId.querySelector?.('.label, .mat-mdc-menu-item-text')?.textContent ||
+          byPinTestId.textContent ||
+          byPinTestId.getAttribute('aria-label') ||
+          ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (unpinLabelRe.test(label)) return byPinTestId;
+        if (assumeRowPinned && (!label || !purePinLabelRe.test(label))) {
+          return byPinTestId;
+        }
       }
     }
     return null;
@@ -651,6 +732,7 @@
     findCloseSidebarButton,
     findRenameMenuItem,
     findDeleteMenuItem,
+    findUnpinMenuItem,
     findNativeRenameDialog,
     setNativeInputValue,
     findDialogConfirmButton,

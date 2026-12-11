@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 9;
+  const UTILS_VERSION = 11;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -283,7 +283,7 @@
   function findNewChatControlFromTarget(target) {
     if (!target || typeof target.closest !== 'function') return null;
     const byTestId = target.closest(
-      '[data-test-id="new-chat-button"], side-nav-action-button[data-test-id*="new-chat" i], a[data-test-id*="new-chat" i], button[data-test-id*="new-chat" i]'
+      '[data-test-id="new-chat-button"], [data-test-id="side-nav-sparkle-button"], a.side-nav-sparkle-button, side-nav-action-button[data-test-id*="new-chat" i], a[data-test-id*="new-chat" i], button[data-test-id*="new-chat" i]'
     );
     if (byTestId) return byTestId;
 
@@ -297,26 +297,30 @@
       sidebarItem.querySelector?.('a[href]')?.getAttribute('href') ||
       ''
     ).toLowerCase();
-    if (href && /^(?:https:\/\/gemini\.google\.com)?\/(?:u\/\d+\/)?app\/?$/.test(href)) {
+    if (
+      href &&
+      /^(?:https:\/\/gemini\.google\.com)?\/(?:u\/\d+\/)?(?:app\/?)?$/.test(href)
+    ) {
       return sidebarItem;
     }
 
-    const icon = sidebarItem.querySelector?.('mat-icon');
+    const icon = sidebarItem.querySelector?.('mat-icon, gem-icon');
     const iconName = (
       icon?.getAttribute('fonticon') ||
+      icon?.getAttribute('fonticonname') ||
       icon?.getAttribute('data-mat-icon-name') ||
       ''
     )
       .trim()
       .toLowerCase();
-    if (iconName === 'edit_square') {
+    if (iconName === 'edit_square' || iconName === 'gemini_chat') {
       return sidebarItem;
     }
 
     const ariaNorm = normalizeLabelText(sidebarItem.getAttribute('aria-label') || '');
     const textNorm = normalizeLabelText(sidebarItem.textContent || '');
     if (
-      /^(?:nouvelle discussion|new chat)$/i.test(ariaNorm) ||
+      /(?:^|[\s\-–—])(?:nouvelle discussion|new chat)(?:$|\s)/i.test(ariaNorm) ||
       /^(?:nouvelle discussion|new chat)$/i.test(textNorm)
     ) {
       return sidebarItem;
@@ -350,6 +354,108 @@
     }
 
     return true;
+  }
+
+  const PINNED_ICON_NAMES = new Set(['push_pin', 'keep', 'keep_public', 'pin']);
+  const PINNED_INDICATOR_SELECTOR =
+    '[data-test-id="pinned-icon"], [data-test-id="pin-icon"], [data-test-id="conversation-pin-icon"], [data-test-id*="pin-icon" i], [data-test-id*="pinned" i], .pin-icon, .pinned-icon, .conversation-pin-icon, .pin-icon-container';
+  const PINNED_ICON_CANDIDATE_SELECTOR =
+    'mat-icon, gem-icon, [fonticon], [fonticonname], [data-mat-icon-name]';
+  const PINNED_EXCLUDED_ANCESTOR_SELECTOR =
+    '.gem-recents-folder-btn, .gem-recents-pin-badge, [data-test-id="actions-menu-button"], gem-menu, [role="menu"]';
+  const PINNED_LABEL_RE =
+    /^(?:pinned|epinglee?|angepinnt|angeheftet|fijad[oa]|anclad[oa]|fissat[oa]|fixad[oa]|vastgezet|przypiet[ae]|закреплен[ао]?|固定済み|ピン留め済み|已置顶|고정됨)$/i;
+
+  function isElementExplicitlyHidden(el) {
+    if (!el) return true;
+    if (el.hidden === true) return true;
+    if (el.style && el.style.display === 'none') return true;
+    if (el.classList?.contains('hidden') || el.classList?.contains('ng-hide')) return true;
+    return false;
+  }
+
+  function isExcludedPinCandidate(el, row) {
+    if (!el || isElementExplicitlyHidden(el)) return true;
+    if (typeof el.closest === 'function') {
+      const excluded = el.closest(PINNED_EXCLUDED_ANCESTOR_SELECTOR);
+      if (excluded && excluded !== row) return true;
+    }
+    return false;
+  }
+
+  function findNativePinIndicator(row) {
+    if (!row || typeof row.querySelectorAll !== 'function') return null;
+
+    const roots = row.shadowRoot ? [row, row.shadowRoot] : [row];
+    for (const root of roots) {
+      if (typeof root.querySelectorAll !== 'function') continue;
+
+      const explicitCandidates = root.querySelectorAll(PINNED_INDICATOR_SELECTOR);
+      for (const el of explicitCandidates) {
+        if (!isExcludedPinCandidate(el, row)) return el;
+      }
+
+      const iconCandidates = root.querySelectorAll(PINNED_ICON_CANDIDATE_SELECTOR);
+      for (const el of iconCandidates) {
+        if (isExcludedPinCandidate(el, row)) continue;
+        const iconName = (
+          el.getAttribute?.('fonticon') ||
+          el.getAttribute?.('fonticonname') ||
+          el.getAttribute?.('data-mat-icon-name') ||
+          el.getAttribute?.('icon') ||
+          (el.tagName === 'MAT-ICON' || el.tagName === 'GEM-ICON' ? el.textContent : '') ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (PINNED_ICON_NAMES.has(iconName)) return el;
+      }
+
+      const labelledCandidates = root.querySelectorAll('[aria-label], [mattooltip]');
+      for (const el of labelledCandidates) {
+        if (isExcludedPinCandidate(el, row)) continue;
+        if (
+          el.tagName === 'A' ||
+          el.classList?.contains('title-text') ||
+          el.classList?.contains('conversation-title')
+        ) {
+          continue;
+        }
+        const aria = normalizeLabelText(el.getAttribute?.('aria-label') || '');
+        const tip = normalizeLabelText(el.getAttribute?.('mattooltip') || '');
+        if ((aria && PINNED_LABEL_RE.test(aria)) || (tip && PINNED_LABEL_RE.test(tip))) {
+          return el;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function isConversationRowPinned(row) {
+    if (!row) return false;
+
+    if (
+      row.getAttribute?.('data-pinned') === 'true' ||
+      row.getAttribute?.('data-is-pinned') === 'true' ||
+      (row.hasAttribute?.('pinned') && row.getAttribute?.('pinned') !== 'false') ||
+      row.classList?.contains('pinned') ||
+      row.classList?.contains('is-pinned') ||
+      row.classList?.contains('conversation-pinned')
+    ) {
+      return true;
+    }
+
+    if (
+      typeof row.closest === 'function' &&
+      row.closest(
+        '[data-test-id="pinned-conversations"], [data-test-id*="pinned-chat" i], .pinned-conversations, .pinned-chats'
+      )
+    ) {
+      return true;
+    }
+
+    return Boolean(findNativePinIndicator(row));
   }
 
   function getQuotaStatusClass(percentageValue) {
@@ -1112,6 +1218,8 @@
     getActiveAccountEmail,
     findNewChatControlFromTarget,
     isNavigationSidebarOpen,
+    findNativePinIndicator,
+    isConversationRowPinned,
     getQuotaStatusClass,
     formatToEnglishDateString,
     calculateResetEpochMsFromTimeString,

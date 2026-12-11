@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FORKER_VERSION = 11;
+  const FORKER_VERSION = 12;
   if (window.__gemForkerVersion >= FORKER_VERSION) return;
   if (typeof window.__gemForkerTeardown === 'function') {
     try {
@@ -33,6 +33,10 @@
     hideToast,
     waitForCondition
   } = utils;
+  const isConversationRowPinned =
+    typeof utils.isConversationRowPinned === 'function'
+      ? utils.isConversationRowPinned
+      : () => false;
 
   const {
     getCurrentConversationId,
@@ -48,6 +52,7 @@
     findCloseSidebarButton,
     findRenameMenuItem,
     findDeleteMenuItem,
+    findUnpinMenuItem,
     findNativeRenameDialog,
     setNativeInputValue,
     findDialogConfirmButton
@@ -86,6 +91,7 @@
       },
       onTriggerQuickFork: () => triggerQuickFork(),
       onOpenRenameModal: (opts) => openRenameModal(opts),
+      onTriggerUnpinConversation: (conv) => triggerUnpinConversation(conv),
       onTriggerDeleteConversation: (conv) => triggerDeleteConversation(conv)
     }
   });
@@ -431,6 +437,97 @@
 
     document.addEventListener('click', onConfirmClick, true);
     const timeoutId = setTimeout(cleanup, 30000);
+  }
+
+  async function triggerUnpinConversation(conv) {
+    if (!conv || !conv.convId || isForkingInProgress) return;
+    isForkingInProgress = true;
+    let openedSidebarTemporarily = false;
+
+    try {
+      const opened = await openConversationActionsMenu(conv.convId, { allowActiveFallback: false });
+      openedSidebarTemporarily = opened.openedSidebarTemporarily;
+      if (!opened.ok) {
+        showToast(
+          opened.notFound
+            ? 'Could not locate this conversation in Conversations to unpin it.'
+            : opened.error,
+          { variant: opened.notFound ? 'warning' : 'error', duration: 3200 }
+        );
+        return;
+      }
+
+      const rowWasPinned = Boolean(isConversationRowPinned(opened.convItem));
+      if (!rowWasPinned) {
+        window.dispatchEvent(
+          new CustomEvent('gem-conv-unpinned', { detail: { convId: conv.convId } })
+        );
+        showToast('Conversation is already unpinned.', { variant: 'info', duration: 1800 });
+        return;
+      }
+
+      document.documentElement.classList.add('gem-fork-hide-overlays');
+      opened.actionsBtn.click();
+
+      const unpinMenuItem = await waitForCondition(
+        () => findUnpinMenuItem({ assumeRowPinned: rowWasPinned }),
+        2500,
+        40,
+        {
+          root: getOverlayRoot(),
+          attributes: true,
+          attributeFilter: ['data-visible']
+        }
+      );
+
+      if (!unpinMenuItem) {
+        document.documentElement.classList.remove('gem-fork-hide-overlays');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        showToast('Could not find the Unpin option in Gemini’s menu.', { variant: 'error' });
+        return;
+      }
+
+      const clickTarget = unpinMenuItem.querySelector('gem-menu-item-content') || unpinMenuItem;
+      clickTarget.click();
+      await sleep(80);
+      document.documentElement.classList.remove('gem-fork-hide-overlays');
+
+      const unpinned = await waitForCondition(
+        () => {
+          const liveRow = findConversationSidebarItem(conv.convId);
+          return !liveRow || !isConversationRowPinned(liveRow);
+        },
+        2500,
+        80,
+        { root: getSidebarRoot() }
+      );
+
+      if (tornDown) return;
+
+      if (unpinned) {
+        window.dispatchEvent(
+          new CustomEvent('gem-conv-unpinned', { detail: { convId: conv.convId } })
+        );
+        showToast('Conversation unpinned', { variant: 'success', duration: 2000 });
+      } else {
+        showToast('Could not confirm unpin. Please try again.', {
+          variant: 'warning',
+          duration: 2400
+        });
+      }
+    } catch (err) {
+      document.documentElement.classList.remove('gem-fork-hide-overlays');
+      console.error('[Customizer for Gemini] Unpin automation error:', err);
+      showToast('Unexpected error while unpinning conversation.', { variant: 'error' });
+    } finally {
+      document.documentElement.classList.remove('gem-fork-hide-overlays');
+      isForkingInProgress = false;
+      if (openedSidebarTemporarily) {
+        await sleep(180);
+        const closeBtn = findCloseSidebarButton();
+        if (closeBtn) closeBtn.click();
+      }
+    }
   }
 
   async function triggerDeleteConversation(conv) {

@@ -6,6 +6,10 @@
 
   function createForkerMenuController({ utils, fUtils, getSettings, callbacks }) {
     const { showToast, sleep, waitForCondition } = utils;
+    const isConversationRowPinned =
+      utils && typeof utils.isConversationRowPinned === 'function'
+        ? utils.isConversationRowPinned
+        : () => false;
     const {
       getCurrentConversationId,
       getOverlayRoot,
@@ -367,7 +371,11 @@
           folderItem.dataset.convTitle ||
           folderItem.querySelector('.gem-folder-item-title')?.textContent?.trim() ||
           '';
-        return { convId, title, isFolderItem: true };
+        const liveRow = findConversationSidebarItem(convId);
+        const isPinned = liveRow
+          ? Boolean(isConversationRowPinned(liveRow))
+          : folderItem.dataset.gemPinned === 'true' || folderItem.classList.contains('is-pinned');
+        return { convId, title, isFolderItem: true, isPinned };
       }
 
       const nativeRow = target.closest(
@@ -392,7 +400,12 @@
           }
         }
         if (!convId) return null;
-        return { convId, title: getConversationTitleFromItem(nativeRow), isFolderItem: false };
+        return {
+          convId,
+          title: getConversationTitleFromItem(nativeRow),
+          isFolderItem: false,
+          isPinned: Boolean(isConversationRowPinned(nativeRow))
+        };
       }
 
       return null;
@@ -415,6 +428,15 @@
             <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
           </svg>
           <span>Rename</span>
+        </button>
+        <button type="button" class="gem-fork-ctx-item" id="gem-conv-ctx-unpin" role="menuitem" style="display:none;">
+          <svg class="gem-fork-ctx-icon gem-ctx-icon-unpin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="2" y1="2" x2="22" y2="22"></line>
+            <line x1="12" y1="17" x2="12" y2="22"></line>
+            <path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h12"></path>
+            <path d="M15 9.34V6h1a2 2 0 0 0 0-4H7.89"></path>
+          </svg>
+          <span>Unpin</span>
         </button>
         <div class="gem-fork-ctx-divider" role="separator"></div>
         <button type="button" class="gem-fork-ctx-item gem-ctx-item-danger" id="gem-conv-ctx-delete" role="menuitem">
@@ -447,6 +469,17 @@
         });
       });
 
+      convContextMenuEl.querySelector('#gem-conv-ctx-unpin').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const conv = lastRightClickedConv;
+        hideConvContextMenu();
+        if (!conv || !conv.convId) return;
+        if (typeof callbacks.onTriggerUnpinConversation === 'function') {
+          callbacks.onTriggerUnpinConversation(conv);
+        }
+      });
+
       convContextMenuEl.querySelector('#gem-conv-ctx-delete').addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -468,6 +501,10 @@
       hideContextMenu();
       notifyCloseOtherMenus();
       const menu = ensureConvContextMenuDom();
+      const unpinBtn = menu.querySelector('#gem-conv-ctx-unpin');
+      if (unpinBtn) {
+        unpinBtn.style.display = lastRightClickedConv?.isPinned ? 'flex' : 'none';
+      }
       positionFloatingMenu(menu, clientX, clientY);
       isConvContextMenuOpen = true;
     }

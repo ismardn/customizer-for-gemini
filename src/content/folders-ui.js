@@ -11,7 +11,8 @@
     store,
     getFoldersEnabled,
     parseConversationFromPath,
-    findNativeConversationRow
+    findNativeConversationRow,
+    isConversationPinned = () => false
   }) {
     const { FOLDER_COLORS } = common;
     const dialogsLib = globalRoot.GeminiFoldersDialogs;
@@ -32,7 +33,8 @@
       plus: '<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>',
       close: '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>',
       chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>',
-      check: '<polyline points="20 6 9 17 4 12"></polyline>'
+      check: '<polyline points="20 6 9 17 4 12"></polyline>',
+      pin: '<line x1="12" y1="17" x2="12" y2="22"></line><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path>'
     };
 
     let sectionEl = null;
@@ -371,6 +373,42 @@
       }, 0);
     }
 
+    function syncFolderItemPinBadge(itemRow, isPinned) {
+      if (!itemRow) return;
+      itemRow.classList.toggle('is-pinned', isPinned);
+      if (isPinned) {
+        itemRow.dataset.gemPinned = 'true';
+        if (!itemRow.querySelector('.gem-folder-item-pin')) {
+          const pinBadge = document.createElement('span');
+          pinBadge.className = 'gem-folder-item-pin';
+          pinBadge.title = T.pinned || 'Pinned';
+          pinBadge.setAttribute('aria-label', T.pinned || 'Pinned');
+          pinBadge.appendChild(createSvg(ICONS.pin, '', 12));
+          const removeBtn = itemRow.querySelector('.gem-folder-item-remove');
+          if (removeBtn && typeof itemRow.insertBefore === 'function') {
+            itemRow.insertBefore(pinBadge, removeBtn);
+          } else {
+            itemRow.appendChild(pinBadge);
+          }
+        }
+      } else {
+        delete itemRow.dataset.gemPinned;
+        const existingPin = itemRow.querySelector('.gem-folder-item-pin');
+        if (existingPin) existingPin.remove();
+      }
+    }
+
+    function updatePinnedIndicators(pinnedSet) {
+      if (!sectionEl || !sectionEl.isConnected) return;
+      const check = (convId) =>
+        pinnedSet ? pinnedSet.has(convId) : Boolean(isConversationPinned(convId));
+
+      sectionEl.querySelectorAll('.gem-folder-item').forEach((itemRow) => {
+        const convId = itemRow.dataset.convId;
+        syncFolderItemPinBadge(itemRow, Boolean(convId && check(convId)));
+      });
+    }
+
     function buildFolderItemsElement(folder, folderBlock, activeConvId) {
       const itemsWrap = document.createElement('div');
       itemsWrap.className = 'gem-folder-items';
@@ -520,6 +558,8 @@
           store.removeConversationFromFolder(folder.id, item.id);
         });
         itemRow.appendChild(removeBtn);
+
+        syncFolderItemPinBadge(itemRow, Boolean(isConversationPinned(item.id)));
 
         itemsWrap.appendChild(itemRow);
       }
@@ -807,6 +847,7 @@
       updateFolderBlockCollapsedUI,
       updateConversationTitleInUI,
       updateActiveFolderItemHighlight,
+      updatePinnedIndicators,
       openFolderPicker: dialogs.openFolderPicker,
       hideFolderPicker: dialogs.hideFolderPicker,
       hideFolderContextMenu: dialogs.hideFolderContextMenu,

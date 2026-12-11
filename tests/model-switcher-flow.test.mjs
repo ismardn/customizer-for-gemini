@@ -103,7 +103,8 @@ function createSwitcherFlowEnv(
     localStorage = {},
     activeElement = null,
     hasTopBar = true,
-    querySelectorOverride = null
+    querySelectorOverride = null,
+    domOverrides = null
   } = {}
 ) {
   const parsedUrl = new URL(href);
@@ -317,6 +318,9 @@ function createSwitcherFlowEnv(
     },
     pushState() {}
   };
+  if (domOverrides && typeof domOverrides === 'object') {
+    Object.assign(stubModelDom, domOverrides);
+  }
   env.context.GeminiModelDom = stubModelDom;
 
   env.loadScript('src/content/model-switcher.js');
@@ -732,5 +736,194 @@ describe('model-switcher.js & model-pills.js flow', () => {
       .filter((b) => b.classList.contains('is-active'))
       .map((b) => b.getAttribute('data-pill-id'));
     assert.deepEqual(activeIds, ['p-flash']);
+  });
+
+  it('never bleeds stale levelByModel onto another conversation and probes real submenu thinking level for pills', async (t) => {
+    let currentRealLevel = 'low';
+    const triggerEl = makeSimpleEl('gem-menu-item');
+    const submenuEl = makeSimpleEl('gem-menu');
+    const hydrogenEl = makeSimpleEl('gem-menu-item');
+    const neonEl = makeSimpleEl('gem-menu-item');
+
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app/conv_neon_low',
+      localStorage: {
+        discoveredGeminiModels: {
+          updatedAt: Date.now(),
+          accountIndex: '0',
+          currentButtonLabel: 'Neon',
+          models: [
+            { modeId: '8c46e95b1a07cecc', label: 'Auto', sublabel: "S'adapte à vos besoins", slug: 'auto', selected: false },
+            { modeId: '56fdd199312815e2', label: 'Aide au quotidien', sublabel: '4 Hydrogen', slug: 'hydrogen', selected: false },
+            { modeId: 'e6fa609c3fa255c0', label: 'Analyse plus approfondie', sublabel: '4 Neon', slug: 'neon', selected: true }
+          ],
+          thinkingLevels: [
+            { label: 'Bas', slug: 'low', canonical: 'low', selected: false },
+            { label: 'Élevé', slug: 'high', canonical: 'high', selected: true }
+          ],
+          // Stale global levelByModel from a previous conversation where Neon was High!
+          levelByModel: {
+            e6fa609c3fa255c0: { slug: 'high', canonical: 'high', label: 'Élevé' }
+          }
+        },
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: {
+            quickPillsEnabled: true,
+            quickPills: [
+              { id: 'p-h-low', label: 'H Low', model: '56fdd199312815e2', thinkingLevel: 'low', color: '#06b6d4' },
+              { id: 'p-h-high', label: 'H High', model: '56fdd199312815e2', thinkingLevel: 'high', color: '#f59e0b' },
+              { id: 'p-ne-high', label: 'Ne High', model: 'e6fa609c3fa255c0', thinkingLevel: 'high', color: '#ef4444' }
+            ]
+          }
+        }
+      },
+      domOverrides: {
+        extractModeItems: () => [
+          {
+            el: hydrogenEl,
+            modeId: '56fdd199312815e2',
+            label: 'Aide au quotidien',
+            sublabel: '4 Hydrogen',
+            labelNorm: 'aide au quotidien',
+            subNorm: '4 hydrogen',
+            shortBase: 'hydrogen',
+            displayName: '4 Hydrogen (Aide au quotidien)',
+            slug: 'hydrogen',
+            selected: false,
+            isLocked: false
+          },
+          {
+            el: neonEl,
+            modeId: 'e6fa609c3fa255c0',
+            label: 'Analyse plus approfondie',
+            sublabel: '4 Neon',
+            labelNorm: 'analyse plus approfondie',
+            subNorm: '4 neon',
+            shortBase: 'neon',
+            displayName: '4 Neon (Analyse plus approfondie)',
+            slug: 'neon',
+            selected: true,
+            isLocked: false
+          }
+        ],
+        findThinkingTrigger: () => triggerEl,
+        readThinkingLevelFromTrigger: () => null,
+        openThinkingSubmenu: async () => submenuEl,
+        extractThinkingItems: () => [
+          { label: 'Bas', labelNorm: 'bas', slug: 'low', canonical: 'low', selected: currentRealLevel === 'low' },
+          { label: 'Élevé', labelNorm: 'eleve', slug: 'high', canonical: 'high', selected: currentRealLevel === 'high' }
+        ]
+      }
+    });
+
+    env.setCustomButtonLabel('Neon');
+
+    const getActiveIds = () => {
+      const bar = env.doc.getElementById('gem-quick-model-pills');
+      return bar
+        .querySelectorAll('.gem-quick-pill')
+        .filter((b) => b.classList.contains('is-active'))
+        .map((b) => b.getAttribute('data-pill-id'));
+    };
+
+    // Immediately after mount (before probe finishes): stale levelByModel MUST NOT falsely activate Ne High!
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual(getActiveIds(), [], 'Ne High must NOT falsely light up from stale levelByModel');
+
+    // Wait for boot (300ms) + silent thinking-level probe (380ms) -> reads real "Bas" (low) -> Ne High remains inactive
+    await new Promise((r) => setTimeout(r, 750));
+    assert.equal(env.env.context.GeminiModelSwitcher.getActiveModelInfo().levelSlug, 'low');
+    assert.deepEqual(getActiveIds(), []);
+
+    // Switch route to another conversation where Neon is actually High -> probe detects High -> Ne High lights up!
+    currentRealLevel = 'high';
+    env.locationObj.pathname = '/app/conv_neon_high';
+    env.locationObj.href = 'https://gemini.google.com/app/conv_neon_high';
+    env.notifyMutationOn(env.modeHost);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(env.env.context.GeminiModelSwitcher.getActiveModelInfo().levelSlug, 'high');
+    assert.deepEqual(getActiveIds(), ['p-ne-high'], 'Ne High must light up once real High level is probed');
+  });
+
+  it('retries New Chat default apply when thinking level was not yet applied on first attempt', async (t) => {
+    const triggerEl = makeSimpleEl('gem-menu-item');
+    const submenuEl = makeSimpleEl('gem-menu');
+    const highEl = makeSimpleEl('gem-menu-item');
+    const proMenuEl = makeSimpleEl('gem-menu-item');
+    const flashMenuEl = makeSimpleEl('gem-menu-item');
+    const modeMenuEl = makeSimpleEl('gem-menu');
+    let openCount = 0;
+    let selectedModel = 'flash';
+    let selectedLevel = 'low';
+
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app',
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', defaultThinkingLevel: 'high', showToast: false }
+        }
+      },
+      domOverrides: {
+        getCurrentButtonParts: (btn) => {
+          const fullLabel = btn ? (selectedModel === 'pro' ? 'Pro' : 'Flash') : '';
+          return { fullLabel, primary: fullLabel, secondary: '' };
+        },
+        getCurrentButtonLabel: (btn) => (btn ? (selectedModel === 'pro' ? 'Pro' : 'Flash') : ''),
+        openModeMenu: async () => {
+          openCount++;
+          return modeMenuEl;
+        },
+        extractModeItems: () => [
+          {
+            el: flashMenuEl,
+            modeId: 'flash',
+            label: 'Flash',
+            sublabel: '2.5 Flash',
+            labelNorm: 'flash',
+            subNorm: '2 5 flash',
+            shortBase: 'flash',
+            displayName: '2.5 Flash (Flash)',
+            slug: 'flash',
+            selected: selectedModel === 'flash',
+            isLocked: false
+          },
+          {
+            el: proMenuEl,
+            modeId: 'pro',
+            label: 'Pro',
+            sublabel: '2.5 Pro',
+            labelNorm: 'pro',
+            subNorm: '2 5 pro',
+            shortBase: 'pro',
+            displayName: '2.5 Pro (Pro)',
+            slug: 'pro',
+            selected: selectedModel === 'pro',
+            isLocked: false
+          }
+        ],
+        // First attempt: thinking trigger is missing right after model switch (simulates slow Angular hydration)
+        findThinkingTrigger: () => (openCount >= 3 ? triggerEl : null),
+        openThinkingSubmenu: async () => submenuEl,
+        extractThinkingItems: () => [
+          { el: makeSimpleEl('gem-menu-item'), label: 'Bas', labelNorm: 'bas', slug: 'low', canonical: 'low', selected: selectedLevel === 'low' },
+          { el: highEl, label: 'Élevé', labelNorm: 'eleve', slug: 'high', canonical: 'high', selected: selectedLevel === 'high' }
+        ],
+        clickMenuItem: (el) => {
+          if (el === proMenuEl) selectedModel = 'pro';
+          if (el === flashMenuEl) selectedModel = 'flash';
+          if (el === highEl) selectedLevel = 'high';
+        }
+      }
+    });
+
+    // Wait for initial apply (~300ms + 800ms trigger wait) + retry (~650ms)
+    await new Promise((r) => setTimeout(r, 2200));
+    assert.equal(selectedModel, 'pro');
+    assert.equal(selectedLevel, 'high', 'Verifier must retry when thinking level was not applied on first attempt');
+    void env;
   });
 });

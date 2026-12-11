@@ -182,6 +182,7 @@
       .toLowerCase();
     if (
       iconName === 'edit_square' ||
+      iconName === 'gemini_chat' ||
       iconName === 'search' ||
       iconName === 'settings' ||
       iconName === 'menu' ||

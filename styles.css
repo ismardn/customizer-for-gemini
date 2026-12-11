@@ -1126,6 +1126,10 @@ html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a st
   color: #10b981;
 }
 
+.gem-fork-ctx-icon.gem-ctx-icon-unpin {
+  color: #f59e0b;
+}
+
 .gem-fork-ctx-icon.gem-ctx-icon-delete {
   color: #ef4444;
 }
@@ -1635,6 +1639,24 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   text-overflow: ellipsis;
 }
 
+.gem-folder-item-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #f59e0b;
+  pointer-events: none;
+  transform: translateX(22px);
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.gem-folder-item:hover .gem-folder-item-pin,
+.gem-folder-item:focus-within .gem-folder-item-pin {
+  transform: translateX(0);
+}
+
 .gem-folder-item-remove {
   display: inline-flex;
   align-items: center;
@@ -1698,6 +1720,45 @@ conversations-list [data-test-id="conversation"]:hover .gem-recents-folder-btn,
 
 .gem-recents-folder-btn:hover {
   color: #3b82f6;
+}
+
+/* Highlight native pin icon on pinned conversations in Recents & style fallback badge */
+conversations-list [data-gem-pinned="true"] [data-test-id="pinned-icon"],
+conversations-list [data-gem-pinned="true"] [data-test-id="pin-icon"],
+conversations-list [data-gem-pinned="true"] [data-test-id="conversation-pin-icon"],
+conversations-list [data-gem-pinned="true"] .pin-icon,
+conversations-list [data-gem-pinned="true"] .pinned-icon,
+conversations-list [data-gem-pinned="true"] .conversation-pin-icon,
+conversations-list [data-gem-pinned="true"] .pin-icon-container mat-icon,
+conversations-list [data-gem-pinned="true"] .pin-icon-container gem-icon,
+conversations-list [data-gem-pinned="true"] mat-icon[fonticon="keep"],
+conversations-list [data-gem-pinned="true"] mat-icon[fonticon="push_pin"],
+conversations-list [data-gem-pinned="true"] mat-icon[data-mat-icon-name="keep"],
+conversations-list [data-gem-pinned="true"] mat-icon[data-mat-icon-name="push_pin"],
+conversations-list [data-gem-pinned="true"] gem-icon[fonticon="keep"],
+conversations-list [data-gem-pinned="true"] gem-icon[fonticon="push_pin"],
+conversations-list [data-gem-pinned="true"] gem-icon[fonticonname="keep"],
+conversations-list [data-gem-pinned="true"] gem-icon[fonticonname="push_pin"] {
+  color: #f59e0b !important;
+}
+
+.gem-recents-pin-badge {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #f59e0b;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+conversations-list gem-nav-list-item:hover .gem-recents-pin-badge,
+conversations-list [data-test-id="conversation"]:hover .gem-recents-pin-badge {
+  opacity: 0;
 }
 
 /* Folder Picker Popover contents */

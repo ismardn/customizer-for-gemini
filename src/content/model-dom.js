@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const DOM_HELPER_VERSION = 4;
+  const DOM_HELPER_VERSION = 5;
   if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
     return;
   }
@@ -159,6 +159,24 @@
 
   function getCurrentButtonLabel(modeBtn) {
     return getCurrentButtonParts(modeBtn).fullLabel;
+  }
+
+  function extractModeIdFromButton(modeBtn) {
+    if (!modeBtn || typeof modeBtn.getAttribute !== 'function') return '';
+    const jslog = modeBtn.getAttribute('jslog') || '';
+    if (!jslog) return '';
+    const match = jslog.match(/BardVeMetadataKey:([A-Za-z0-9+/_=-]+)/);
+    if (!match || !match[1]) return '';
+    try {
+      const normalized = match[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+      const decoded = typeof atob === 'function' ? atob(padded) : '';
+      if (!decoded) return '';
+      const idMatch = decoded.match(/\["([0-9a-f]{12,32})"/i);
+      return idMatch ? idMatch[1] : '';
+    } catch (_) {
+      return '';
+    }
   }
 
   function isElementVisibleMenu(el, triggerBtn = null) {
@@ -965,6 +983,7 @@
     extractSpacedText,
     getCurrentButtonParts,
     getCurrentButtonLabel,
+    extractModeIdFromButton,
     isElementVisibleMenu,
     findOpenModeMenu,
     extractModeItems,

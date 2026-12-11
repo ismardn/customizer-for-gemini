@@ -233,4 +233,42 @@ describe('model-matcher.js', () => {
     assert.equal(geminiFastNoCatalog.modelText, 'Fast');
     assert.equal(geminiFastNoCatalog.levelCanonical, null);
   });
+
+  it('ignores descriptive marketing sublabels in scoreModelMatch while matching real model-name sublabels', (t) => {
+    const matcher = loadMatcher(t);
+    const catalog = matcher.normalizeCatalogOptions([
+      {
+        modeId: '8c46e95b1a07cecc',
+        label: 'Auto',
+        sublabel: "S'adapte à vos besoins",
+        slug: 'auto'
+      },
+      {
+        modeId: '56fdd199312815e2',
+        label: 'Aide au quotidien',
+        sublabel: '4 Hydrogen',
+        slug: 'hydrogen'
+      },
+      {
+        modeId: 'e6fa609c3fa255c0',
+        label: 'Analyse plus approfondie',
+        sublabel: '4 Neon',
+        slug: 'neon'
+      },
+      {
+        modeId: 'reason_mode',
+        label: 'Raisonnement',
+        sublabel: 'Résout les problèmes complexes au quotidien',
+        slug: 'raisonnement'
+      }
+    ]);
+
+    // "Pro" must NOT prefix-match "problèmes" inside Raisonnement's description sublabel
+    assert.equal(matcher.scoreModelMatch('Pro', catalog[3]), 0);
+    // "besoins" must NOT match Auto's description sublabel
+    assert.equal(matcher.scoreModelMatch('besoins', catalog[0]), 0);
+    // Real model-name sublabels ("4 Neon", "4 Hydrogen") match accurately
+    assert.equal(matcher.findBestModel('Neon', catalog).option.modeId, 'e6fa609c3fa255c0');
+    assert.equal(matcher.findBestModel('4 Hydrogen', catalog).option.modeId, '56fdd199312815e2');
+  });
 });

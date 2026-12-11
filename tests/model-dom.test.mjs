@@ -289,4 +289,19 @@ describe('model-dom.js', () => {
     assert.equal(dom.findModeSwitcherButton({ includeDisabled: false }), null);
     assert.equal(dom.findModeSwitcherButton({ includeDisabled: true }), disabledBtn);
   });
+
+  test('extractModeIdFromButton decodes exact modeId from Gemini jslog BardVeMetadataKey', (t) => {
+    const { dom } = createModelDomEnv(t);
+    const btnWithJslog = createMockElement('button', {
+      jslog:
+        '206752;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsWyJlNmZhNjA5YzNmYTI1NWMwIl1d;mutable:true'
+    });
+    assert.equal(dom.extractModeIdFromButton(btnWithJslog), 'e6fa609c3fa255c0');
+
+    const btnNoJslog = createMockElement('button', {});
+    assert.equal(dom.extractModeIdFromButton(btnNoJslog), '');
+
+    const btnBadJslog = createMockElement('button', { jslog: 'BardVeMetadataKey:!!!invalid!!!' });
+    assert.equal(dom.extractModeIdFromButton(btnBadJslog), '');
+  });
 });
