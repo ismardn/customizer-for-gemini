@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FORKER_VERSION = 12;
+  const FORKER_VERSION = 14;
   if (window.__gemForkerVersion >= FORKER_VERSION) return;
   if (typeof window.__gemForkerTeardown === 'function') {
     try {
@@ -41,6 +41,7 @@
   const {
     getCurrentConversationId,
     stripBranchPrefixes,
+    buildDefaultForkTitle,
     getOverlayRoot,
     getSidebarRoot,
     findConversationSidebarItem,
@@ -728,7 +729,7 @@
           <div class="gem-fork-modal-error" id="gem-fork-modal-error" role="alert"></div>
           <div class="gem-modal-footer-actions">
             <button class="gem-modal-btn gem-modal-btn-secondary" id="gem-fork-skip-btn" type="button">
-              Keep default
+              Cancel
             </button>
             <button class="gem-modal-btn gem-modal-btn-primary" id="gem-fork-save-btn" type="submit">
               Rename
@@ -762,7 +763,11 @@
     input.addEventListener('input', () => {
       const saveBtn = document.getElementById('gem-fork-save-btn');
       const errorEl = document.getElementById('gem-fork-modal-error');
-      if (saveBtn) saveBtn.disabled = !input.value.trim();
+      const fallbackDefault =
+        renameModalState && renameModalState.mode !== 'rename'
+          ? renameModalState.defaultTitle || ''
+          : '';
+      if (saveBtn) saveBtn.disabled = !(input.value.trim() || fallbackDefault);
       if (errorEl) {
         errorEl.textContent = '';
         errorEl.classList.remove('visible');
@@ -773,7 +778,9 @@
       e.preventDefault();
       if (!renameModalState || renameModalState.submitting) return;
 
-      const newTitle = input.value.trim();
+      const fallbackDefault =
+        renameModalState.mode !== 'rename' ? renameModalState.defaultTitle || '' : '';
+      const newTitle = input.value.trim() || fallbackDefault;
       if (!newTitle) {
         input.focus();
         return;
@@ -835,7 +842,11 @@
     if (skipBtn) skipBtn.disabled = isSubmitting;
     if (closeBtn) closeBtn.disabled = isSubmitting;
     if (saveBtn) {
-      saveBtn.disabled = isSubmitting;
+      const fallbackDefault =
+        renameModalState && renameModalState.mode !== 'rename'
+          ? renameModalState.defaultTitle || ''
+          : '';
+      saveBtn.disabled = isSubmitting || !(input?.value?.trim() || fallbackDefault);
       saveBtn.textContent = isSubmitting ? 'Renaming…' : 'Rename';
     }
   }
@@ -862,16 +873,20 @@
     const errorEl = backdrop.querySelector('#gem-fork-modal-error');
 
     const isRenameMode = mode === 'rename';
-    const initialValue = isRenameMode
-      ? currentTitle || ''
-      : stripBranchPrefixes(currentTitle) ||
-        stripBranchPrefixes(sourceTitle) ||
-        currentTitle ||
-        '';
+    const defaultForkTitle = isRenameMode
+      ? ''
+      : typeof buildDefaultForkTitle === 'function'
+        ? buildDefaultForkTitle(currentTitle, sourceTitle)
+        : stripBranchPrefixes(currentTitle) ||
+          stripBranchPrefixes(sourceTitle) ||
+          currentTitle ||
+          '';
+    const initialValue = isRenameMode ? currentTitle || '' : defaultForkTitle;
 
     renameModalState = {
       convId,
       currentTitle: currentTitle || '',
+      defaultTitle: defaultForkTitle,
       hasLiveTitle,
       mode,
       submitting: false
@@ -880,30 +895,32 @@
     if (titleEl) {
       titleEl.textContent = isRenameMode ? 'Rename conversation' : 'Rename forked conversation';
     }
-    if (skipBtn) skipBtn.textContent = isRenameMode ? 'Cancel' : 'Keep default';
+    if (skipBtn) {
+      skipBtn.textContent = 'Cancel';
+      skipBtn.style.display = isRenameMode ? '' : 'none';
+    }
     if (input) {
       input.placeholder = isRenameMode
         ? 'Enter a new name for this conversation…'
-        : 'Enter a name for this branch…';
+        : defaultForkTitle || 'Enter a name for this branch…';
     }
 
-    if (currentTitle) {
-      subtitleEl.textContent = isRenameMode
+    if (isRenameMode) {
+      subtitleEl.textContent = currentTitle
         ? `Current title: ${currentTitle}`
-        : `Default title: ${currentTitle}`;
+        : 'Enter a new name for this conversation.';
     } else {
-      subtitleEl.textContent = isRenameMode
-        ? 'Enter a new name for this conversation.'
+      subtitleEl.textContent = defaultForkTitle
+        ? `Default title: ${defaultForkTitle}`
         : 'Give your new forked conversation a clear name.';
     }
     subtitleEl.style.display = 'block';
 
     errorEl.textContent = '';
     errorEl.classList.remove('visible');
-    setRenameModalSubmitting(false);
 
     input.value = initialValue;
-    saveBtn.disabled = !initialValue.trim();
+    setRenameModalSubmitting(false);
 
     backdrop.classList.add('active');
 

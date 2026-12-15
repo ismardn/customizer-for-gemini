@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const DOM_HELPER_VERSION = 5;
+  const DOM_HELPER_VERSION = 6;
   if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
     return;
   }
@@ -65,18 +65,47 @@
   }
 
   // --- DOM Discovery for <bard-mode-switcher> ---
-  function findModeSwitcherButton({ includeDisabled = false } = {}) {
-    const btn = document.querySelector(
-      'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
-        'button[data-test-id="bard-mode-menu-button"], ' +
-        'bard-mode-switcher button[aria-haspopup="menu"], ' +
-        'bard-mode-switcher button[aria-controls]'
-    );
-    if (!btn) return null;
-    if (!includeDisabled && (btn.disabled || btn.getAttribute('aria-disabled') === 'true')) {
-      return null;
+  const MODE_SWITCHER_BTN_SELECTOR =
+    'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
+    'button[data-test-id="bard-mode-menu-button"], ' +
+    'bard-mode-switcher button[aria-haspopup="menu"], ' +
+    'bard-mode-switcher button[aria-controls]';
+
+  function isLikelyVisibleButton(btn) {
+    if (!btn || btn.isConnected === false) return false;
+    if (btn.hidden === true || btn.getAttribute?.('aria-hidden') === 'true') return false;
+    if (utils?.isDialogElementVisible && !utils.isDialogElementVisible(btn)) return false;
+    if (typeof btn.getBoundingClientRect === 'function') {
+      try {
+        const rect = btn.getBoundingClientRect();
+        if (rect && (rect.width > 0 || rect.height > 0)) return true;
+        if (rect && rect.width === 0 && rect.height === 0 && btn.offsetParent === null) {
+          return false;
+        }
+      } catch (_) {}
     }
-    return btn;
+    return true;
+  }
+
+  function findModeSwitcherButton({ includeDisabled = false } = {}) {
+    let candidates = [];
+    if (typeof document.querySelectorAll === 'function') {
+      candidates = Array.from(document.querySelectorAll(MODE_SWITCHER_BTN_SELECTOR));
+    }
+    if (candidates.length === 0) {
+      const single = document.querySelector(MODE_SWITCHER_BTN_SELECTOR);
+      if (single) candidates = [single];
+    }
+    if (candidates.length === 0) return null;
+
+    const eligible = candidates.filter(
+      (btn) => includeDisabled || (!btn.disabled && btn.getAttribute?.('aria-disabled') !== 'true')
+    );
+    if (eligible.length === 0) return null;
+    if (eligible.length === 1) return eligible[0];
+
+    const visible = eligible.find((btn) => isLikelyVisibleButton(btn));
+    return visible || eligible[0];
   }
 
   function isNativeDialogOpen() {

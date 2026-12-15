@@ -32,4 +32,53 @@ describe('forker-utils.js', () => {
     assert.equal(forkerUtils.stripBranchPrefixes(''), '');
     assert.equal(forkerUtils.stripBranchPrefixes(null), '');
   });
+
+  it('builds default fork titles as "<name> | FORK DD/MM HH:mm" without stacking prior fork tags', (t) => {
+    const forkerUtils = loadForkerUtils(t);
+    const now = new Date(2026, 11, 15, 14, 5);
+
+    assert.equal(
+      forkerUtils.buildDefaultForkTitle('Branche • API Design', 'API Design', { now }),
+      'API Design | FORK 15/12 14:05'
+    );
+    assert.equal(
+      forkerUtils.buildDefaultForkTitle('', 'Branch • Roadmap', { now }),
+      'Roadmap | FORK 15/12 14:05'
+    );
+    assert.equal(
+      forkerUtils.buildDefaultForkTitle(
+        'Branche • API Design | FORK 14/12 09:30',
+        'API Design | FORK 14/12 09:30',
+        { now }
+      ),
+      'API Design | FORK 15/12 14:05'
+    );
+    assert.equal(
+      forkerUtils.buildDefaultForkTitle('API Design | FORK 2026-12-14 11:20 | FORK', '', { now }),
+      'API Design | FORK 15/12 14:05'
+    );
+    assert.equal(
+      forkerUtils.buildDefaultForkTitle('API Design | FORK experiment', '', { now }),
+      'API Design | FORK experiment | FORK 15/12 14:05'
+    );
+    assert.equal(
+      forkerUtils.buildDefaultForkTitle('', '', { now }),
+      'FORK 15/12 14:05'
+    );
+    assert.equal(
+      forkerUtils.buildDefaultForkTitle('Branche • FORK 14/12 09:30', '', { now }),
+      'FORK 15/12 14:05'
+    );
+  });
+
+  it('truncates very long fork base titles so the "| FORK DD/MM HH:mm" suffix fits within maxLength', (t) => {
+    const forkerUtils = loadForkerUtils(t);
+    const now = new Date(2026, 11, 15, 14, 30);
+    const longTitle = 'A'.repeat(210);
+    const result = forkerUtils.buildDefaultForkTitle(longTitle, '', { now, maxLength: 200 });
+
+    assert.equal(result.length, 200);
+    assert.ok(result.endsWith(' | FORK 15/12 14:30'));
+    assert.equal(result.slice(0, 181), 'A'.repeat(181));
+  });
 });

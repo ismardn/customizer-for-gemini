@@ -2,6 +2,29 @@
   'use strict';
 
   if (window.self !== window.top) return;
+
+  // Bridge main-world SPA history mutations to isolated-world content scripts so
+  // onSpaNavigate never misses pushState/replaceState transitions (e.g. New Chat).
+  if (!window.__gemSpaHistoryBridgeInstalled) {
+    window.__gemSpaHistoryBridgeInstalled = true;
+    if (typeof history === 'object' && history !== null) {
+      for (const method of ['pushState', 'replaceState']) {
+        const orig = history[method];
+        if (typeof orig !== 'function') continue;
+        history[method] = function (...args) {
+          const prevHref = location.href;
+          const ret = orig.apply(this, args);
+          if (location.href !== prevHref) {
+            try {
+              window.dispatchEvent(new CustomEvent('gem-spa-url-change'));
+            } catch (_) {}
+          }
+          return ret;
+        };
+      }
+    }
+  }
+
   if (window.__gemPeriodicGuardInstalled) return;
   window.__gemPeriodicGuardInstalled = true;
 

@@ -131,13 +131,26 @@ function createSwitcherFlowEnv(
   }
 
   const elementsById = new Map();
+  const docListeners = new Map();
+  const winListeners = new Map();
   const doc = {
     body,
     documentElement: rootEl,
     hidden: false,
     activeElement,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(evt) {
+      for (const fn of Array.from(docListeners.get(evt?.type) || [])) {
+        fn(evt);
+      }
+      return true;
+    },
     getElementById(id) {
       return elementsById.get(id) || null;
     },
@@ -284,8 +297,19 @@ function createSwitcherFlowEnv(
 
   env.context.window = env.context;
   env.context.top = env.context;
-  env.context.addEventListener = () => {};
-  env.context.removeEventListener = () => {};
+  env.context.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  env.context.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  env.context.dispatchEvent = (evt) => {
+    for (const fn of Array.from(winListeners.get(evt?.type) || [])) {
+      fn(evt);
+    }
+    return true;
+  };
   env.context.MutationObserver = class {
     constructor(cb) {
       this._cb = cb;
@@ -925,5 +949,144 @@ describe('model-switcher.js & model-pills.js flow', () => {
     assert.equal(selectedModel, 'pro');
     assert.equal(selectedLevel, 'high', 'Verifier must retry when thinking level was not applied on first attempt');
     void env;
+  });
+
+  it('defers New Chat defaultModel in background tabs (document.hidden) and applies as soon as tab becomes visible', async (t) => {
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/u/0/app',
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', showToast: false }
+        }
+      }
+    });
+
+    // Simulate opening New Chat in a background tab (e.g. middle-click / Ctrl+click)
+    env.doc.hidden = true;
+    await new Promise((r) => setTimeout(r, 420));
+    assert.equal(env.openMenuCalls.length, 0, 'Must not try to open menus while tab is hidden');
+    assert.equal(env.getSelectedSlug(), 'flash');
+
+    // User switches to the tab -> visibilitychange triggers deferred default apply
+    env.doc.hidden = false;
+    env.doc.dispatchEvent({ type: 'visibilitychange' });
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(env.getSelectedSlug(), 'pro', 'Must apply defaultModel once background tab becomes visible');
+    assert.equal(env.openMenuCalls.length, 1);
+  });
+
+  it('recovers when the first model menu click silently fails to switch the picker button', async (t) => {
+    let clickAttempts = 0;
+    let realSelected = 'flash';
+    const proMenuEl = makeSimpleEl('gem-menu-item');
+    const flashMenuEl = makeSimpleEl('gem-menu-item');
+    const modeMenuEl = makeSimpleEl('gem-menu');
+
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app',
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', showToast: false }
+        }
+      },
+      domOverrides: {
+        getCurrentButtonParts: (btn) => {
+          const fullLabel = btn ? (realSelected === 'pro' ? 'Pro' : 'Flash') : '';
+          return { fullLabel, primary: fullLabel, secondary: '' };
+        },
+        getCurrentButtonLabel: (btn) => (btn ? (realSelected === 'pro' ? 'Pro' : 'Flash') : ''),
+        openModeMenu: async () => modeMenuEl,
+        extractModeItems: () => [
+          {
+            el: flashMenuEl,
+            modeId: 'flash',
+            label: 'Flash',
+            sublabel: '2.5 Flash',
+            labelNorm: 'flash',
+            subNorm: '2 5 flash',
+            shortBase: 'flash',
+            displayName: '2.5 Flash (Flash)',
+            slug: 'flash',
+            selected: realSelected === 'flash',
+            isLocked: false
+          },
+          {
+            el: proMenuEl,
+            modeId: 'pro',
+            label: 'Pro',
+            sublabel: '2.5 Pro',
+            labelNorm: 'pro',
+            subNorm: '2 5 pro',
+            shortBase: 'pro',
+            displayName: '2.5 Pro (Pro)',
+            slug: 'pro',
+            selected: realSelected === 'pro',
+            isLocked: false
+          }
+        ],
+        clickMenuItem: (el) => {
+          clickAttempts++;
+          // First click is swallowed by unhydrated Angular -> button stays on Flash; second click succeeds
+          if (clickAttempts >= 2 && el === proMenuEl) {
+            realSelected = 'pro';
+          }
+        }
+      }
+    });
+
+    // Boot (300ms) + after-close wait (320ms) + modelApplied check (180ms) + retry delay (550ms)
+    await new Promise((r) => setTimeout(r, 1700));
+    assert.equal(clickAttempts, 2, 'Must detect failed first click and retry once');
+    assert.equal(realSelected, 'pro', 'Second attempt must switch model to Pro');
+    void env;
+  });
+
+  it('ignores hidden CDK menus and zero-width spaces in empty composer, and applies defaultModel on gem-spa-url-change', async (t) => {
+    const emptyQuillWithZwsp = makeSimpleEl('div');
+    emptyQuillWithZwsp.isContentEditable = true;
+    emptyQuillWithZwsp.innerText = '\u200B';
+
+    const hiddenMenu = makeSimpleEl('div');
+    hiddenMenu.style.display = 'none';
+    hiddenMenu.setAttribute('data-visible', 'false');
+
+    const env = createSwitcherFlowEnv(t, {
+      href: 'https://gemini.google.com/app/conv_existing',
+      activeElement: emptyQuillWithZwsp,
+      localStorage: {
+        customizerSettings: {
+          schemaVersion: 13,
+          modules: { modelSwitcherEnabled: true },
+          modelSwitcher: { defaultModel: 'pro', showToast: false }
+        }
+      },
+      querySelectorOverride: (sel) => {
+        if (sel.includes('[role="menu"]')) return hiddenMenu;
+        return undefined;
+      }
+    });
+
+    // Boot on existing conversation -> must NOT switch
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(env.getSelectedSlug(), 'flash');
+    assert.equal(env.openMenuCalls.length, 0);
+
+    // SPA navigation to New Chat via main-world history bridge (gem-spa-url-change)
+    env.locationObj.pathname = '/app';
+    env.locationObj.href = 'https://gemini.google.com/app';
+    env.env.context.dispatchEvent({ type: 'gem-spa-url-change' });
+
+    await new Promise((r) => setTimeout(r, 420));
+    assert.equal(env.getSelectedSlug(), 'pro', 'Must switch to Pro on SPA New Chat navigation');
+
+    // Simulate late Gemini reset mutating bard-mode-switcher back to Flash -> reactive guard recovers immediately
+    env.setSelectedSlug('flash');
+    env.notifyMutationOn(env.modeHost);
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(env.getSelectedSlug(), 'pro', 'Reactive MutationObserver guard must recover from late Gemini reset');
   });
 });

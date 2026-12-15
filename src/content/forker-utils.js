@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const FORKER_UTILS_VERSION = 2;
+  const FORKER_UTILS_VERSION = 3;
   if (
     globalRoot.GeminiForkerUtils &&
     globalRoot.GeminiForkerUtils.version >= FORKER_UTILS_VERSION
@@ -32,6 +32,61 @@
     return String(title)
       .replace(/^(?:(?:branche|branch)\s*[•:\-–—]\s*)+/i, '')
       .trim();
+  }
+
+  function formatForkTimestamp(now = new Date()) {
+    let d;
+    if (now && typeof now.getTime === 'function') {
+      d = !Number.isNaN(now.getTime()) ? now : new Date();
+    } else if (typeof now === 'number' || typeof now === 'string') {
+      const parsed = new Date(now);
+      d = !Number.isNaN(parsed.getTime()) ? parsed : new Date();
+    } else {
+      d = new Date();
+    }
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${dd}/${mm} ${hh}:${min}`;
+  }
+
+  function buildDefaultForkTitle(
+    currentTitle,
+    sourceTitle = '',
+    { now = new Date(), maxLength = 200 } = {}
+  ) {
+    const cleanBase = (raw) => {
+      let text = stripBranchPrefixes(raw);
+      if (!text) return '';
+      text = text
+        .replace(
+          /(?:\s*\|\s*FORK(?:\s+\d{2,4}[-/]\d{2}(?:[-/]\d{2,4})?(?:\s+\d{1,2}:\d{2})?)?)+\s*$/i,
+          ''
+        )
+        .trim();
+      if (/^FORK(?:\s+\d{2,4}[-/]\d{2}(?:[-/]\d{2,4})?(?:\s+\d{1,2}:\d{2})?)?$/i.test(text)) {
+        return '';
+      }
+      return text;
+    };
+
+    const base = cleanBase(currentTitle) || cleanBase(sourceTitle);
+    const tag = `FORK ${formatForkTimestamp(now)}`;
+    const limit = Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 200;
+
+    if (!base) {
+      return tag.slice(0, limit);
+    }
+
+    const suffix = ` | ${tag}`;
+    if (base.length + suffix.length > limit) {
+      const allowedBaseLen = Math.max(0, limit - suffix.length);
+      const truncatedBase = base.slice(0, allowedBaseLen).trimEnd();
+      return truncatedBase ? `${truncatedBase}${suffix}` : tag.slice(0, limit);
+    }
+
+    return `${base}${suffix}`;
   }
 
   function getOverlayRoot() {
@@ -718,6 +773,8 @@
     version: FORKER_UTILS_VERSION,
     getCurrentConversationId,
     stripBranchPrefixes,
+    formatForkTimestamp,
+    buildDefaultForkTitle,
     getOverlayRoot,
     getSidebarRoot,
     findConversationSidebarItem,

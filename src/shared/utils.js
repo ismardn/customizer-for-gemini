@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 11;
+  const UTILS_VERSION = 12;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -288,9 +288,9 @@
     if (byTestId) return byTestId;
 
     const sidebarItem = target.closest(
-      'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button'
+      'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button, header a[href], bard-logo a[href], .top-bar-actions a[href]'
     );
-    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section')) return null;
+    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section, message-content')) return null;
 
     const href = (
       sidebarItem.getAttribute('href') ||
@@ -928,6 +928,7 @@
       window.navigation.addEventListener('currententrychange', onSpaNavEvent);
       window.navigation.addEventListener('navigatesuccess', onSpaNavEvent);
     }
+    window.addEventListener('gem-spa-url-change', onSpaNavEvent);
     window.addEventListener('popstate', emitSpaIfChanged);
 
     if (!hasNavApi) {
@@ -948,6 +949,7 @@
       window.navigation.removeEventListener('currententrychange', onSpaNavEvent);
       window.navigation.removeEventListener('navigatesuccess', onSpaNavEvent);
     }
+    window.removeEventListener('gem-spa-url-change', onSpaNavEvent);
     window.removeEventListener('popstate', emitSpaIfChanged);
     if (spaFallbackId) {
       clearInterval(spaFallbackId);

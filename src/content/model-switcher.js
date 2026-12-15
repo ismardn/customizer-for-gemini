@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 25;
+  const MODEL_SWITCHER_VERSION = 26;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -108,6 +108,11 @@
   let triggerMenuSyncTimer = null;
   let newChatApplyTimer = null;
   let defaultVerifyTimer = null;
+  let defaultGuardObserver = null;
+  let defaultGuardTimeoutId = null;
+  let defaultGuardDebounceTimer = null;
+  let pendingNewChatApplyOnVisible = false;
+  let routeEnteredAt = Date.now();
   let silentLevelProbeTimer = null;
   let bootTimeoutId = null;
   let lastUserMenuItemClickTs = 0;
@@ -115,11 +120,38 @@
   let lastUserEditableKeydownTs = 0;
   let tornDown = false;
 
+  function cancelDefaultGuardObserver() {
+    if (defaultGuardObserver) {
+      try {
+        defaultGuardObserver.disconnect();
+      } catch (_) {}
+      defaultGuardObserver = null;
+    }
+    if (defaultGuardTimeoutId) {
+      clearTimeout(defaultGuardTimeoutId);
+      defaultGuardTimeoutId = null;
+    }
+    if (defaultGuardDebounceTimer) {
+      clearTimeout(defaultGuardDebounceTimer);
+      defaultGuardDebounceTimer = null;
+    }
+  }
+
   function cancelDefaultVerifyTimer() {
     if (defaultVerifyTimer) {
       clearTimeout(defaultVerifyTimer);
       defaultVerifyTimer = null;
     }
+    cancelDefaultGuardObserver();
+  }
+
+  function isNewChatDefaultPending() {
+    return Boolean(
+      newChatApplyTimer ||
+        defaultVerifyTimer ||
+        defaultGuardObserver ||
+        pendingNewChatApplyOnVisible
+    );
   }
 
   function cancelSilentLevelProbeTimer() {
@@ -145,7 +177,34 @@
   function isEditableWithTypedText(el) {
     if (!el) return false;
     if (el.classList?.contains?.('ql-blank')) return false;
-    return (el.value || el.innerText || '').trim().length > 0;
+    return String(el.value || el.innerText || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim().length > 0;
+  }
+
+  function hasVisibleExternalMenu(modeBtn) {
+    if (
+      isNativeDialogOpen() ||
+      modeBtn?.getAttribute?.('aria-expanded') === 'true' ||
+      Boolean(findOpenModeMenu(modeBtn))
+    ) {
+      return true;
+    }
+    const selector =
+      '.cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"] [role="menu"], gem-menu[data-visible="true"]';
+    const isMenuVisible = (el) => {
+      if (!el) return false;
+      if (el.getAttribute?.('data-visible') === 'false') return false;
+      if (utils?.isDialogElementVisible && !utils.isDialogElementVisible(el)) return false;
+      return true;
+    };
+    if (typeof document.querySelectorAll === 'function') {
+      const menus = Array.from(document.querySelectorAll(selector));
+      if (menus.length > 0) {
+        return menus.some(isMenuVisible);
+      }
+    }
+    return isMenuVisible(document.querySelector(selector));
   }
 
   function beginOperationLock() {
@@ -181,7 +240,7 @@
     : () => null;
 
   function isNewChatPathname(pathname = window.location.pathname) {
-    return /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(pathname);
+    return /^\/(?:u\/\d+(?:\/|$))?(?:app\/?)?$/.test(pathname);
   }
 
   function isChatRoutePathname(pathname = window.location.pathname) {
@@ -715,7 +774,9 @@
   }
 
   function doesCurrentRouteNeedLevelProbe() {
-    if (tornDown || isOperationRunning || !quickPills.shouldShow()) return false;
+    if (tornDown || isOperationRunning || isNewChatDefaultPending() || !quickPills.shouldShow()) {
+      return false;
+    }
     if (typeof document !== 'undefined' && document.hidden) return false;
     const pills = switcherSettings.quickPills || [];
     const hasAnyLevelPill = pills.some((p) => Boolean(p && p.thinkingLevel));
@@ -760,16 +821,7 @@
 
     const modeBtn = findModeSwitcherButton();
     if (!modeBtn) return false;
-    if (
-      isNativeDialogOpen() ||
-      modeBtn.getAttribute('aria-expanded') === 'true' ||
-      Boolean(findOpenModeMenu(modeBtn)) ||
-      Boolean(
-        document.querySelector(
-          '.cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"] [role="menu"], gem-menu[data-visible="true"]'
-        )
-      )
-    ) {
+    if (hasVisibleExternalMenu(modeBtn)) {
       return false;
     }
 
@@ -905,6 +957,7 @@
     if (!modelQuery && !levelQuery) return { ok: true, skipped: true };
     if (source === 'manual' || source === 'url' || source === 'quick-pill') {
       lastManualSwitchTs = Date.now();
+      pendingNewChatApplyOnVisible = false;
       cancelDefaultVerifyTimer();
     }
     if (isOperationRunning) {
@@ -941,16 +994,7 @@
       if (userHasTyped) {
         return { ok: true, skipped: true, reason: 'user_typed' };
       }
-      const hasOpenUi =
-        isNativeDialogOpen() ||
-        modeBtn.getAttribute('aria-expanded') === 'true' ||
-        Boolean(findOpenModeMenu(modeBtn)) ||
-        Boolean(
-          document.querySelector(
-            '.cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"] [role="menu"], gem-menu[data-visible="true"]'
-          )
-        );
-      if (hasOpenUi) {
+      if (hasVisibleExternalMenu(modeBtn)) {
         return { ok: true, skipped: true, reason: 'open_ui' };
       }
     }
@@ -1041,6 +1085,13 @@
           const refreshedAfterSwitch = findModeSwitcherButton({ includeDisabled: true });
           if (refreshedAfterSwitch) modeBtn = refreshedAfterSwitch;
           if (resolvedLevelQuery) {
+            if (findOpenModeMenu(resolveLiveModeBtn())) {
+              await waitForCondition(() => !findOpenModeMenu(resolveLiveModeBtn()), 450, 16, {
+                root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
+                attributes: true,
+                attributeFilter: ['data-visible', 'aria-expanded']
+              });
+            }
             const readyBtn = await waitForCondition(() => findModeSwitcherButton(), 600, 20, {
               root: getComposerWaitRoot()
             });
@@ -1135,11 +1186,38 @@
       periodicGuard.dismissCompactPeriodicPickerIfOpen();
       await closeModeMenu(modeBtn, { thinkingTrigger, modeMenu, submenu: openedSubmenu });
 
-      const finalModeBtn = findModeSwitcherButton({ includeDisabled: true }) || modeBtn;
-      const finalBtnParts = readButtonParts(finalModeBtn);
-      const btnLabel = finalBtnParts.fullLabel;
+      let finalModeBtn = findModeSwitcherButton({ includeDisabled: true }) || modeBtn;
+      let finalBtnParts = readButtonParts(finalModeBtn);
+      let btnLabel = finalBtnParts.fullLabel;
+      let liveFinalModeId = readLiveButtonModeId(finalModeBtn);
 
-      if (chosenModel) {
+      let modelApplied = true;
+      if (chosenModel && modelChanged) {
+        const hasSignal = Boolean(liveFinalModeId || cleanText(btnLabel));
+        if (hasSignal && !doesButtonMatchExpected(finalModeBtn, chosenModel, '', null)) {
+          await waitForCondition(
+            () => {
+              const live = findModeSwitcherButton({ includeDisabled: true }) || modeBtn;
+              return doesButtonMatchExpected(live, chosenModel, '', null);
+            },
+            180,
+            20,
+            {
+              root: finalModeBtn?.closest?.('bard-mode-switcher') || getComposerWaitRoot()
+            }
+          );
+          finalModeBtn = findModeSwitcherButton({ includeDisabled: true }) || modeBtn;
+          finalBtnParts = readButtonParts(finalModeBtn);
+          btnLabel = finalBtnParts.fullLabel;
+          liveFinalModeId = readLiveButtonModeId(finalModeBtn);
+          const stillHasSignal = Boolean(liveFinalModeId || cleanText(btnLabel));
+          if (stillHasSignal && !doesButtonMatchExpected(finalModeBtn, chosenModel, '', null)) {
+            modelApplied = false;
+          }
+        }
+      }
+
+      if (chosenModel && modelApplied) {
         modelOptions.forEach((m) => {
           m.selected =
             m.el === chosenModel.el ||
@@ -1192,17 +1270,17 @@
       }
 
       const catalog = saveCatalogToStorage(modelOptions, levelsToPersist, btnLabel, {
-        activeModel: chosenModel,
-        activeLevel,
+        activeModel: modelApplied ? chosenModel : null,
+        activeLevel: modelApplied ? activeLevel : undefined,
         supportsThinkingLevel:
-          typeof observedSupportsThinking === 'boolean'
+          modelApplied && typeof observedSupportsThinking === 'boolean'
             ? observedSupportsThinking
-            : chosenLevel
+            : modelApplied && chosenLevel
               ? true
               : undefined
       });
 
-      if (chosenModel) {
+      if (chosenModel && modelApplied) {
         if (
           (modelChanged || levelChanged) &&
           initialBtnLabel &&
@@ -1219,11 +1297,17 @@
         });
       }
       quickPills.updateActiveState();
-      if (!activeLevel && chosenModel && observedSupportsThinking !== false && chosenModel.slug !== 'auto') {
+      if (
+        modelApplied &&
+        !activeLevel &&
+        chosenModel &&
+        observedSupportsThinking !== false &&
+        chosenModel.slug !== 'auto'
+      ) {
         scheduleSilentLevelProbe(350);
       }
 
-      if (modelChanged || levelChanged || source === 'manual') {
+      if (modelApplied && (modelChanged || levelChanged || source === 'manual')) {
         const modelLabel = chosenModel
           ? chosenModel.sublabel && chosenModel.labelNorm !== 'auto'
             ? chosenModel.sublabel
@@ -1240,13 +1324,15 @@
         chosenLevel: activeLevel?.slug || null,
         modelChanged,
         levelChanged,
+        modelApplied,
         levelApplied
       });
 
       return {
         ok: true,
-        modelChanged,
+        modelChanged: modelApplied ? modelChanged : false,
         levelChanged,
+        modelApplied,
         levelApplied,
         catalog,
         chosenModel,
@@ -1311,6 +1397,7 @@
 
     periodicGuard.armPeriodicAudioMute(1800);
     lastUserMenuItemClickTs = Date.now();
+    pendingNewChatApplyOnVisible = false;
     cancelDefaultVerifyTimer();
     periodicGuard.attachObserver();
 
@@ -1482,46 +1569,151 @@
       (isInitialBoot || prevPathname !== window.location.pathname);
 
     if (hasDefault && enteredNewChat) {
-      await applyDefaultModelForNewChat({ allowVerifyRetry: true });
+      await applyDefaultModelForNewChat({ retriesRemaining: 2 });
     }
   }
 
-  function doesButtonMatchExpected(modeBtnOrLabel, expectedModelOpt, expectedBtnLabel) {
+  function doesButtonMatchExpected(
+    modeBtnOrLabel,
+    expectedModelOpt,
+    expectedBtnLabel,
+    expectedLevelOpt = null
+  ) {
     const isNode = Boolean(modeBtnOrLabel && typeof modeBtnOrLabel === 'object');
     const liveModeId = isNode ? readLiveButtonModeId(modeBtnOrLabel) : '';
-    const liveBtnLabel = isNode ? getCurrentButtonLabel(modeBtnOrLabel) : modeBtnOrLabel;
-    const cleanLive = cleanText(liveBtnLabel);
+    const btnParts = isNode
+      ? readButtonParts(modeBtnOrLabel)
+      : { fullLabel: cleanText(modeBtnOrLabel), primary: cleanText(modeBtnOrLabel), secondary: '' };
+    const cleanLive = cleanText(btnParts.fullLabel);
+    const catalogOpts = normalizeCatalogOptions(cachedCatalog?.models);
+    const parsed = cleanLive
+      ? parseButtonModelAndLevel(btnParts, catalogOpts)
+      : { matchedModel: null, modelText: '', levelText: '', levelCanonical: null };
+
+    const doesVisibleLevelMatch = () => {
+      if (!expectedLevelOpt || !parsed.levelCanonical) return true;
+      const expectedCanonical =
+        expectedLevelOpt.canonical ||
+        matcher.getCanonicalLevelKey(expectedLevelOpt.slug || expectedLevelOpt.label || '');
+      if (expectedCanonical) {
+        return parsed.levelCanonical === expectedCanonical;
+      }
+      return true;
+    };
 
     if (liveModeId && expectedModelOpt?.modeId) {
-      return liveModeId.toLowerCase() === expectedModelOpt.modeId.toLowerCase();
-    }
-    if (!cleanLive) return false;
-    if (expectedBtnLabel && normalizeText(cleanLive) === normalizeText(expectedBtnLabel)) {
-      return true;
-    }
-    if (expectedModelOpt) {
-      const matched = matchButtonLabelToCatalog(cleanLive);
-      if (matched) {
-        if (expectedModelOpt.modeId && matched.modeId === expectedModelOpt.modeId) return true;
-        if (expectedModelOpt.slug && matched.slug === expectedModelOpt.slug) return true;
+      if (liveModeId.toLowerCase() !== expectedModelOpt.modeId.toLowerCase()) {
         return false;
       }
-      const parsed = parseButtonModelAndLevel(cleanLive, []);
+      return doesVisibleLevelMatch();
+    }
+    if (!cleanLive) return false;
+    if (expectedModelOpt) {
+      const matched = parsed.matchedModel || matchButtonLabelToCatalog(cleanLive);
+      if (matched) {
+        const sameModel =
+          (expectedModelOpt.modeId &&
+            matched.modeId &&
+            matched.modeId.toLowerCase() === expectedModelOpt.modeId.toLowerCase()) ||
+          (expectedModelOpt.slug && matched.slug === expectedModelOpt.slug);
+        if (!sameModel) return false;
+        return doesVisibleLevelMatch();
+      }
       const modelQuery = parsed.modelText || cleanLive;
       if (matcher.scoreModelMatch(modelQuery, { ...expectedModelOpt, isLocked: false }) >= 500) {
-        return true;
+        return doesVisibleLevelMatch();
       }
+      return false;
+    }
+    if (expectedBtnLabel && normalizeText(cleanLive) === normalizeText(expectedBtnLabel)) {
+      return doesVisibleLevelMatch();
     }
     return false;
   }
 
-  async function applyDefaultModelForNewChat({ allowVerifyRetry = true } = {}) {
+  function startDefaultResetGuardObserver({
+    attemptStartedAt,
+    expectedModel,
+    expectedBtnLabel,
+    expectedLevel,
+    retriesRemaining
+  }) {
+    cancelDefaultGuardObserver();
+    if (
+      tornDown ||
+      retriesRemaining <= 0 ||
+      typeof MutationObserver === 'undefined' ||
+      (!expectedModel && !expectedBtnLabel)
+    ) {
+      return;
+    }
+
+    const modeBtn = findModeSwitcherButton({ includeDisabled: true });
+    const observeTarget = modeBtn?.closest?.('bard-mode-switcher') || modeBtn;
+    if (!observeTarget) return;
+
+    const checkForReset = () => {
+      if (tornDown || !switcherSettings.enabled || !isNewChatPathname(window.location.pathname)) {
+        cancelDefaultGuardObserver();
+        return;
+      }
+      if (
+        lastUserMenuItemClickTs >= attemptStartedAt ||
+        lastManualSwitchTs >= attemptStartedAt ||
+        isEditableWithTypedText(captureEditableFocus())
+      ) {
+        cancelDefaultGuardObserver();
+        return;
+      }
+      if (isOperationRunning) return;
+
+      const liveBtn = findModeSwitcherButton({ includeDisabled: true });
+      if (!liveBtn) return;
+      if (!doesButtonMatchExpected(liveBtn, expectedModel, expectedBtnLabel, expectedLevel)) {
+        cancelDefaultVerifyTimer();
+        lastAppliedRouteSignature = null;
+        applyDefaultModelForNewChat({ retriesRemaining: retriesRemaining - 1 });
+      }
+    };
+
+    try {
+      defaultGuardObserver = new MutationObserver(() => {
+        if (tornDown || isOperationRunning) return;
+        if (defaultGuardDebounceTimer) clearTimeout(defaultGuardDebounceTimer);
+        defaultGuardDebounceTimer = setTimeout(() => {
+          defaultGuardDebounceTimer = null;
+          checkForReset();
+        }, 120);
+      });
+      defaultGuardObserver.observe(observeTarget, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['aria-label', 'jslog', 'disabled', 'aria-disabled']
+      });
+      defaultGuardTimeoutId = setTimeout(() => {
+        cancelDefaultGuardObserver();
+      }, 4500);
+    } catch (_) {
+      cancelDefaultGuardObserver();
+    }
+  }
+
+  async function applyDefaultModelForNewChat({ retriesRemaining = 2 } = {}) {
     if (tornDown || !switcherSettings.enabled) return;
     if (!switcherSettings.defaultModel && !switcherSettings.defaultThinkingLevel) return;
     if (!isNewChatPathname(window.location.pathname)) return;
 
+    if (typeof document !== 'undefined' && document.hidden) {
+      pendingNewChatApplyOnVisible = true;
+      lastAppliedRouteSignature = null;
+      return;
+    }
+    pendingNewChatApplyOnVisible = false;
+
     const sig = `default|${window.location.pathname}|${switcherSettings.defaultModel}|${switcherSettings.defaultThinkingLevel}`;
-    if (allowVerifyRetry && lastAppliedRouteSignature === sig) return;
+    if (retriesRemaining >= 2 && lastAppliedRouteSignature === sig) return;
 
     cancelDefaultVerifyTimer();
     const attemptStartedAt = Date.now();
@@ -1533,39 +1725,60 @@
 
     if (tornDown || !isNewChatPathname(window.location.pathname)) return;
 
-    if (result?.ok && !result.skipped && result.levelApplied !== false) {
+    const fullyApplied = Boolean(
+      result?.ok &&
+        !result.skipped &&
+        result.modelApplied !== false &&
+        result.levelApplied !== false
+    );
+
+    if (fullyApplied) {
       lastAppliedRouteSignature = sig;
     }
 
-    if (!allowVerifyRetry || result?.reason === 'user_typed') return;
+    if (retriesRemaining <= 0 || result?.reason === 'user_typed') return;
 
     const expectedModel = result?.chosenModel || null;
-    const expectedBtnLabel = result?.btnLabel || '';
-    const verifyDelays = result?.ok && !result.skipped && result.levelApplied !== false
-      ? [750, 1100]
-      : [650];
+    const expectedBtnLabel = fullyApplied ? result?.btnLabel || '' : '';
+    const expectedLevel = result?.chosenLevel || null;
+    const verifyDelays = fullyApplied ? [700, 1250, 1900] : [550];
+
+    if (fullyApplied) {
+      startDefaultResetGuardObserver({
+        attemptStartedAt,
+        expectedModel,
+        expectedBtnLabel,
+        expectedLevel,
+        retriesRemaining
+      });
+    }
 
     const runVerifyStage = (stageIdx) => {
       const delayMs = verifyDelays[stageIdx];
       if (!delayMs) return;
       defaultVerifyTimer = setTimeout(async () => {
         defaultVerifyTimer = null;
-        if (tornDown || !switcherSettings.enabled || isOperationRunning) return;
+        if (tornDown || !switcherSettings.enabled) return;
         if (!isNewChatPathname(window.location.pathname)) return;
+        if (isOperationRunning) {
+          await waitForOperationLock(3000);
+          if (tornDown || !switcherSettings.enabled || isOperationRunning) return;
+          if (!isNewChatPathname(window.location.pathname)) return;
+        }
         if (lastUserMenuItemClickTs >= attemptStartedAt || lastManualSwitchTs >= attemptStartedAt) {
+          cancelDefaultGuardObserver();
           return;
         }
         if (isEditableWithTypedText(captureEditableFocus())) {
+          cancelDefaultGuardObserver();
           return;
         }
 
         const liveBtn = findModeSwitcherButton({ includeDisabled: true });
         const needsRetry =
-          !result?.ok ||
-          result?.skipped ||
-          result?.levelApplied === false ||
+          !fullyApplied ||
           (Boolean(expectedModel || expectedBtnLabel) &&
-            !doesButtonMatchExpected(liveBtn, expectedModel, expectedBtnLabel));
+            !doesButtonMatchExpected(liveBtn, expectedModel, expectedBtnLabel, expectedLevel));
 
         if (!needsRetry) {
           if (stageIdx + 1 < verifyDelays.length) {
@@ -1574,8 +1787,9 @@
           return;
         }
 
+        cancelDefaultGuardObserver();
         lastAppliedRouteSignature = null;
-        await applyDefaultModelForNewChat({ allowVerifyRetry: false });
+        await applyDefaultModelForNewChat({ retriesRemaining: retriesRemaining - 1 });
       }, delayMs);
     };
 
@@ -1592,7 +1806,7 @@
       newChatApplyTimer = null;
       if (!switcherSettings.enabled || !isNewChatPathname(window.location.pathname)) return;
       stripModelUrlParams();
-      applyDefaultModelForNewChat({ allowVerifyRetry: true });
+      applyDefaultModelForNewChat({ retriesRemaining: 2 });
     }, delayMs);
   }
 
@@ -1615,6 +1829,7 @@
     lastObservedPathname = pathname;
     pendingUserSwitch = null;
     if (prevPathname !== pathname) {
+      routeEnteredAt = Date.now();
       resetActiveModelState(pathname);
       cancelSilentLevelProbeTimer();
     }
@@ -1624,6 +1839,7 @@
 
     if (isNewChatPathname(pathname) && prevPathname !== pathname) {
       lastAppliedRouteSignature = null;
+      pendingNewChatApplyOnVisible = false;
       const urlParams = getUrlModelParams(window.location.search);
       if (
         !urlParams.hasParams &&
@@ -1634,6 +1850,7 @@
         return;
       }
     } else if (!isNewChatPathname(pathname)) {
+      pendingNewChatApplyOnVisible = false;
       cancelDefaultVerifyTimer();
     }
     evaluateAndApplyForCurrentRoute(false, prevPathname);
@@ -1656,6 +1873,26 @@
       return;
     }
     quickPills.onTabVisible();
+    if (
+      switcherSettings.enabled &&
+      (switcherSettings.defaultModel || switcherSettings.defaultThinkingLevel) &&
+      isNewChatPathname(window.location.pathname)
+    ) {
+      if (pendingNewChatApplyOnVisible) {
+        pendingNewChatApplyOnVisible = false;
+        scheduleNewChatDefaultApply(180);
+      } else if (
+        !lastAppliedRouteSignature &&
+        !isOperationRunning &&
+        !newChatApplyTimer &&
+        !defaultVerifyTimer &&
+        lastUserMenuItemClickTs < routeEnteredAt &&
+        lastManualSwitchTs < routeEnteredAt &&
+        !isEditableWithTypedText(captureEditableFocus())
+      ) {
+        scheduleNewChatDefaultApply(180);
+      }
+    }
   }
 
   function onEditableKeydown(e) {
