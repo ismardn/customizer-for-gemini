@@ -107,6 +107,15 @@ body {
   margin-bottom: 12px;
 }
 
+.menu-tabs.has-dev-tab {
+  display: flex;
+}
+
+.menu-tabs.has-dev-tab .menu-tab-btn {
+  flex: 1 1 auto;
+  padding: 7px 5px;
+}
+
 .menu-tab-btn {
   display: flex;
   align-items: center;
@@ -124,6 +133,10 @@ body {
   transition: background 0.15s ease, color 0.15s ease;
 }
 
+.menu-tab-btn[hidden] {
+  display: none;
+}
+
 .menu-tab-btn:hover {
   color: var(--text);
   background: rgba(255, 255, 255, 0.05);
@@ -132,6 +145,41 @@ body {
 .menu-tab-btn.active {
   background: var(--blue);
   color: #ffffff;
+}
+
+.menu-tab-btn-dev {
+  color: #c4b5fd;
+}
+
+.menu-tab-btn-dev:hover {
+  color: #ede9fe;
+  background: rgba(139, 92, 246, 0.14);
+}
+
+.menu-tab-btn-dev.active {
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+.dev-mode-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.35px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.dev-mode-pill.is-live {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #34d399;
+}
+
+.dev-mode-pill.is-sim {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
 }
 
 .menu-panel {
@@ -793,6 +841,11 @@ select.compact-select {
 
 .btn:hover {
   background: var(--blue-hover);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .btn-secondary {

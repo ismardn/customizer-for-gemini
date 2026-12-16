@@ -389,7 +389,7 @@
     }
 
     if (raw.ui && typeof raw.ui === 'object') {
-      if (['appearance', 'quota', 'models', 'modules'].includes(raw.ui.activePopupTab)) {
+      if (['appearance', 'quota', 'models', 'modules', 'dev'].includes(raw.ui.activePopupTab)) {
         base.ui.activePopupTab = raw.ui.activePopupTab;
       }
       if (['bubbles', 'background', 'layout'].includes(raw.ui.activeAppearanceSubtab)) {

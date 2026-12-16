@@ -22,7 +22,7 @@
     <span class="account-badge" id="popup-acc">u/0</span>
   </div>
 
-  <nav class="menu-tabs" role="tablist" aria-label="Extension menus">
+  <nav class="menu-tabs" id="menu-tabs" role="tablist" aria-label="Extension menus">
     <button class="menu-tab-btn active" data-tab="appearance" role="tab" aria-selected="true" type="button">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>
@@ -55,6 +55,13 @@
         <rect x="3" y="14" width="7" height="7" rx="1"/>
       </svg>
       <span>Modules</span>
+    </button>
+    <button class="menu-tab-btn menu-tab-btn-dev" id="tab-btn-dev" data-tab="dev" role="tab" aria-selected="false" type="button" hidden>
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="4 17 10 11 4 5"/>
+        <line x1="12" y1="19" x2="20" y2="19"/>
+      </svg>
+      <span>Dev</span>
     </button>
   </nav>
 
@@ -748,6 +755,59 @@
     </div>
   </section>
 
+  <!-- DEV PANEL (local dev mode only) -->
+  <section class="menu-panel" id="panel-dev">
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">Quota Lab</span>
+        <span class="dev-mode-pill is-live" id="dev-quota-lab-mode-pill">LIVE</span>
+      </div>
+      <p class="card-subtitle">Open the local Quota Lab dashboard to simulate quota limits, reset transitions, cooldowns, and weighted per-model prompts without hitting Google <code>/usage</code>.</p>
+      <div class="scan-meta" id="dev-quota-lab-meta">Mock server inactive — using live Google /usage.</div>
+      <div class="actions">
+        <button class="btn" id="dev-open-quota-lab-btn" type="button">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/>
+            <path d="M8.5 2h7"/>
+            <path d="M7 16h10"/>
+          </svg>
+          <span>Open Quota Lab</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title-row">
+        <span class="card-title">DOM Debug Snapshot</span>
+        <span class="meta-pill">body-*.txt</span>
+      </div>
+      <p class="card-subtitle">Captures diagnostics, base DOM, sidebar open/collapsed, model &amp; thinking menus, conversation actions, and response menus from the active Gemini tab (non-destructive).</p>
+      <div class="options-row">
+        <label class="checkbox-label" title="Strip script/style tags, large SVG paths, and huge data URIs to keep the dump compact and readable">
+          <input type="checkbox" id="dev-dump-compact" checked>
+          <span>Compact mode (strip scripts, styles &amp; SVG paths)</span>
+        </label>
+      </div>
+      <div class="options-row">
+        <label class="checkbox-label" title="Replace chat text, conversation titles, IDs, and email addresses with placeholders">
+          <input type="checkbox" id="dev-dump-redact">
+          <span>Anonymize chat text, titles &amp; email</span>
+        </label>
+      </div>
+      <div class="actions">
+        <button class="btn btn-secondary" id="dev-dump-dom-btn" type="button">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Download DOM Snapshot</span>
+        </button>
+      </div>
+      <div class="scan-meta" id="dev-dump-status" role="status" aria-live="polite"></div>
+    </div>
+  </section>
+
   <script src="src/shared/utils.js"></script>
   <script src="src/shared/settings.js"></script>
   <script src="src/shared/folders-common.js"></script>
@@ -757,6 +817,7 @@
   <script src="src/popup/popup-quota.js"></script>
   <script src="src/popup/popup-models.js"></script>
   <script src="src/popup/popup-modules.js"></script>
+  <script src="src/popup/popup-dev.js"></script>
   <script src="src/popup/popup.js"></script>
 </body>
 </html>

@@ -20,7 +20,8 @@
       appearance: document.getElementById('panel-appearance'),
       quota: document.getElementById('panel-quota'),
       models: document.getElementById('panel-models'),
-      modules: document.getElementById('panel-modules')
+      modules: document.getElementById('panel-modules'),
+      dev: document.getElementById('panel-dev')
     };
 
     const state = {
@@ -36,6 +37,8 @@
       activeGeminiTabId: null,
       ignorePopupSettingsEchoUntil: 0,
       hasLoadedInitialSettings: false,
+      isDevMode: false,
+      hasUserSwitchedTab: false,
       modules: {}
     };
 
@@ -225,21 +228,29 @@
     });
 
     function switchTab(tabName, persist = true) {
-      if (!menuPanels[tabName]) return;
+      const targetTab = tabName === 'dev' && !state.isDevMode ? 'appearance' : tabName;
+      if (!menuPanels[targetTab]) return;
       tabButtons.forEach((btn) => {
-        const isActive = btn.dataset.tab === tabName;
+        const isActive = btn.dataset.tab === targetTab;
         btn.classList.toggle('active', isActive);
         btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
       });
       Object.entries(menuPanels).forEach(([key, panel]) => {
-        panel.classList.toggle('active', key === tabName);
+        if (!panel) return;
+        panel.classList.toggle('active', key === targetTab);
       });
-      if (persist && state.currentSettings.ui.activePopupTab !== tabName) {
-        state.currentSettings.ui.activePopupTab = tabName;
-        saveSettings(true, { isDeviceLocalOnly: true });
+      if (persist) {
+        state.hasUserSwitchedTab = true;
+        if (state.currentSettings.ui.activePopupTab !== targetTab) {
+          state.currentSettings.ui.activePopupTab = targetTab;
+          saveSettings(true, { isDeviceLocalOnly: true });
+        }
       }
-      if (tabName === 'models') {
+      if (targetTab === 'models') {
         state.modules.models?.maybeAutoScanModels();
+      }
+      if (targetTab === 'dev' && persist) {
+        state.modules.dev?.refreshDevState();
       }
     }
 

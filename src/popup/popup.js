@@ -4,6 +4,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const quota = window.GeminiPopupQuota.initPopupQuota(ctx);
   const models = window.GeminiPopupModels.initPopupModels(ctx);
   const modulesTab = window.GeminiPopupModules.initPopupModules(ctx);
+  const devTab = window.GeminiPopupDev ? window.GeminiPopupDev.initPopupDev(ctx) : null;
 
   const { settingsLib } = ctx;
 
@@ -43,6 +44,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (hasUsageChange) {
       quota.onUsageStorageChanged();
     }
+
+    if (ctx.isDevMode && (changes.gem_dev_quota_sim || changes.gem_dev_quota_stats)) {
+      devTab?.refreshDevState();
+    }
   });
 
   // --- Initial Load ---
@@ -69,6 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   );
 
+  devTab?.checkDevMode();
   quota.loadLatestUsageData();
 
   // Refresh countdown display from memory every 15s (no redundant storage reads)
