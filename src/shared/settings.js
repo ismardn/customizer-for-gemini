@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const SETTINGS_SCHEMA_VERSION = 13;
+  const SETTINGS_SCHEMA_VERSION = 14;
   const MAX_QUICK_PILLS = 6;
   const MAX_MODEL_PROMPT_THRESHOLDS = 40;
   if (
@@ -13,6 +13,7 @@
 
   const STORAGE_KEY = 'customizerSettings';
   const BG_PATTERNS = ['none', 'aurora', 'dots', 'grid', 'horizon', 'stars', 'diagonal', 'grain'];
+  const FORK_NESTED_TITLE_MODES = ['chain', 'replace'];
 
   const DEFAULT_CUSTOMIZER_SETTINGS = {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
@@ -38,6 +39,7 @@
     },
     fork: {
       autoRenameModal: true,
+      nestedTitleMode: 'chain',
       hideResponseActions: false
     },
     modelSwitcher: {
@@ -264,6 +266,9 @@
     if (raw.fork && typeof raw.fork === 'object') {
       if (typeof raw.fork.autoRenameModal === 'boolean') {
         base.fork.autoRenameModal = raw.fork.autoRenameModal;
+      }
+      if (FORK_NESTED_TITLE_MODES.includes(raw.fork.nestedTitleMode)) {
+        base.fork.nestedTitleMode = raw.fork.nestedTitleMode;
       }
       if (typeof raw.fork.hideResponseActions === 'boolean') {
         base.fork.hideResponseActions = raw.fork.hideResponseActions;

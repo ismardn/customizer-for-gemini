@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const FORKER_UTILS_VERSION = 4;
+  const FORKER_UTILS_VERSION = 8;
   if (
     globalRoot.GeminiForkerUtils &&
     globalRoot.GeminiForkerUtils.version >= FORKER_UTILS_VERSION
@@ -52,42 +52,119 @@
     return `${dd}/${mm} ${hh}:${min}`;
   }
 
+  const FORK_TS_REAL = '\\d{2,4}[-/]\\d{2}(?:[-/]\\d{2,4})?(?:\\s+\\d{1,2}:\\d{2})?';
+  const FORK_CHAIN_BODY = `${FORK_TS_REAL}(?:\\s*(?:→|>)\\s*(?:${FORK_TS_REAL}|…|\\.\\.\\.))*`;
+  const TRAILING_FORK_TAG_RE = new RegExp(
+    `\\s*\\|\\s*FORK(?:\\s+(${FORK_CHAIN_BODY}))?\\s*$`,
+    'i'
+  );
+  const STANDALONE_FORK_TAG_RE = new RegExp(`^FORK(?:\\s+(${FORK_CHAIN_BODY}))?$`, 'i');
+
+  function extractForkChainTokens(chainStr) {
+    if (!chainStr) return [];
+    return chainStr
+      .split(/\s*(?:→|>)\s*/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => (part === '...' ? '…' : part));
+  }
+
+  function parseForkTitle(raw) {
+    let text = stripBranchPrefixes(raw);
+    if (!text) return { base: '', timestamps: [] };
+
+    const collectedGroups = [];
+    while (true) {
+      const match = text.match(TRAILING_FORK_TAG_RE);
+      if (!match) break;
+      collectedGroups.unshift(extractForkChainTokens(match[1]));
+      text = text.slice(0, match.index).trim();
+    }
+
+    const standaloneMatch = text.match(STANDALONE_FORK_TAG_RE);
+    if (standaloneMatch) {
+      collectedGroups.unshift(extractForkChainTokens(standaloneMatch[1]));
+      text = '';
+    }
+
+    const timestamps = [];
+    for (const group of collectedGroups) {
+      for (const token of group) {
+        if (token === '…' && timestamps[timestamps.length - 1] === '…') continue;
+        timestamps.push(token);
+      }
+    }
+
+    return { base: text, timestamps };
+  }
+
   function buildDefaultForkTitle(
     currentTitle,
     sourceTitle = '',
-    { now = new Date(), maxLength = 200 } = {}
+    { now = new Date(), maxLength = 200, nestedMode = 'chain' } = {}
   ) {
-    const cleanBase = (raw) => {
-      let text = stripBranchPrefixes(raw);
-      if (!text) return '';
-      text = text
-        .replace(
-          /(?:\s*\|\s*FORK(?:\s+\d{2,4}[-/]\d{2}(?:[-/]\d{2,4})?(?:\s+\d{1,2}:\d{2})?)?)+\s*$/i,
-          ''
-        )
-        .trim();
-      if (/^FORK(?:\s+\d{2,4}[-/]\d{2}(?:[-/]\d{2,4})?(?:\s+\d{1,2}:\d{2})?)?$/i.test(text)) {
-        return '';
-      }
-      return text;
-    };
+    const parsedCurrent = parseForkTitle(currentTitle);
+    const parsedSource = parseForkTitle(sourceTitle);
+    const base = parsedCurrent.base || parsedSource.base;
+    const priorTimestamps =
+      parsedCurrent.timestamps.length > 0
+        ? parsedCurrent.timestamps
+        : !parsedCurrent.base || parsedCurrent.base === parsedSource.base
+          ? parsedSource.timestamps
+          : [];
 
-    const base = cleanBase(currentTitle) || cleanBase(sourceTitle);
-    const tag = `FORK ${formatForkTimestamp(now)}`;
+    const currentTs = formatForkTimestamp(now);
+    const useChain = nestedMode !== 'replace';
+    const chain = useChain ? [...priorTimestamps, currentTs] : [currentTs];
     const limit = Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 200;
 
+    const formatChainTag = (hops) => `FORK ${hops.join(' → ')}`;
+
+    const compressChainToFit = (hops, targetMaxLen) => {
+      const current = hops.slice();
+      while (formatChainTag(current).length > targetMaxLen && current.length > 2) {
+        if (current[1] === '…') {
+          if (current.length <= 3) break;
+          current.splice(2, 1);
+        } else {
+          current.splice(1, 1, '…');
+        }
+      }
+      return current;
+    };
+
     if (!base) {
-      return tag.slice(0, limit);
+      const fitted = compressChainToFit(chain, limit);
+      const tag = formatChainTag(fitted);
+      if (tag.length <= limit) return tag;
+      return formatChainTag([currentTs]).slice(0, limit);
     }
 
-    const suffix = ` | ${tag}`;
+    const minBaseLen = Math.min(base.length, 40);
+    let activeChain = chain;
+    let suffix = ` | ${formatChainTag(activeChain)}`;
+
     if (base.length + suffix.length > limit) {
-      const allowedBaseLen = Math.max(0, limit - suffix.length);
-      const truncatedBase = base.slice(0, allowedBaseLen).trimEnd();
-      return truncatedBase ? `${truncatedBase}${suffix}` : tag.slice(0, limit);
+      const maxSuffixLen = Math.max(0, limit - minBaseLen);
+      if (suffix.length > maxSuffixLen && activeChain.length > 2) {
+        activeChain = compressChainToFit(activeChain, Math.max(0, maxSuffixLen - 3));
+        suffix = ` | ${formatChainTag(activeChain)}`;
+      }
     }
 
-    return `${base}${suffix}`;
+    if (base.length + suffix.length <= limit) {
+      return `${base}${suffix}`;
+    }
+
+    const allowedBaseLen = Math.max(0, limit - suffix.length);
+    const truncatedBase = base.slice(0, allowedBaseLen).trimEnd();
+    if (truncatedBase) {
+      return `${truncatedBase}${suffix}`;
+    }
+
+    const fallbackTag = formatChainTag(compressChainToFit(activeChain, limit));
+    if (fallbackTag.length <= limit) return fallbackTag;
+    return formatChainTag([currentTs]).slice(0, limit);
   }
 
   function getOverlayRoot() {
@@ -617,6 +694,13 @@
     return btn && btn.offsetParent !== null && !btn.closest?.('.hidden') ? btn : null;
   }
 
+  function findCollapsedChatsToggleButton() {
+    if (dom?.getCollapsedChatsToggleButton) {
+      return dom.getCollapsedChatsToggleButton(document);
+    }
+    return null;
+  }
+
   function findCloseSidebarButton() {
     if (dom?.getSidebarCloseButton) {
       return dom.getSidebarCloseButton(document);
@@ -635,8 +719,30 @@
     return null;
   }
 
-  function findConversationMenuItem({ testIdSelector, iconNames, labelRegex }) {
-    const containers = getOpenMenuContainers();
+  function findActiveConversationTopBarActionsButton() {
+    if (dom?.getActiveConversationActionsButton) {
+      return dom.getActiveConversationActionsButton(document);
+    }
+    const selectors = [
+      'button[data-test-id="conversation-actions-menu-icon-button"]',
+      '[data-test-id="conversation-actions-menu-icon-button"] button',
+      '[data-test-id="conversation-actions-menu-icon-button"]',
+      'conversation-actions-menu button[aria-haspopup="menu"]',
+      '.conversation-actions-container button[aria-haspopup="menu"]'
+    ];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (!el || el.offsetParent === null) continue;
+        if (el.closest?.('[data-test-id="side-nav"], bard-sidenav, #gem-folders-section')) continue;
+        const btn = el.matches?.('button') ? el : el.querySelector?.('button') || el;
+        if (btn && btn.offsetParent !== null) return btn;
+      }
+    }
+    return null;
+  }
+
+  function findConversationMenuItem({ testIdSelector, iconNames, labelRegex, controlledMenuId = null }) {
+    const containers = getOpenMenuContainers(controlledMenuId);
     for (const container of containers) {
       const byTestId = container.querySelector(testIdSelector);
       if (byTestId) return byTestId;
@@ -712,27 +818,28 @@
     return null;
   }
 
-  function findRenameMenuItem() {
+  function findRenameMenuItem(controlledMenuId = null) {
     return findConversationMenuItem({
       testIdSelector: '[data-test-id="rename-button"], [data-test-id*="rename" i]',
       iconNames: ['edit', 'drive_file_rename_outline', 'edit_square'],
-      labelRegex: /\b(rename|renommer|umbenennen|renombrar|rinomina|renomear|名前を変更)\b/i
+      labelRegex: /\b(rename|renommer|umbenennen|renombrar|rinomina|renomear|名前を変更)\b/i,
+      controlledMenuId
     });
   }
 
-  function findDeleteMenuItem() {
+  function findDeleteMenuItem(controlledMenuId = null) {
     return findConversationMenuItem({
       testIdSelector: '[data-test-id="delete-button"], [data-test-id*="delete" i]',
       iconNames: ['delete', 'delete_outline', 'delete_forever'],
-      labelRegex: /\b(delete|supprimer|löschen|eliminar|elimina|excluir|削除)\b/i
+      labelRegex: /\b(delete|supprimer|löschen|eliminar|elimina|excluir|削除)\b/i,
+      controlledMenuId
     });
   }
 
   function findNativeRenameDialog(convItem) {
     const utils = globalRoot.GeminiCustomizerUtils;
-  const dom = globalRoot.GeminiDomAdapter || null;
     const dialogs = document.querySelectorAll(
-      'mat-dialog-container, [role="dialog"], [aria-modal="true"], dialog[open], edit-title-dialog'
+      'mat-dialog-container, [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], edit-title-dialog'
     );
     for (const dialog of dialogs) {
       if (
@@ -744,6 +851,9 @@
               )
             )
       ) {
+        continue;
+      }
+      if (dialog.hasAttribute?.('data-closed') && !dialog.hasAttribute?.('data-open')) {
         continue;
       }
       if (utils?.isDialogElementVisible && !utils.isDialogElementVisible(dialog)) continue;
@@ -888,6 +998,8 @@
     findBranchButton,
     findOpenSidebarButton,
     findCloseSidebarButton,
+    findCollapsedChatsToggleButton,
+    findActiveConversationTopBarActionsButton,
     findRenameMenuItem,
     findDeleteMenuItem,
     findUnpinMenuItem,

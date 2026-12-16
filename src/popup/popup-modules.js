@@ -27,8 +27,10 @@
     const modModelsEnabledInput = document.getElementById('mod-models-enabled');
     const modForkEnabledInput = document.getElementById('mod-fork-enabled');
     const modForkAutoRenameInput = document.getElementById('mod-fork-auto-rename');
+    const modForkNestedModeSelect = document.getElementById('mod-fork-nested-mode');
     const modHideResponseActionsInput = document.getElementById('mod-hide-response-actions');
     const forkOptionsRow = document.getElementById('fork-options-row');
+    const forkNestedModeRow = document.getElementById('fork-nested-mode-row');
     const hideActionsOptionsRow = document.getElementById('hide-actions-options-row');
     const modFoldersEnabledInput = document.getElementById('mod-folders-enabled');
     const foldersOptionsRow = document.getElementById('folders-options-row');
@@ -70,6 +72,7 @@
       const modelsEnabled = s.modules.modelSwitcherEnabled !== false;
       const forkEnabled = s.modules.quickForkEnabled !== false;
       const autoRenameModal = s.fork?.autoRenameModal !== false;
+      const nestedTitleMode = s.fork?.nestedTitleMode === 'replace' ? 'replace' : 'chain';
       const hideResponseActions = Boolean(s.fork?.hideResponseActions);
       const foldersEnabled = s.modules.foldersEnabled !== false;
       const hideFiledInRecents = Boolean(s.folders?.hideFiledInRecents);
@@ -90,6 +93,11 @@
         modForkAutoRenameInput.checked = autoRenameModal;
         modForkAutoRenameInput.disabled = !forkEnabled;
       }
+      const nestedModeActive = forkEnabled && autoRenameModal;
+      if (modForkNestedModeSelect) {
+        modForkNestedModeSelect.value = nestedTitleMode;
+        modForkNestedModeSelect.disabled = !nestedModeActive;
+      }
       if (modHideResponseActionsInput) {
         modHideResponseActionsInput.checked = forkEnabled && hideResponseActions;
         modHideResponseActionsInput.disabled = !forkEnabled;
@@ -97,6 +105,10 @@
       if (forkOptionsRow) {
         forkOptionsRow.style.opacity = forkEnabled ? '1' : '0.48';
         forkOptionsRow.style.pointerEvents = forkEnabled ? '' : 'none';
+      }
+      if (forkNestedModeRow) {
+        forkNestedModeRow.style.opacity = nestedModeActive ? '1' : '0.48';
+        forkNestedModeRow.style.pointerEvents = nestedModeActive ? '' : 'none';
       }
       if (hideActionsOptionsRow) {
         hideActionsOptionsRow.style.opacity = forkEnabled ? '1' : '0.48';
@@ -316,20 +328,32 @@
       saveSettings(true);
     });
 
-    modForkAutoRenameInput?.addEventListener('change', () => {
+    function ensureForkSettings() {
       if (!ctx.currentSettings.fork) {
-        ctx.currentSettings.fork = { autoRenameModal: true, hideResponseActions: false };
+        ctx.currentSettings.fork = {
+          autoRenameModal: true,
+          nestedTitleMode: 'chain',
+          hideResponseActions: false
+        };
       }
-      ctx.currentSettings.fork.autoRenameModal = modForkAutoRenameInput.checked;
+      return ctx.currentSettings.fork;
+    }
+
+    modForkAutoRenameInput?.addEventListener('change', () => {
+      ensureForkSettings().autoRenameModal = modForkAutoRenameInput.checked;
+      renderCustomizerUI();
+      saveSettings(true);
+    });
+
+    modForkNestedModeSelect?.addEventListener('change', () => {
+      ensureForkSettings().nestedTitleMode =
+        modForkNestedModeSelect.value === 'replace' ? 'replace' : 'chain';
       renderCustomizerUI();
       saveSettings(true);
     });
 
     modHideResponseActionsInput?.addEventListener('change', () => {
-      if (!ctx.currentSettings.fork) {
-        ctx.currentSettings.fork = { autoRenameModal: true, hideResponseActions: false };
-      }
-      ctx.currentSettings.fork.hideResponseActions = modHideResponseActionsInput.checked;
+      ensureForkSettings().hideResponseActions = modHideResponseActionsInput.checked;
       renderCustomizerUI();
       saveSettings(true);
     });

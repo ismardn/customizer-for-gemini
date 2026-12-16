@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const ADAPTER_VERSION = 1;
+  const ADAPTER_VERSION = 3;
   if (
     globalRoot.GeminiDomAdapter &&
     globalRoot.GeminiDomAdapter.version >= ADAPTER_VERSION
@@ -280,8 +280,10 @@
     return true;
   }
 
+  const EXT_FOLDERS_SELECTOR = '#gem-folders-section, #gem-folders-root';
+
   function getSidebarOpenButton(doc = typeof document !== 'undefined' ? document : null) {
-    if (!doc || typeof doc.querySelector !== 'function') return null;
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     const selectors = [
       'button[data-test-id="side-nav-open-button"]',
       '[data-test-id="side-nav-open-button"]',
@@ -289,13 +291,35 @@
       'side-nav-sparkle-button button',
       'button[data-test-id="side-nav-menu-button"]',
       'button[aria-label*="Ouvrir la barre latérale" i]',
+      'button[aria-label*="Afficher la barre latérale" i]',
+      'button[aria-label*="Développer le menu" i]',
+      'button[aria-label*="Ouvrir le menu" i]',
       'button[aria-label*="Open sidebar" i]',
+      'button[aria-label*="Expand menu" i]',
       'button[aria-label*="Main menu" i]',
       'button[aria-label*="Menu principal" i]'
     ];
     for (const sel of selectors) {
-      const btn = doc.querySelector(sel);
-      if (btn && isElementVisiblyRendered(btn)) return btn;
+      for (const btn of doc.querySelectorAll(sel)) {
+        if (btn && !btn.closest?.(EXT_FOLDERS_SELECTOR) && isElementVisiblyRendered(btn)) {
+          return btn;
+        }
+      }
+    }
+    const sideNav = getSidebarRoot(doc) || doc;
+    for (const btn of sideNav.querySelectorAll?.('button') || []) {
+      if (btn.closest?.(EXT_FOLDERS_SELECTOR) || btn.closest?.(CONV_ROW_SELECTOR)) continue;
+      if (!isElementVisiblyRendered(btn)) continue;
+      const iconName = getIconName(btn);
+      if (
+        iconName === 'side_nav_expand' ||
+        iconName === 'side_nav' ||
+        iconName === 'left_panel_open' ||
+        iconName === 'dock_to_right' ||
+        iconName === 'menu'
+      ) {
+        return btn;
+      }
     }
     const icon = doc.querySelector(
       'mat-icon[fonticon="side_nav_expand"], mat-icon[fonticon="menu"]'
@@ -305,18 +329,71 @@
   }
 
   function getSidebarCloseButton(doc = typeof document !== 'undefined' ? document : null) {
-    if (!doc || typeof doc.querySelector !== 'function') return null;
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     const selectors = [
       'button[data-test-id="side-nav-close-button"]',
       '[data-test-id="side-nav-close-button"]',
       'gem-icon-button.close-sidenav-button button',
       'button[aria-label*="Fermer la barre latérale" i]',
-      'button[aria-label*="Close sidebar" i]'
+      'button[aria-label*="Masquer la barre latérale" i]',
+      'button[aria-label*="Réduire le menu" i]',
+      'button[aria-label*="Close sidebar" i]',
+      'button[aria-label*="Collapse menu" i]'
     ];
     for (const sel of selectors) {
-      const btn = doc.querySelector(sel);
+      for (const btn of doc.querySelectorAll(sel)) {
+        if (btn && !btn.closest?.(EXT_FOLDERS_SELECTOR) && isElementVisiblyRendered(btn)) {
+          return btn;
+        }
+      }
+    }
+    const sideNav = getSidebarRoot(doc);
+    if (sideNav) {
+      for (const btn of sideNav.querySelectorAll?.('button') || []) {
+        if (btn.closest?.(EXT_FOLDERS_SELECTOR) || btn.closest?.(CONV_ROW_SELECTOR)) continue;
+        if (!isElementVisiblyRendered(btn)) continue;
+        const iconName = getIconName(btn);
+        if (
+          iconName === 'side_nav_collapse' ||
+          iconName === 'side_nav' ||
+          iconName === 'left_panel_close'
+        ) {
+          return btn;
+        }
+      }
+    }
+    return null;
+  }
+
+  function getCollapsedChatsToggleButton(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+
+    const legacySection = doc.querySelector(
+      'expandable-section[storagekey="chats"], [data-test-id="chats-expandable-section"]'
+    );
+    if (legacySection) {
+      const btn = legacySection.querySelector(
+        'button[aria-expanded="false"], [role="button"][aria-expanded="false"]'
+      );
       if (btn && isElementVisiblyRendered(btn)) return btn;
     }
+
+    const sideNav = getSidebarRoot(doc);
+    if (!sideNav) return null;
+    const sections = sideNav.querySelectorAll('section');
+    for (const sec of sections) {
+      if (sec.closest?.(EXT_FOLDERS_SELECTOR)) continue;
+      const btn = sec.querySelector(
+        'button[aria-expanded="false"][aria-controls], button[aria-expanded="false"]'
+      );
+      if (!btn || !isElementVisiblyRendered(btn)) continue;
+      const label = normalizeLabelText(
+        `${btn.getAttribute?.('aria-label') || ''} ${extractVisibleText(btn)}`
+      );
+      if (/\b(notebooks?|carnets?)\b/i.test(label)) continue;
+      return btn;
+    }
+
     return null;
   }
 
@@ -484,33 +561,74 @@
     if (!doc || typeof doc.querySelector !== 'function') return null;
 
     const convContainer = getConversationsContainer(doc);
-    const sidebarScope = convContainer || getSidebarRoot(doc) || doc;
+    const sidebarRoot = getSidebarRoot(doc) || getSidebarHost(doc);
+    const scopes = [];
+    if (convContainer) scopes.push(convContainer);
+    if (sidebarRoot && sidebarRoot !== convContainer) scopes.push(sidebarRoot);
+    if (scopes.length === 0) scopes.push(doc);
+
+    const isInsideExtFolders = (el) => Boolean(el?.closest?.(EXT_FOLDERS_SELECTOR));
+    const resolveRow = (el) => {
+      if (!el || isInsideExtFolders(el)) return null;
+      const row = el.closest?.(CONV_ROW_SELECTOR);
+      if (row && !isInsideExtFolders(row)) return row;
+      if (el.matches?.(CONV_ROW_SELECTOR)) return el;
+      const parent = el.parentElement;
+      if (
+        parent &&
+        !isInsideExtFolders(parent) &&
+        parent.querySelector?.('[data-test-id="actions-menu-button"], button[aria-haspopup="menu"]')
+      ) {
+        return parent;
+      }
+      return null;
+    };
 
     if (convId) {
       const safeId = escapeCssIdent(convId);
-      const byAttr =
-        sidebarScope.querySelector?.(
-          `[data-conversation-id="c_${safeId}"], [data-conversation-id="${safeId}"]`
-        ) ||
-        doc.querySelector(
+      const attrSel = `[data-conversation-id="c_${safeId}"], [data-conversation-id="${safeId}"]`;
+      for (const scope of scopes) {
+        const matches = scope.querySelectorAll?.(attrSel) || [];
+        for (const el of matches) {
+          const row = resolveRow(el);
+          if (row) return row;
+        }
+      }
+
+      const globalAttrMatches =
+        doc.querySelectorAll?.(
           `conversations-list [data-conversation-id="c_${safeId}"], ` +
             `conversations-list [data-conversation-id="${safeId}"], ` +
+            `[data-test-id="conversation"][data-conversation-id="c_${safeId}"], ` +
+            `[data-test-id="conversation"][data-conversation-id="${safeId}"], ` +
             `[data-test-id="conversation"] [data-conversation-id="c_${safeId}"], ` +
             `[data-test-id="conversation"] [data-conversation-id="${safeId}"], ` +
             `gem-nav-list-item[data-conversation-id="c_${safeId}"], ` +
             `gem-nav-list-item[data-conversation-id="${safeId}"]`
-        );
-      if (byAttr) {
-        const row = byAttr.closest?.(CONV_ROW_SELECTOR);
+        ) || [];
+      for (const el of globalAttrMatches) {
+        const row = resolveRow(el);
         if (row) return row;
-        if (byAttr.matches?.(CONV_ROW_SELECTOR)) return byAttr;
       }
 
-      const byHref =
-        sidebarScope.querySelector?.(`a[href*="/${safeId}"]`) ||
-        doc.querySelector(`conversations-list a[href*="/${safeId}"]`);
-      if (byHref) {
-        const row = byHref.closest?.(CONV_ROW_SELECTOR);
+      const hrefSel = `a[href*="/${safeId}"]`;
+      for (const scope of scopes) {
+        const matches = scope.querySelectorAll?.(hrefSel) || [];
+        for (const el of matches) {
+          const row = resolveRow(el);
+          if (row) return row;
+        }
+      }
+
+      const globalHrefMatches =
+        doc.querySelectorAll?.(
+          `conversations-list a[href*="/${safeId}"], ` +
+            `[data-test-id="conversation"] a[href*="/${safeId}"], ` +
+            `[data-test-id="side-nav"] a[href*="/${safeId}"], ` +
+            `bard-sidenav a[href*="/${safeId}"]`
+        ) || [];
+      for (const el of globalHrefMatches) {
+        const row = resolveRow(el);
         if (row) return row;
       }
 
@@ -519,17 +637,35 @@
       }
     }
 
-    const activeLink =
-      sidebarScope.querySelector?.(
-        '[data-test-id="conversation"] a[aria-current="page"], ' +
-          '[data-test-id="conversation"] a[data-status="active"], ' +
-          'a.is-active, a[aria-current="page"][data-conversation-id], ' +
-          'a[data-status="active"][data-conversation-id]'
-      ) ||
-      doc.querySelector(
-        'conversations-list a.is-active, conversations-list a[aria-current="page"]'
-      );
-    return activeLink?.closest?.(CONV_ROW_SELECTOR) || null;
+    const activeSel =
+      '[data-test-id="conversation"] a[aria-current="page"], ' +
+      '[data-test-id="conversation"] a[data-status="active"], ' +
+      'a.is-active, a[aria-current="page"][data-conversation-id], ' +
+      'a[data-status="active"][data-conversation-id], ' +
+      'a[aria-current="page"][href*="/app/"], ' +
+      'a[aria-current="page"][href*="/gem/"], ' +
+      'a[data-status="active"][href*="/app/"], ' +
+      'a[data-status="active"][href*="/gem/"]';
+    for (const scope of scopes) {
+      const matches = scope.querySelectorAll?.(activeSel) || [];
+      for (const el of matches) {
+        const row = resolveRow(el);
+        if (row) return row;
+      }
+    }
+
+    const globalActiveMatches =
+      doc.querySelectorAll?.(
+        'conversations-list a.is-active, conversations-list a[aria-current="page"], ' +
+          '[data-test-id="side-nav"] [data-test-id="conversation"] a[aria-current="page"], ' +
+          '[data-test-id="side-nav"] [data-test-id="conversation"] a[data-status="active"]'
+      ) || [];
+    for (const el of globalActiveMatches) {
+      const row = resolveRow(el);
+      if (row) return row;
+    }
+
+    return null;
   }
 
   function getConversationActionsButton(row) {
@@ -539,6 +675,29 @@
       return host.matches?.('button') ? host : host.querySelector?.('button') || host;
     }
     return row.querySelector('button.mat-mdc-menu-trigger, button[aria-haspopup="menu"]');
+  }
+
+  function getActiveConversationActionsButton(doc = typeof document !== 'undefined' ? document : null) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const selectors = [
+      'button[data-test-id="conversation-actions-menu-icon-button"]',
+      '[data-test-id="conversation-actions-menu-icon-button"] button',
+      '[data-test-id="conversation-actions-menu-icon-button"]',
+      'conversation-actions-menu button[aria-haspopup="menu"]',
+      '.conversation-actions-container button[aria-haspopup="menu"]',
+      'top-bar-actions button[data-test-id*="actions-menu" i]'
+    ];
+    for (const sel of selectors) {
+      for (const el of doc.querySelectorAll(sel)) {
+        if (!el || !isElementVisiblyRendered(el)) continue;
+        if (el.closest?.('[data-test-id="side-nav"], bard-sidenav, #gem-folders-section, #gem-folders-root')) {
+          continue;
+        }
+        const btn = el.matches?.('button') ? el : el.querySelector?.('button') || el;
+        if (btn && isElementVisiblyRendered(btn)) return btn;
+      }
+    }
+    return null;
   }
 
   function isExcludedPinCandidate(el, row) {
@@ -995,6 +1154,7 @@
     isElementVisiblyRendered,
     getSidebarOpenButton,
     getSidebarCloseButton,
+    getCollapsedChatsToggleButton,
     getSidebarQuotaMount,
     getConversationsContainer,
     getChatsExpandableSection,
@@ -1004,6 +1164,7 @@
     getConversationIdFromRow,
     findConversationRowById,
     getConversationActionsButton,
+    getActiveConversationActionsButton,
     findNativePinIndicator,
     hasPinnedDescribedBy,
     isConversationRowPinned,

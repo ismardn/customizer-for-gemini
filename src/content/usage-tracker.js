@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 15;
+  const CONTENT_VERSION = 17;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -623,35 +623,74 @@
     });
   }
 
+  function teardownIfContextInvalidated(err) {
+    if (tornDown) return;
+    const msg = String(err?.message || err || '');
+    if (/Extension context invalidated/i.test(msg)) {
+      try {
+        window.__gemContentTeardown?.();
+      } catch (_) {}
+    }
+  }
+
+  function safeStorageLocalGet(keys, cb) {
+    if (tornDown) return false;
+    try {
+      chrome.storage.local.get(keys, (res) => {
+        if (tornDown) return;
+        try {
+          if (chrome.runtime.lastError || !res) return;
+        } catch (err) {
+          teardownIfContextInvalidated(err);
+          return;
+        }
+        cb(res);
+      });
+      return true;
+    } catch (err) {
+      teardownIfContextInvalidated(err);
+      return false;
+    }
+  }
+
   function onPromptSuccessfullyCompleted(modelInfo = null) {
-    if (!isUsageTrackerEnabled) return;
+    if (!isUsageTrackerEnabled || tornDown) return;
     const resolvedModelInfo = modelInfo || getActiveModelInfoForQuota();
-    chrome.runtime.sendMessage(
-      {
-        action: 'INCREMENT_PROMPT_COUNTER',
-        accountIndex: getActiveAccountIndex(),
-        modelInfo: resolvedModelInfo
-      },
-      (res) => {
-        if (chrome.runtime.lastError || !res) return;
-        const hasOverrides = Object.keys(cachedModelPromptThresholds || {}).length > 0;
-        const modelLabel =
-          resolvedModelInfo?.sublabel ||
-          resolvedModelInfo?.label ||
-          resolvedModelInfo?.buttonLabel ||
-          res.matchedKey ||
-          '';
-        usageModal.updatePromptProgress(
-          typeof res.progress === 'number' ? res.progress : 0,
-          res.threshold || 0,
-          {
-            hasOverrides,
-            isOverride: Boolean(res.isOverride),
-            modelLabel
+    try {
+      chrome.runtime.sendMessage(
+        {
+          action: 'INCREMENT_PROMPT_COUNTER',
+          accountIndex: getActiveAccountIndex(),
+          modelInfo: resolvedModelInfo
+        },
+        (res) => {
+          try {
+            if (tornDown || chrome.runtime.lastError || !res) return;
+          } catch (err) {
+            teardownIfContextInvalidated(err);
+            return;
           }
-        );
-      }
-    );
+          const hasOverrides = Object.keys(cachedModelPromptThresholds || {}).length > 0;
+          const modelLabel =
+            resolvedModelInfo?.sublabel ||
+            resolvedModelInfo?.label ||
+            resolvedModelInfo?.buttonLabel ||
+            res.matchedKey ||
+            '';
+          usageModal.updatePromptProgress(
+            typeof res.progress === 'number' ? res.progress : 0,
+            res.threshold || 0,
+            {
+              hasOverrides,
+              isOverride: Boolean(res.isOverride),
+              modelLabel
+            }
+          );
+        }
+      );
+    } catch (err) {
+      teardownIfContextInvalidated(err);
+    }
   }
 
   // --- Lightweight Sidebar & Navigation Observers ---
@@ -844,9 +883,7 @@
       accountKey
     ];
 
-    chrome.storage.local.get(keys, (storageResult) => {
-      if (tornDown || chrome.runtime.lastError || !storageResult) return;
-
+    safeStorageLocalGet(keys, (storageResult) => {
       let savedData = storageResult[accountKey] || null;
       if (savedData) {
         const timestamp = savedData.timestamp || 0;
@@ -988,8 +1025,7 @@
       return;
     }
     const accountKey = `usage_${activeAccountIndex}`;
-    chrome.storage.local.get(['refreshInterval', accountKey], (res) => {
-      if (chrome.runtime.lastError || !res) return;
+    safeStorageLocalGet(['refreshInterval', accountKey], (res) => {
       evaluate(res);
     });
   }
@@ -1084,6 +1120,18 @@
     }
   }
 
+  if (typeof document.dispatchEvent === 'function' && typeof Event === 'function') {
+    try {
+      document.dispatchEvent(new Event('gem-ext-usage-teardown'));
+    } catch (_) {}
+  }
+  const onSupersededTeardown = () => {
+    try {
+      window.__gemContentTeardown?.();
+    } catch (_) {}
+  };
+  document.addEventListener('gem-ext-usage-teardown', onSupersededTeardown, { once: true });
+
   chrome.storage.onChanged.addListener(onStorageChanged);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
   document.addEventListener('click', onDocumentClick, true);
@@ -1102,8 +1150,11 @@
     document.documentElement?.removeAttribute('data-gem-sidebar-open');
     if (onWindowResize.cancel) onWindowResize.cancel();
     if (unsubscribeSpaNav) unsubscribeSpaNav();
-    chrome.storage.onChanged.removeListener(onStorageChanged);
-    chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    try {
+      chrome.storage.onChanged.removeListener(onStorageChanged);
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    } catch (_) {}
+    document.removeEventListener('gem-ext-usage-teardown', onSupersededTeardown);
     document.removeEventListener('click', onDocumentClick, true);
     document.removeEventListener('keydown', usageModal.onKeyDown);
     document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1113,10 +1164,9 @@
   function initializeApplication() {
     activeAccountIndex = getActiveAccountIndex();
     const accountKey = `usage_${activeAccountIndex}`;
-    chrome.storage.local.get(
+    safeStorageLocalGet(
       ['customizerSettings', 'refreshInterval', accountKey],
       (storageResult) => {
-        if (tornDown || chrome.runtime.lastError || !storageResult) return;
         isUsageTrackerEnabled =
           storageResult.customizerSettings?.modules?.usageTrackerEnabled !== false;
 

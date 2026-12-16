@@ -307,4 +307,22 @@ describe('settings.js', () => {
     assert.equal(disabledOverrides.quota.perModelOverridesEnabled, false);
     assert.deepStrictEqual(disabledOverrides.quota.modelPromptThresholds, { pro: 5 });
   });
+
+  it('mergeSettings() defaults fork.nestedTitleMode to "chain" and validates allowed values', (t) => {
+    const settingsLib = loadSettings(t);
+
+    assert.equal(settingsLib.cloneDefaults().fork.nestedTitleMode, 'chain');
+    assert.equal(
+      settingsLib.mergeSettings({ fork: { nestedTitleMode: 'replace' } }).fork.nestedTitleMode,
+      'replace'
+    );
+    assert.equal(
+      settingsLib.mergeSettings({ fork: { nestedTitleMode: 'chain' } }).fork.nestedTitleMode,
+      'chain'
+    );
+    assert.equal(
+      settingsLib.mergeSettings({ fork: { nestedTitleMode: 'invalid' } }).fork.nestedTitleMode,
+      'chain'
+    );
+  });
 });

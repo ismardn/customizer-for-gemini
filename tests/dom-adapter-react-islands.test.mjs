@@ -1123,4 +1123,68 @@ describe('React / Base UI / StyleX Islands DOM Adapter & Module Integration', ()
     env.context.window.__gemContentTeardown();
     assert.equal(domCtx.doc.getElementById('gem-circle-tooltip'), null);
   });
+
+  it('locates conversations across separate React sidebar navs, skips extension folders, and finds collapsed sidebar/chats toggles', (t) => {
+    const domCtx = buildReactIslandsDom({ collapsed: false });
+    const env = createExtensionSandbox({
+      document: domCtx.doc,
+      location: {
+        href: 'https://gemini.google.com/u/1/app/forked_conv_777',
+        pathname: '/u/1/app/forked_conv_777',
+        search: ''
+      },
+      scripts: ['src/shared/utils.js', 'src/content/dom-adapter.js']
+    });
+    t.after(() => env.cleanup());
+
+    const dom = env.context.GeminiDomAdapter;
+
+    // Add a second <nav> inside chatsSection (e.g. Recent chats below a Pinned <nav>)
+    // containing a newly forked conversation that only has href (no data-conversation-id)
+    const secondNav = makeNode('nav', '', { 'aria-label': 'Discussions récentes' });
+    const forkedRow = makeNode('div', '', { 'data-test-id': 'conversation' });
+    const forkedLink = makeNode('a', '', {
+      href: '/u/1/app/forked_conv_777',
+      'aria-current': 'page'
+    });
+    forkedLink.appendChild(makeNode('span', '', { 'data-test-id': 'conversation-title' }, 'Branche • API Design'));
+    forkedRow.appendChild(forkedLink);
+    forkedRow.appendChild(makeNode('button', '', { 'data-test-id': 'actions-menu-button', 'aria-haspopup': 'menu' }));
+    secondNav.appendChild(forkedRow);
+    domCtx.chatsSection.appendChild(secondNav);
+
+    // Also place a fake folder link with the same convId inside #gem-folders-section
+    const extFolders = makeNode('div', 'gem-folders-section');
+    const folderLink = makeNode('a', '', { href: '/u/1/app/forked_conv_777' });
+    extFolders.appendChild(folderLink);
+    domCtx.sideNav.prepend(extFolders);
+
+    // Must find the native sidebar row in the second <nav>, never the folder link
+    assert.equal(
+      dom.findConversationRowById('forked_conv_777', {
+        allowActiveFallback: true,
+        currentConvId: 'forked_conv_777',
+        doc: domCtx.doc
+      }),
+      forkedRow
+    );
+
+    // Collapsed Chats section toggle must be found while skipping collapsed Notebooks
+    const nbTrigger = domCtx.nbSection.querySelector('button[aria-expanded]');
+    const chatsTrigger = domCtx.chatsHeader.querySelector('button[aria-expanded]');
+    nbTrigger.setAttribute('aria-expanded', 'false');
+    chatsTrigger.setAttribute('aria-expanded', 'false');
+    assert.equal(dom.getCollapsedChatsToggleButton(domCtx.doc), chatsTrigger);
+
+    // Collapsed sidebar open button skips hidden legacy matches and finds React icon toggle
+    const collapsedCtx = buildReactIslandsDom({ collapsed: true });
+    collapsedCtx.toggleBtn.removeAttribute('data-test-id');
+    collapsedCtx.toggleBtn.setAttribute('aria-label', 'Développer le menu');
+    const hiddenLegacy = makeNode('button', '', {
+      'data-test-id': 'side-nav-open-button',
+      class: 'hidden'
+    });
+    collapsedCtx.bodyEl.prepend(hiddenLegacy);
+    assert.equal(dom.getSidebarOpenButton(collapsedCtx.doc), collapsedCtx.toggleBtn);
+  });
 });

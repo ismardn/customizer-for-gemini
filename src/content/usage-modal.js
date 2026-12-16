@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const MODAL_VERSION = 3;
+  const MODAL_VERSION = 4;
   if (globalRoot.GeminiUsageModal && globalRoot.GeminiUsageModal.version >= MODAL_VERSION) {
     return;
   }
@@ -142,8 +142,49 @@
       });
     }
 
+    function teardownIfContextInvalidated(err) {
+      if (isTornDown()) return;
+      const msg = String(err?.message || err || '');
+      if (/Extension context invalidated/i.test(msg)) {
+        try {
+          window.__gemContentTeardown?.();
+        } catch (_) {}
+      }
+    }
+
+    function safeStorageLocalGet(keys, cb) {
+      if (isTornDown()) return false;
+      try {
+        chrome.storage.local.get(keys, (res) => {
+          if (isTornDown()) return;
+          try {
+            if (chrome.runtime.lastError || !res) return;
+          } catch (err) {
+            teardownIfContextInvalidated(err);
+            return;
+          }
+          cb(res);
+        });
+        return true;
+      } catch (err) {
+        teardownIfContextInvalidated(err);
+        return false;
+      }
+    }
+
+    function safeSendMessage(payload) {
+      if (isTornDown()) return false;
+      try {
+        chrome.runtime.sendMessage(payload);
+        return true;
+      } catch (err) {
+        teardownIfContextInvalidated(err);
+        return false;
+      }
+    }
+
     function syncFromStorage() {
-      chrome.storage.local.get(
+      safeStorageLocalGet(
         [
           'refreshInterval',
           'promptCounter',
@@ -152,7 +193,6 @@
           'customizerSettings'
         ],
         (res) => {
-          if (isTornDown() || chrome.runtime.lastError) return;
           const intervalVal =
             res.refreshInterval !== undefined ? parseInt(res.refreshInterval, 10) : 0;
           const threshold =
@@ -284,7 +324,7 @@
       const intervalSelectElement = modalBackdropElement.querySelector('#gem-modal-interval-select');
       const promptSelectElement = modalBackdropElement.querySelector('#gem-modal-prompt-select');
 
-      chrome.storage.local.get(
+      safeStorageLocalGet(
         [
           'refreshInterval',
           'promptRefreshThreshold',
@@ -293,7 +333,6 @@
           'customizerSettings'
         ],
         (storageResult) => {
-          if (chrome.runtime.lastError) return;
           intervalSelectElement.value =
             storageResult.refreshInterval !== undefined
               ? String(storageResult.refreshInterval)
@@ -313,7 +352,7 @@
       );
 
       intervalSelectElement.addEventListener('change', (changeEvent) => {
-        chrome.runtime.sendMessage({
+        safeSendMessage({
           action: 'SET_REFRESH_INTERVAL',
           minutes: parseInt(changeEvent.target.value, 10)
         });
@@ -321,19 +360,17 @@
 
       promptSelectElement.addEventListener('change', (changeEvent) => {
         const thresholdVal = parseInt(changeEvent.target.value, 10);
-        chrome.runtime.sendMessage({
+        safeSendMessage({
           action: 'SET_PROMPT_THRESHOLD',
           threshold: thresholdVal
         });
-        chrome.storage.local.get(
+        safeStorageLocalGet(
           ['promptCounter', 'promptProgress', 'customizerSettings'],
           (res) => {
-            if (!chrome.runtime.lastError) {
-              refreshPromptProgressFromStorage({
-                ...res,
-                promptRefreshThreshold: thresholdVal
-              });
-            }
+            refreshPromptProgressFromStorage({
+              ...res,
+              promptRefreshThreshold: thresholdVal
+            });
           }
         );
       });

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 13;
+  const UTILS_VERSION = 14;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -137,9 +137,19 @@
     return false;
   }
 
+  const EXT_OVERLAY_HIDE_SELECTOR =
+    '[data-base-ui-portal], .cdk-overlay-container, .cdk-overlay-popover, gem-menu';
+
   function isDialogElementVisible(el) {
     if (!el || typeof el !== 'object') return false;
     if (el.isConnected === false) return false;
+    const htmlClasses =
+      typeof document !== 'undefined' ? document.documentElement?.classList : null;
+    const extOverlaysHidden = Boolean(
+      htmlClasses &&
+        (htmlClasses.contains('gem-fork-hide-overlays') ||
+          htmlClasses.contains('gem-model-hide-overlays'))
+    );
     let cur = el;
     let depth = 0;
     while (cur && depth < 4) {
@@ -163,10 +173,18 @@
             if (
               cs.display === 'none' ||
               cs.visibility === 'hidden' ||
-              cs.visibility === 'collapse' ||
-              cs.opacity === '0'
+              cs.visibility === 'collapse'
             ) {
               return false;
+            }
+            if (cs.opacity === '0') {
+              const hiddenByExt =
+                extOverlaysHidden &&
+                typeof cur.matches === 'function' &&
+                cur.matches(EXT_OVERLAY_HIDE_SELECTOR);
+              if (!hiddenByExt) {
+                return false;
+              }
             }
           }
         } catch (_) {}
