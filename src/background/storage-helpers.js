@@ -17,7 +17,9 @@
     extractionLockUntil: 0,
     extractionAccountIndex: null,
     lastExtractionTimestamp: 0,
-    lastExtractionByAccount: {}
+    lastExtractionByAccount: {},
+    staleResetRetryByAccount: {},
+    lastNewWindowAttemptByAccount: {}
   };
 
   function ensureSessionStorageAccessLevel() {
@@ -35,6 +37,15 @@
 
   ensureSessionStorageAccessLevel();
 
+  function cloneSessionFallback() {
+    return {
+      ...memorySessionState,
+      lastExtractionByAccount: { ...memorySessionState.lastExtractionByAccount },
+      staleResetRetryByAccount: { ...memorySessionState.staleResetRetryByAccount },
+      lastNewWindowAttemptByAccount: { ...memorySessionState.lastNewWindowAttemptByAccount }
+    };
+  }
+
   function getSessionState() {
     return new Promise((resolve) => {
       if (chrome.storage && chrome.storage.session) {
@@ -43,14 +54,13 @@
             'extractionLockUntil',
             'extractionAccountIndex',
             'lastExtractionTimestamp',
-            'lastExtractionByAccount'
+            'lastExtractionByAccount',
+            'staleResetRetryByAccount',
+            'lastNewWindowAttemptByAccount'
           ],
           (res) => {
             if (chrome.runtime.lastError || !res) {
-              resolve({
-                ...memorySessionState,
-                lastExtractionByAccount: { ...memorySessionState.lastExtractionByAccount }
-              });
+              resolve(cloneSessionFallback());
               return;
             }
             resolve({
@@ -60,16 +70,22 @@
               lastExtractionByAccount:
                 res.lastExtractionByAccount && typeof res.lastExtractionByAccount === 'object'
                   ? { ...res.lastExtractionByAccount }
+                  : {},
+              staleResetRetryByAccount:
+                res.staleResetRetryByAccount && typeof res.staleResetRetryByAccount === 'object'
+                  ? { ...res.staleResetRetryByAccount }
+                  : {},
+              lastNewWindowAttemptByAccount:
+                res.lastNewWindowAttemptByAccount &&
+                typeof res.lastNewWindowAttemptByAccount === 'object'
+                  ? { ...res.lastNewWindowAttemptByAccount }
                   : {}
             });
           }
         );
         return;
       }
-      resolve({
-        ...memorySessionState,
-        lastExtractionByAccount: { ...memorySessionState.lastExtractionByAccount }
-      });
+      resolve(cloneSessionFallback());
     });
   }
 

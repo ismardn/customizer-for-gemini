@@ -631,9 +631,14 @@
   async function triggerDeleteConversation(conv) {
     if (!conv || !conv.convId || isForkingInProgress) return;
     isForkingInProgress = true;
+    let openedSidebarTemporarily = false;
+    let expandedChatsToggleBtn = null;
+    let deleteDialogOpened = false;
 
     try {
       const opened = await openConversationActionsMenu(conv.convId, { allowActiveFallback: false });
+      openedSidebarTemporarily = opened.openedSidebarTemporarily;
+      expandedChatsToggleBtn = opened.expandedChatsToggleBtn;
       if (!opened.ok) {
         showToast(
           opened.notFound
@@ -661,6 +666,7 @@
       }
 
       deleteMenuItem.click();
+      deleteDialogOpened = true;
       document.documentElement.classList.remove('gem-fork-hide-overlays');
       watchNativeDeleteConfirmation(conv.convId);
     } catch (err) {
@@ -670,6 +676,22 @@
     } finally {
       document.documentElement.classList.remove('gem-fork-hide-overlays');
       isForkingInProgress = false;
+      if (!deleteDialogOpened) {
+        if (expandedChatsToggleBtn) {
+          await sleep(120);
+          if (
+            expandedChatsToggleBtn.isConnected &&
+            expandedChatsToggleBtn.getAttribute('aria-expanded') === 'true'
+          ) {
+            expandedChatsToggleBtn.click();
+          }
+        }
+        if (openedSidebarTemporarily) {
+          await sleep(180);
+          const closeBtn = findCloseSidebarButton();
+          if (closeBtn) closeBtn.click();
+        }
+      }
     }
   }
 
@@ -901,7 +923,6 @@
 
     input.addEventListener('input', () => {
       const saveBtn = document.getElementById('gem-fork-save-btn');
-      renameModalState.hadError = true;
       const errorEl = document.getElementById('gem-fork-modal-error');
       const fallbackDefault =
         renameModalState && renameModalState.mode !== 'rename'

@@ -285,6 +285,22 @@
     const filedConvIds = store.getFiledConvIds();
     const folderOrder = store.getFolderOrder();
     const foldersById = store.getFoldersById();
+    const filedItemsByConvId = new Map();
+    if (filedConvIds.size > 0) {
+      for (const folderId of folderOrder) {
+        const folder = foldersById.get(folderId);
+        if (!folder || !Array.isArray(folder.items)) continue;
+        for (const item of folder.items) {
+          if (!item || !item.id) continue;
+          let list = filedItemsByConvId.get(item.id);
+          if (!list) {
+            list = [];
+            filedItemsByConvId.set(item.id, list);
+          }
+          list.push({ folderId, item });
+        }
+      }
+    }
     const nextPinnedIds = new Set();
     let totalRows = 0;
     let hiddenCount = 0;
@@ -298,13 +314,13 @@
       if (!info) continue;
       totalRows++;
 
-      const isPinned = Boolean(isConversationRowPinned(row));
+      const nativePinEl = findNativePinIndicator(row);
+      const isPinned = Boolean(nativePinEl || isConversationRowPinned(row));
       if (isPinned) {
         nextPinnedIds.add(info.id);
         if (row.getAttribute('data-gem-pinned') !== 'true') {
           row.setAttribute('data-gem-pinned', 'true');
         }
-        const nativePinEl = findNativePinIndicator(row);
         const hasNativePin = Boolean(nativePinEl);
         if (nativePinEl && nativePinEl.getAttribute?.('data-gem-native-pin-icon') !== 'true') {
           nativePinEl.setAttribute?.('data-gem-native-pin-icon', 'true');
@@ -337,15 +353,15 @@
         if (row.getAttribute('data-gem-filed') !== 'true') {
           row.setAttribute('data-gem-filed', 'true');
         }
-        for (const folderId of folderOrder) {
-          const folder = foldersById.get(folderId);
-          if (!folder) continue;
-          const match = folder.items.find((it) => it.id === info.id);
-          if (match && info.title && info.title !== 'Untitled chat' && match.title !== info.title) {
-            match.title = info.title;
-            store.queueTitleUpdate(folderId);
-            // Update title in place without rebuilding the entire folders section
-            ui.updateConversationTitleInUI(info.id, info.title);
+        const matches = filedItemsByConvId.get(info.id);
+        if (matches && info.title && info.title !== 'Untitled chat') {
+          for (const { folderId, item } of matches) {
+            if (item.title !== info.title) {
+              item.title = info.title;
+              store.queueTitleUpdate(folderId);
+              // Update title in place without rebuilding the entire folders section
+              ui.updateConversationTitleInUI(info.id, info.title);
+            }
           }
         }
       } else if (row.hasAttribute('data-gem-filed')) {

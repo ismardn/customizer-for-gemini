@@ -1266,4 +1266,122 @@ describe('quota-flow (background.js + utils.js)', () => {
     assert.equal(p2.triggered, true);
     assert.equal(usageFetches.length, 1);
   });
+
+  it('isolates promptProgressByAccount between /u/0 and /u/1 and recovers from transient 503 via deferred refresh', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    let failNext = true;
+    const { env, chrome, quotaEngine, usageFetches } = createBackgroundEnv(t, {
+      fixedNow: t0,
+      initialTabs: [
+        { id: 1, url: 'https://gemini.google.com/u/0/app', active: true },
+        { id: 2, url: 'https://gemini.google.com/u/1/app', active: false }
+      ],
+      localStorage: {
+        promptRefreshThreshold: 2,
+        customizerSettings: { modules: { usageTrackerEnabled: true } }
+      },
+      usageFetchHandler: async (url) => {
+        if (failNext) {
+          failNext = false;
+          return {
+            ok: false,
+            status: 503,
+            url,
+            async text() {
+              return 'Service Unavailable';
+            }
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          url,
+          async text() {
+            return buildMockUsageHtml({
+              fiveHourlyPct: 0.25,
+              fiveHourlyResetIso: '2026-06-16T03:00:00Z',
+              weeklyPct: 0.1,
+              weeklyResetIso: '2026-06-22T09:00:00Z'
+            });
+          }
+        };
+      }
+    });
+
+    // Account 0 sends 1/2 prompt, Account 1 sends 1/2 prompt -> isolated buckets
+    await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' });
+    await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '1' });
+
+    const snap1 = toHost(chrome.storage.local.dump());
+    assert.equal(snap1.promptProgressByAccount['0'], 0.5);
+    assert.equal(snap1.promptProgressByAccount['1'], 0.5);
+
+    // Account 0 hits 2/2 and fails on transient HTTP 503 -> schedules deferred retry without clobbering account 1
+    const p2Acc0 = toHost(
+      await chrome.runtime.sendMessage({ action: 'INCREMENT_PROMPT_COUNTER', accountIndex: '0' })
+    );
+    assert.equal(p2Acc0.triggered, false);
+    assert.equal(p2Acc0.reason, 'fetch_http_503');
+    assert.equal(p2Acc0.deferred, true);
+    assert.ok(chrome.alarms._alarms.has('check_gemini_prompt_deferred:0'));
+
+    // Account 1 refreshes cleanly -> resets ONLY account 1, keeping account 0's deferred progress intact
+    await quotaEngine.commitUsageData(
+      { current: { percentage: 10, resetTime: 'Resets in 5h' }, weekly: null },
+      '1'
+    );
+    const snap2 = toHost(chrome.storage.local.dump());
+    assert.ok(snap2.promptProgressByAccount['0'] >= 0.999);
+    assert.equal(snap2.promptProgressByAccount['1'], 0.5);
+
+    // After cooldown expires (+61s), deferred refresh for account 0 succeeds and resets account 0 to 0
+    env.setNow(t0 + 61000);
+    const deferred = toHost(await quotaEngine.handleDeferredPromptRefresh('0'));
+    assert.equal(deferred.started, true);
+    assert.equal(usageFetches.length, 2);
+    const snap3 = toHost(chrome.storage.local.dump());
+    assert.equal(snap3.promptProgressByAccount['0'], 0);
+    assert.equal(snap3.promptProgressByAccount['1'], 0.5);
+  });
+
+  it('persists staleResetRetryByAccount in session storage across MV3 SW restarts to prevent infinite retry loops', async (t) => {
+    const t0 = new Date(2026, 5, 15, 22, 0, 0, 0).getTime();
+    const expiredUsage = {
+      current: {
+        percentage: 42,
+        resetTime: 'Resets Jun 15, 9:00 PM',
+        resetsAtEpochMs: t0 - 60000
+      },
+      weekly: null
+    };
+
+    // Simulate 5 consecutive SW wakeups seeing the same stale expired snapshot with shared session storage
+    let persistedSession = {};
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { chrome, quotaEngine } = createBackgroundEnv(t, {
+        fixedNow: t0 + attempt * 65000,
+        sessionStorage: persistedSession,
+        localStorage: {
+          customizerSettings: { modules: { usageTrackerEnabled: true } }
+        }
+      });
+
+      await quotaEngine.commitUsageData(expiredUsage, '0');
+      persistedSession = toHost(chrome.storage.session.dump());
+
+      if (attempt < 4) {
+        assert.ok(
+          chrome.alarms._alarms.has('check_gemini_reset:0'),
+          `attempt ${attempt + 1} should schedule backoff retry alarm`
+        );
+        assert.equal(persistedSession.staleResetRetryByAccount['0'].count, attempt + 1);
+      } else {
+        assert.equal(
+          chrome.alarms._alarms.has('check_gemini_reset:0'),
+          false,
+          '5th attempt after exhausting backoff must stop scheduling retry alarms'
+        );
+      }
+    }
+  });
 });

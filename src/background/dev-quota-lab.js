@@ -414,6 +414,8 @@
         usageKey,
         'promptProgress',
         'promptCounter',
+        'promptProgressByAccount',
+        'promptCounterByAccount',
         'promptRefreshThreshold',
         'refreshInterval',
         'discoveredGeminiModels',
@@ -446,8 +448,16 @@
             ? local[DEV_QUOTA_SIM_KEY]
             : {})
         },
-        promptProgress: typeof local.promptProgress === 'number' ? local.promptProgress : 0,
-        promptCounter: local.promptCounter || 0,
+        promptProgress:
+          typeof local.promptProgressByAccount?.[activeAccount] === 'number'
+            ? local.promptProgressByAccount[activeAccount]
+            : typeof local.promptProgress === 'number'
+              ? local.promptProgress
+              : 0,
+        promptCounter:
+          typeof local.promptCounterByAccount?.[activeAccount] === 'number'
+            ? local.promptCounterByAccount[activeAccount]
+            : local.promptCounter || 0,
         promptRefreshThreshold:
           local.promptRefreshThreshold !== undefined ? local.promptRefreshThreshold : 3,
         refreshInterval: local.refreshInterval !== undefined ? local.refreshInterval : 0,
@@ -571,6 +581,8 @@
       if (message.resetPromptProgress) {
         updates.promptProgress = 0;
         updates.promptCounter = 0;
+        updates.promptProgressByAccount = {};
+        updates.promptCounterByAccount = {};
       }
       if (message.clearCooldown) {
         updates.last_updated = 0;
@@ -578,7 +590,9 @@
         await setSessionState({
           extractionLockUntil: 0,
           lastExtractionTimestamp: 0,
-          lastExtractionByAccount: {}
+          lastExtractionByAccount: {},
+          staleResetRetryByAccount: {},
+          lastNewWindowAttemptByAccount: {}
         });
       }
       if (Object.keys(updates).length > 0) {

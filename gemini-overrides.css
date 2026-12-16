@@ -678,9 +678,41 @@ html[data-gem-custom-model-bg="true"] model-response .response-container.respons
   background-color: var(--gem-model-bg) !important;
   background-image: none !important;
   border-radius: 16px !important;
-  padding: 14px 18px !important;
+  padding: 18px 28px !important;
+  margin-left: -10px !important;
+  margin-right: -10px !important;
+  margin-inline: -10px !important;
+  margin-bottom: 48px !important;
+  margin-block-end: 48px !important;
+  width: calc(100% + 20px) !important;
+  max-width: calc(100% + 20px) !important;
   box-sizing: border-box !important;
   transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+/* Keep code blocks cleanly framed inside custom model response cards (no edge-to-edge bleed) */
+html[data-gem-custom-model-bg="true"] [data-test-id="model-response"] [data-model-response-turn-id] div:has(> [data-testid="code-block"]),
+html[data-gem-custom-model-bg="true"] [data-test-id="model-response"] [data-testid="code-block"],
+html[data-gem-custom-model-bg="true"] [data-test-id="model-response"] [data-model-response-turn-id] > pre,
+html[data-gem-custom-model-bg="true"] model-response .response-container code-block,
+html[data-gem-custom-model-bg="true"] model-response .response-container .code-block {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  margin-inline: 0 !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+@media (max-width: 640px) {
+  html[data-gem-custom-model-bg="true"] [data-test-id="model-response"][data-test-id="model-response"],
+  html[data-gem-custom-model-bg="true"] model-response .response-container.response-container.response-container {
+    padding: 16px 22px !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    margin-inline: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
 }
 
 html[data-gem-custom-model-bg="true"][data-gem-custom-model-border="false"] [data-test-id="model-response"][data-test-id="model-response"],
@@ -760,6 +792,12 @@ html[data-gem-hide-response-actions="true"] model-response .response-container-f
   margin-bottom: 0 !important;
   padding-top: 0 !important;
   padding-bottom: 0 !important;
+}
+
+html[data-gem-hide-response-actions="true"]:not([data-gem-custom-model-bg="true"]) [data-test-id="model-response"],
+html[data-gem-hide-response-actions="true"]:not([data-gem-custom-model-bg="true"]) model-response .response-container {
+  margin-bottom: 36px !important;
+  margin-block-end: 36px !important;
 }
 
 /* --- Hide Native Overlays During Automated Fork / Rename / Model Switch --- */

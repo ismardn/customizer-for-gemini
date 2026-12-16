@@ -31,7 +31,7 @@ An unofficial, modular WebExtension (Manifest V3) for customizing the Google Gem
 - **URL GET Parameter (`?model=...`)**: Pass `?model=pro_high`, `?model=flash`, `?model=auto` (or `?model=pro&thinking=high`) in any Gemini link or bookmark to automatically select the matching model and thinking level on load — the parameter is then cleanly stripped from the address bar.
 - **Dynamic Discovery**: Reads live options directly from Gemini's `<bard-mode-switcher>` menu & thinking-level submenu (with multilingual level mapping like `low`/`Bas`, `medium`/`Moyen`, `high`/`Élevé`) so model renames continue working automatically.
 - **Default Model on Launch**: Optionally configure a saved default model & thinking level in the `Models` tab (applied on launch and on every New Chat, with live `Scan`, `Apply to current tab`, and 1-click bookmark URL copy).
-- **Quick Switcher Pills**: Optional toggleable floating bar pinned to the bottom-right of Gemini chats displaying up to 6 customizable model (+ thinking level) pills with live active-model highlighting and one-click switching.
+- **Quick Switcher Pills**: Optional toggleable model pills bar docked in the top-right header of Gemini chats displaying up to 6 customizable model (+ thinking level) pills with live active-model highlighting and one-click switching.
 
 ### 4. Response Context Menu & Quick Fork (`Modules` menu)
 - **Right-Click Menu on Responses**: Right-click on a Gemini AI response (`model-response`) to open a minimal custom menu with **Copy** (plus **Copy selection** when text is highlighted), **Retry**, and **Fork from this response**. Native browser menus are preserved on links, images, media, inputs, and via `Shift + Right-Click`.
@@ -98,7 +98,7 @@ Test suites live under `tests/` and cover:
 - `tests/utils.test.mjs` — multilingual quota reset date parsing, 5h/weekly elapsed percentages, account detection, `escapeCssIdent`, and `debounce`.
 - `tests/customizer.test.mjs` — `documentElement` attributes & CSS variables (`chatWidth`, `hideResponseActions` tied to `quickForkEnabled`, `hideFiledInRecents`, `hideDisclaimerEnabled`, `bubbleStylingEnabled`).
 - `tests/bookmarks-sync.test.mjs` — two-way bookmark sync (`push`/`pull`/`merge`), Base32 case-folding resilience, duplicate Settings bookmark tie-breaking, legacy prefix migration, real-time `bookmarks.onChanged` auto-pull, duplicate root consolidation, untouched-default protection, deletion safeguards, and `storage.onChanged` tracking.
-- `tests/quota-flow.test.mjs` — weighted per-model prompt counter, cooldowns, reset/interval alarms, watchdog lock recovery (`cleanup_extraction_tab`), `USAGE_DATA_SAVED` cleanup, and account-scoped broadcasts.
+- `tests/quota-flow.test.mjs` — weighted per-model prompt counter, per-account prompt progress isolation, cooldowns, reset/interval alarms, silent fetch error recovery, `USAGE_DATA_SAVED` handling, and account-scoped broadcasts.
 - `tests/model-matcher.test.mjs` — model & thinking-level scoring, multilingual `splitModelAndLevelQuery`, and Quick Pill matching.
 - `tests/model-dom.test.mjs` — click-first thinking submenu opening, spec-compliant hover fallback, and full menu/submenu/popover/focus cleanup.
 - `tests/model-switcher-flow.test.mjs` — `?model=` URL stripping, New Chat default-model & typed-input guards, and top-bar vs floating Quick Switcher Pills docking.

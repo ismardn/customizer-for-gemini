@@ -594,18 +594,50 @@
     } catch (_) {}
   }
 
+  function isConversationRowNode(node) {
+    if (!node) return true;
+    if (node.nodeType !== 1) return true;
+    if (
+      typeof node.matches === 'function' &&
+      node.matches(
+        '[data-test-id="conversation"], gem-nav-list-item, #gem-folders-section, #gem-usage-sidebar-widget'
+      )
+    ) {
+      return true;
+    }
+    return Boolean(
+      typeof node.closest === 'function' &&
+        node.closest(
+          'conversations-list, [data-test-id="conversation"], #gem-folders-section, #gem-usage-sidebar-widget'
+        )
+    );
+  }
+
   function isIrrelevantSidebarMutation(mutations) {
     if (!Array.isArray(mutations) || mutations.length === 0) return false;
     for (const m of mutations) {
       const targetEl = m.target?.nodeType === 1 ? m.target : m.target?.parentElement;
       if (
-        !targetEl ||
-        !targetEl.closest(
+        targetEl &&
+        targetEl.closest(
           'conversations-list, [data-test-id="conversation"], #gem-folders-section, #gem-usage-sidebar-widget'
         )
       ) {
-        return false;
+        continue;
       }
+      // React Islands: adding/removing conversation rows mutates their parent <nav> / list container
+      if (m.type === 'childList') {
+        const added = Array.from(m.addedNodes || []);
+        const removed = Array.from(m.removedNodes || []);
+        if (
+          (added.length > 0 || removed.length > 0) &&
+          added.every(isConversationRowNode) &&
+          removed.every(isConversationRowNode)
+        ) {
+          continue;
+        }
+      }
+      return false;
     }
     return true;
   }

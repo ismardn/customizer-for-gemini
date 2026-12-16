@@ -120,14 +120,43 @@
       const activeModel = getActiveModelInfoForQuota();
       const resolved = resolveModelPromptThreshold(activeModel, overrides, globalThreshold);
       const hasOverrides = Object.keys(overrides).length > 0;
+      const activeAccount = String(getActiveAccountIndexValue() ?? '0');
+      const progressByAccount =
+        storageResult.promptProgressByAccount &&
+        typeof storageResult.promptProgressByAccount === 'object'
+          ? storageResult.promptProgressByAccount
+          : null;
+      const counterByAccount =
+        storageResult.promptCounterByAccount &&
+        typeof storageResult.promptCounterByAccount === 'object'
+          ? storageResult.promptCounterByAccount
+          : null;
+      const hasProgressMap = Boolean(
+        progressByAccount && Object.keys(progressByAccount).length > 0
+      );
       let progress = 0;
       if (
-        typeof storageResult.promptProgress === 'number' &&
-        Number.isFinite(storageResult.promptProgress)
+        progressByAccount &&
+        typeof progressByAccount[activeAccount] === 'number' &&
+        Number.isFinite(progressByAccount[activeAccount])
       ) {
-        progress = storageResult.promptProgress;
-      } else if (storageResult.promptCounter > 0 && globalThreshold > 0) {
-        progress = Math.min(0.999999, storageResult.promptCounter / globalThreshold);
+        progress = progressByAccount[activeAccount];
+      } else if (
+        counterByAccount &&
+        typeof counterByAccount[activeAccount] === 'number' &&
+        counterByAccount[activeAccount] > 0 &&
+        globalThreshold > 0
+      ) {
+        progress = Math.min(0.999999, counterByAccount[activeAccount] / globalThreshold);
+      } else if (!hasProgressMap) {
+        if (
+          typeof storageResult.promptProgress === 'number' &&
+          Number.isFinite(storageResult.promptProgress)
+        ) {
+          progress = storageResult.promptProgress;
+        } else if (storageResult.promptCounter > 0 && globalThreshold > 0) {
+          progress = Math.min(0.999999, storageResult.promptCounter / globalThreshold);
+        }
       }
       const modelLabel =
         activeModel?.sublabel ||
@@ -189,6 +218,8 @@
           'refreshInterval',
           'promptCounter',
           'promptProgress',
+          'promptCounterByAccount',
+          'promptProgressByAccount',
           'promptRefreshThreshold',
           'customizerSettings'
         ],
@@ -330,6 +361,8 @@
           'promptRefreshThreshold',
           'promptCounter',
           'promptProgress',
+          'promptCounterByAccount',
+          'promptProgressByAccount',
           'customizerSettings'
         ],
         (storageResult) => {
@@ -365,7 +398,13 @@
           threshold: thresholdVal
         });
         safeStorageLocalGet(
-          ['promptCounter', 'promptProgress', 'customizerSettings'],
+          [
+            'promptCounter',
+            'promptProgress',
+            'promptCounterByAccount',
+            'promptProgressByAccount',
+            'customizerSettings'
+          ],
           (res) => {
             refreshPromptProgressFromStorage({
               ...res,
@@ -479,13 +518,12 @@
       if (accountIndicatorElement) {
         accountIndicatorElement.textContent = `/u/${getActiveAccountIndexValue()}`;
       }
-
-      syncFromStorage();
     }
 
     function open() {
       ensureCreated();
       updateDataFields();
+      syncFromStorage();
       if (getIsExtractionInProgress()) {
         setRefreshSpinning(true);
       }
@@ -495,6 +533,7 @@
     function onKeyDown(keyboardEvent) {
       if (keyboardEvent.key !== 'Escape') return;
       if (isOpen()) {
+        keyboardEvent.stopPropagation();
         dismiss();
       }
     }

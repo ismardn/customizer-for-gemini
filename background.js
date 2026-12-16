@@ -96,6 +96,7 @@ chrome.runtime.onInstalled.addListener(() => {
     'promptRefreshThreshold',
     'promptCounter',
     'promptProgress',
+    'promptProgressByAccount',
     'last_active_account'
   ]).then(async (result) => {
     const minutes =
@@ -138,7 +139,11 @@ chrome.runtime.onInstalled.addListener(() => {
     if (usage && usage.current) {
       scheduleResetFollowUp(usage, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
     }
-    if (typeof result.promptProgress === 'number' && result.promptProgress >= 0.999) {
+    const activePromptProgress =
+      typeof result.promptProgressByAccount?.[activeAccount] === 'number'
+        ? result.promptProgressByAccount[activeAccount]
+        : result.promptProgress;
+    if (typeof activePromptProgress === 'number' && activePromptProgress >= 0.999) {
       handleDeferredPromptRefresh(activeAccount);
     }
   });
@@ -157,6 +162,7 @@ chrome.runtime.onStartup.addListener(() => {
     'last_updated',
     'last_active_account',
     'promptProgress',
+    'promptProgressByAccount',
     'customizerSettings'
   ]).then(async (result) => {
     const minutes =
@@ -174,7 +180,11 @@ chrome.runtime.onStartup.addListener(() => {
     if (usage && usage.current) {
       scheduleResetFollowUp(usage, usageRes[`usage_${activeAccount}`] ? activeAccount : '0');
     }
-    if (typeof result.promptProgress === 'number' && result.promptProgress >= 0.999) {
+    const activePromptProgress =
+      typeof result.promptProgressByAccount?.[activeAccount] === 'number'
+        ? result.promptProgressByAccount[activeAccount]
+        : result.promptProgress;
+    if (typeof activePromptProgress === 'number' && activePromptProgress >= 0.999) {
       handleDeferredPromptRefresh(activeAccount);
     }
 
@@ -255,6 +265,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender?.id && chrome.runtime?.id && sender.id !== chrome.runtime.id) return;
   if (!message || !message.action) return;
 
   if (message.action === 'USAGE_DATA_SAVED' && message.data) {

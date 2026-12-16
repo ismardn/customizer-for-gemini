@@ -601,6 +601,27 @@
     }, 250);
   }
 
+  function isEditorOnlyMutation(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    for (const m of mutations) {
+      const target = m?.target;
+      const el = target?.nodeType === 1 ? target : target?.parentElement;
+      if (
+        !el ||
+        typeof el.closest !== 'function' ||
+        !el.closest('[contenteditable="true"], textarea, .ql-editor, rich-textarea')
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function onPromptContainerMutations(mutations) {
+    if (isEditorOnlyMutation(mutations)) return;
+    schedulePromptStateEvaluation();
+  }
+
   function attachPromptObserver() {
     const inputContainer =
       dom?.getComposerDock?.() ||
@@ -614,7 +635,7 @@
     }
 
     observedInputContainer = inputContainer;
-    promptObserver = new MutationObserver(schedulePromptStateEvaluation);
+    promptObserver = new MutationObserver(onPromptContainerMutations);
     promptObserver.observe(inputContainer, {
       childList: true,
       subtree: true,
@@ -879,6 +900,8 @@
       'promptRefreshThreshold',
       'promptCounter',
       'promptProgress',
+      'promptCounterByAccount',
+      'promptProgressByAccount',
       'customizerSettings',
       accountKey
     ];
@@ -1061,6 +1084,8 @@
       changes.refreshInterval ||
       changes.promptCounter ||
       changes.promptProgress ||
+      changes.promptCounterByAccount ||
+      changes.promptProgressByAccount ||
       changes.promptRefreshThreshold ||
       changes.customizerSettings
     ) {
