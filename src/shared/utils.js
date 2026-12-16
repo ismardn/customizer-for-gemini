@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const UTILS_VERSION = 12;
+  const UTILS_VERSION = 13;
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
 
   // Always capture initial URL params synchronously at document_start before any SPA redirect
@@ -221,7 +221,7 @@
   const EMBEDDED_EMAIL_RE = /([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/;
   const PAREN_EMAIL_RE = /\(([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)\)/;
   const CHAT_CONTENT_EXCLUDE_SELECTOR =
-    'chat-window, main, conversations-list, message-content, user-query, model-response, [data-test-id="conversation"]';
+    'chat-window, main, conversations-list, message-content, user-query, model-response, [data-test-id="conversation"], [data-test-id="chat-container"], [data-test-id="user-query"], [data-test-id="model-response"]';
 
   function normalizeDetectedEmail(raw) {
     if (typeof raw !== 'string') return null;
@@ -288,9 +288,16 @@
     if (byTestId) return byTestId;
 
     const sidebarItem = target.closest(
-      'bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button, header a[href], bard-logo a[href], .top-bar-actions a[href]'
+      '[data-test-id="side-nav"] a[href], [data-test-id="side-nav"] button, bard-sidenav a[href], bard-sidenav button, bard-sidenav side-nav-action-button, .sidenav-with-history-container a[href], .sidenav-with-history-container button, header a[href], bard-logo a[href], .top-bar-actions a[href]'
     );
-    if (!sidebarItem || sidebarItem.closest('conversations-list, #gem-folders-section, message-content')) return null;
+    if (
+      !sidebarItem ||
+      sidebarItem.closest(
+        'conversations-list, [data-test-id="conversation"], #gem-folders-section, message-content'
+      )
+    ) {
+      return null;
+    }
 
     const href = (
       sidebarItem.getAttribute('href') ||
@@ -304,21 +311,29 @@
       return sidebarItem;
     }
 
-    const icon = sidebarItem.querySelector?.('mat-icon, gem-icon');
-    const iconName = (
-      icon?.getAttribute('fonticon') ||
-      icon?.getAttribute('fonticonname') ||
-      icon?.getAttribute('data-mat-icon-name') ||
-      ''
-    )
-      .trim()
-      .toLowerCase();
+    const dom = globalRoot.GeminiDomAdapter;
+    const iconName = dom?.getIconName
+      ? dom.getIconName(sidebarItem)
+      : (() => {
+          const icon = sidebarItem.querySelector?.('mat-icon, gem-icon');
+          return (
+            icon?.getAttribute('fonticon') ||
+            icon?.getAttribute('fonticonname') ||
+            icon?.getAttribute('data-mat-icon-name') ||
+            ''
+          )
+            .trim()
+            .toLowerCase();
+        })();
     if (iconName === 'edit_square' || iconName === 'gemini_chat') {
       return sidebarItem;
     }
 
     const ariaNorm = normalizeLabelText(sidebarItem.getAttribute('aria-label') || '');
-    const textNorm = normalizeLabelText(sidebarItem.textContent || '');
+    const visibleText = dom?.extractVisibleText
+      ? dom.extractVisibleText(sidebarItem)
+      : sidebarItem.textContent || '';
+    const textNorm = normalizeLabelText(visibleText);
     if (
       /(?:^|[\s\-–—])(?:nouvelle discussion|new chat)(?:$|\s)/i.test(ariaNorm) ||
       /^(?:nouvelle discussion|new chat)$/i.test(textNorm)
@@ -331,6 +346,23 @@
 
   function isNavigationSidebarOpen() {
     if (typeof document === 'undefined') return false;
+    if (globalRoot.GeminiDomAdapter?.isSidebarOpen) {
+      return globalRoot.GeminiDomAdapter.isSidebarOpen(document);
+    }
+
+    const sideNav = document.querySelector('[data-test-id="side-nav"]');
+    if (sideNav) {
+      const collapsedAttr = sideNav.getAttribute?.('data-collapsed');
+      if (collapsedAttr === 'true') return false;
+      if (collapsedAttr === 'false') {
+        const bardSidenav = document.querySelector('bard-sidenav');
+        if (bardSidenav && bardSidenav.classList.contains('collapsed')) return false;
+        const chatApp = document.querySelector('chat-app');
+        if (chatApp && !chatApp.classList.contains('side-nav-open')) return false;
+        return true;
+      }
+    }
+
     const chatAppElement = document.querySelector('chat-app');
     if (!chatAppElement || !chatAppElement.classList.contains('side-nav-open')) {
       return false;
@@ -360,11 +392,11 @@
   const PINNED_INDICATOR_SELECTOR =
     '[data-test-id="pinned-icon"], [data-test-id="pin-icon"], [data-test-id="conversation-pin-icon"], [data-test-id*="pin-icon" i], [data-test-id*="pinned" i], .pin-icon, .pinned-icon, .conversation-pin-icon, .pin-icon-container';
   const PINNED_ICON_CANDIDATE_SELECTOR =
-    'mat-icon, gem-icon, [fonticon], [fonticonname], [data-mat-icon-name]';
+    'mat-icon, gem-icon, [fonticon], [fonticonname], [data-mat-icon-name], span[aria-hidden="true"]';
   const PINNED_EXCLUDED_ANCESTOR_SELECTOR =
-    '.gem-recents-folder-btn, .gem-recents-pin-badge, [data-test-id="actions-menu-button"], gem-menu, [role="menu"]';
+    '.gem-recents-folder-btn, .gem-recents-pin-badge, [data-test-id="actions-menu-button"], gem-menu, [role="menu"], [data-test-id="conversation-title"]';
   const PINNED_LABEL_RE =
-    /^(?:pinned|epinglee?|angepinnt|angeheftet|fijad[oa]|anclad[oa]|fissat[oa]|fixad[oa]|vastgezet|przypiet[ae]|закреплен[ао]?|固定済み|ピン留め済み|已置顶|고정됨)$/i;
+    /^(?:pinned(?:\s+(?:chat|conversation))?|discussion\s+epinglee|conversation\s+epinglee|epinglee?|angepinnt(?:er?\s+chat)?|angeheftet|fijad[oa]|anclad[oa]|fissat[oa]|fixad[oa]|vastgezet|przypiet[ae]|закреплен[ао]?|固定済み|ピン留め済み|已置顶|고정됨)$/i;
 
   function isElementExplicitlyHidden(el) {
     if (!el) return true;
@@ -384,6 +416,9 @@
   }
 
   function findNativePinIndicator(row) {
+    if (globalRoot.GeminiDomAdapter?.findNativePinIndicator) {
+      return globalRoot.GeminiDomAdapter.findNativePinIndicator(row);
+    }
     if (!row || typeof row.querySelectorAll !== 'function') return null;
 
     const roots = row.shadowRoot ? [row, row.shadowRoot] : [row];
@@ -398,12 +433,17 @@
       const iconCandidates = root.querySelectorAll(PINNED_ICON_CANDIDATE_SELECTOR);
       for (const el of iconCandidates) {
         if (isExcludedPinCandidate(el, row)) continue;
+        if (el.tagName === 'SPAN' && el.closest?.('a[href]')) continue;
         const iconName = (
           el.getAttribute?.('fonticon') ||
           el.getAttribute?.('fonticonname') ||
           el.getAttribute?.('data-mat-icon-name') ||
           el.getAttribute?.('icon') ||
-          (el.tagName === 'MAT-ICON' || el.tagName === 'GEM-ICON' ? el.textContent : '') ||
+          (el.tagName === 'MAT-ICON' ||
+          el.tagName === 'GEM-ICON' ||
+          (el.tagName === 'SPAN' && el.getAttribute?.('aria-hidden') === 'true')
+            ? el.textContent
+            : '') ||
           ''
         )
           .trim()
@@ -433,6 +473,9 @@
   }
 
   function isConversationRowPinned(row) {
+    if (globalRoot.GeminiDomAdapter?.isConversationRowPinned) {
+      return globalRoot.GeminiDomAdapter.isConversationRowPinned(row);
+    }
     if (!row) return false;
 
     if (
@@ -455,7 +498,22 @@
       return true;
     }
 
-    return Boolean(findNativePinIndicator(row));
+    if (findNativePinIndicator(row)) return true;
+
+    const link = row.matches?.('a[aria-describedby]') ? row : row.querySelector?.('a[aria-describedby]');
+    const describedBy = link?.getAttribute?.('aria-describedby') || '';
+    if (describedBy) {
+      for (const id of describedBy.split(/\s+/).filter(Boolean)) {
+        const target =
+          (typeof document !== 'undefined' && document.getElementById?.(id)) ||
+          row.querySelector?.(`#${escapeCssIdent(id)}`);
+        if (!target) continue;
+        const norm = normalizeLabelText(target.textContent || '');
+        if (norm && PINNED_LABEL_RE.test(norm)) return true;
+      }
+    }
+
+    return false;
   }
 
   function getQuotaStatusClass(percentageValue) {

@@ -55,9 +55,10 @@
       "js": [
         "src/shared/utils.js",
         "src/shared/settings.js",
+        "src/content/dom-adapter.js",
         "src/content/customizer.js"
       ],
-      "css": ["styles.css"],
+      "css": ["styles.css", "gemini-overrides.css"],
       "run_at": "document_start",
       "all_frames": false
     },

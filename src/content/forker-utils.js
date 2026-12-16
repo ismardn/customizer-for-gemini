@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const FORKER_UTILS_VERSION = 3;
+  const FORKER_UTILS_VERSION = 4;
   if (
     globalRoot.GeminiForkerUtils &&
     globalRoot.GeminiForkerUtils.version >= FORKER_UTILS_VERSION
@@ -11,6 +11,7 @@
   }
 
   const utils = globalRoot.GeminiCustomizerUtils;
+  const dom = globalRoot.GeminiDomAdapter || null;
   const escapeCssIdent =
     utils && typeof utils.escapeCssIdent === 'function'
       ? utils.escapeCssIdent
@@ -90,27 +91,51 @@
   }
 
   function getOverlayRoot() {
+    if (dom?.getOverlayWaitRoot) return dom.getOverlayWaitRoot(document);
+    if (
+      document.querySelector?.(
+        '[data-sidenav-island-root], [data-chat-island-root], [data-base-ui-portal]'
+      )
+    ) {
+      return document.body || document.documentElement;
+    }
     return document.querySelector('.cdk-overlay-container') || document.body;
   }
 
   function getSidebarRoot() {
+    if (dom?.getSidebarHost) return dom.getSidebarHost(document) || document.body;
     return (
       document.querySelector('bard-sidenav') ||
+      document.querySelector('[data-test-id="side-nav"]') ||
       document.querySelector('.sidenav-with-history-container') ||
       document.body
     );
   }
 
   function findConversationSidebarItem(convId, { allowActiveFallback = false } = {}) {
+    if (dom?.findConversationRowById) {
+      return dom.findConversationRowById(convId, {
+        allowActiveFallback,
+        currentConvId: getCurrentConversationId(),
+        doc: document
+      });
+    }
+
     if (convId) {
       const safeId = escapeCssIdent(convId);
       const byDataId = document.querySelector(
         `gem-nav-list-item[data-conversation-id="c_${safeId}"], ` +
-          `gem-nav-list-item[data-conversation-id="${safeId}"]`
+          `gem-nav-list-item[data-conversation-id="${safeId}"], ` +
+          `[data-test-id="conversation"] [data-conversation-id="c_${safeId}"], ` +
+          `[data-test-id="conversation"] [data-conversation-id="${safeId}"]`
       );
-      if (byDataId) return byDataId;
+      if (byDataId) {
+        return byDataId.closest('gem-nav-list-item, [data-test-id="conversation"]') || byDataId;
+      }
 
-      const byHref = document.querySelector(`conversations-list a[href*="/${safeId}"]`);
+      const byHref = document.querySelector(
+        `conversations-list a[href*="/${safeId}"], [data-test-id="conversation"] a[href*="/${safeId}"]`
+      );
       if (byHref) {
         return byHref.closest('gem-nav-list-item') || byHref.closest('[data-test-id="conversation"]');
       }
@@ -121,7 +146,10 @@
     }
 
     const activeLink = document.querySelector(
-      'conversations-list a.is-active, conversations-list a[aria-current="page"]'
+      '[data-test-id="conversation"] a[aria-current="page"], ' +
+        '[data-test-id="conversation"] a[data-status="active"], ' +
+        'conversations-list a.is-active, ' +
+        'conversations-list a[aria-current="page"]'
     );
     return (
       activeLink?.closest('gem-nav-list-item') ||
@@ -132,7 +160,12 @@
 
   function getConversationTitleFromItem(item) {
     if (!item) return '';
-    const titleEl = item.querySelector('.title-text');
+    if (dom?.getConversationTitle) {
+      return dom.getConversationTitle(item);
+    }
+    const titleEl = item.querySelector(
+      '[data-test-id="conversation-title"], .title-text, .conversation-title'
+    );
     if (titleEl && titleEl.textContent) {
       const text = titleEl.textContent.trim();
       if (text) return text;
@@ -153,7 +186,11 @@
 
   function getResponseActionsContainer(modelResponse) {
     if (!modelResponse) return null;
+    if (dom?.getResponseActionBar) {
+      return dom.getResponseActionBar(modelResponse);
+    }
     return (
+      modelResponse.querySelector('[data-testid="chat-response-action-bar"]') ||
       modelResponse.querySelector('message-actions') ||
       modelResponse.querySelector('.response-footer') ||
       modelResponse.querySelector('.response-container-footer') ||
@@ -165,7 +202,11 @@
 
   function isInsideResponseContent(el) {
     if (!el || typeof el.closest !== 'function') return false;
-    return Boolean(el.closest('.markdown, message-content, code-block, pre'));
+    return Boolean(
+      el.closest(
+        '[data-testid="code-block"], [data-model-response-turn-id], .markdown, message-content, code-block, pre'
+      )
+    );
   }
 
   function resolveClickableButton(el) {
@@ -176,6 +217,10 @@
 
   function getMatIconName(el) {
     if (!el) return '';
+    if (dom?.readSingleIconNodeName) {
+      const viaAdapter = dom.readSingleIconNodeName(el);
+      if (viaAdapter) return viaAdapter;
+    }
     return (
       el.getAttribute('fonticon') ||
       el.getAttribute('fonticonname') ||
@@ -190,8 +235,13 @@
 
   function getElementIconName(el) {
     if (!el) return '';
-    const iconEl =
-      el.matches?.('mat-icon, gem-icon') ? el : el.querySelector?.('mat-icon, gem-icon');
+    if (dom?.getIconName) {
+      const viaAdapter = dom.getIconName(el);
+      if (viaAdapter) return viaAdapter;
+    }
+    const iconEl = el.matches?.('mat-icon, gem-icon')
+      ? el
+      : el.querySelector?.('mat-icon, gem-icon, span[aria-hidden="true"]');
     const target = iconEl || el;
     const attrName = (
       target.getAttribute?.('fonticon') ||
@@ -209,6 +259,26 @@
     return '';
   }
 
+  function getMenuItemVisibleText(item) {
+    if (!item) return '';
+    if (dom?.readMenuItemLabels) {
+      const { label, sublabel } = dom.readMenuItemLabels(item);
+      const combined = [label, sublabel].filter(Boolean).join(' ').trim();
+      if (combined) return combined;
+    }
+    const labelEl = item.querySelector?.('.label, .mat-mdc-menu-item-text');
+    if (labelEl?.textContent) {
+      return labelEl.textContent.replace(/\s+/g, ' ').trim();
+    }
+    if (dom?.extractVisibleText) {
+      const vis = dom.extractVisibleText(item);
+      if (vis) return vis;
+    }
+    return (item.textContent || item.getAttribute?.('aria-label') || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function getControlLabelText(el) {
     if (!el) return '';
     const parentHost = el.closest('gem-icon-button, copy-button, regenerate-button, redo-button');
@@ -217,10 +287,12 @@
       el.getAttribute('title'),
       el.getAttribute('mattooltip'),
       el.getAttribute('data-test-id'),
+      el.getAttribute('data-testid'),
       parentHost?.getAttribute('aria-label'),
       parentHost?.getAttribute('title'),
       parentHost?.getAttribute('mattooltip'),
-      parentHost?.getAttribute('data-test-id')
+      parentHost?.getAttribute('data-test-id'),
+      parentHost?.getAttribute('data-testid')
     ]
       .filter(Boolean)
       .join(' ')
@@ -231,8 +303,12 @@
     if (!modelResponse) return null;
     const actionsRoot = getResponseActionsContainer(modelResponse) || modelResponse;
     const host =
+      actionsRoot.querySelector('button[data-testid="response-more-button"]') ||
+      actionsRoot.querySelector('[data-testid="response-more-button"]') ||
       actionsRoot.querySelector('gem-icon-button[data-test-id="more-menu-button"]') ||
       actionsRoot.querySelector('[data-test-id="more-menu-button"]') ||
+      modelResponse.querySelector('button[data-testid="response-more-button"]') ||
+      modelResponse.querySelector('[data-testid="response-more-button"]') ||
       modelResponse.querySelector('gem-icon-button[data-test-id="more-menu-button"]') ||
       modelResponse.querySelector('[data-test-id="more-menu-button"]');
     if (!host) return null;
@@ -246,6 +322,8 @@
     const roots = actionsRoot ? [actionsRoot, modelResponse] : [modelResponse];
 
     const directSelectors = [
+      'button[data-testid="response-copy-button"]',
+      '[data-testid="response-copy-button"]',
       'copy-button button[data-test-id="copy-button"]',
       'gem-icon-button[data-test-id="copy-button"] button',
       'button[data-test-id="copy-button"]',
@@ -263,7 +341,7 @@
         }
       }
 
-      for (const icon of root.querySelectorAll('mat-icon')) {
+      for (const icon of root.querySelectorAll('mat-icon, span[aria-hidden="true"]')) {
         if (requireOutsideContent && isInsideResponseContent(icon)) continue;
         const name = getMatIconName(icon);
         if (name === 'content_copy' || name === 'copy_all') {
@@ -291,6 +369,8 @@
     const roots = actionsRoot ? [actionsRoot, modelResponse] : [modelResponse];
 
     const directSelectors = [
+      'button[data-testid="response-regenerate-button"]',
+      '[data-testid="response-regenerate-button"]',
       'regenerate-button button',
       'redo-button button',
       'response-regenerate-button button',
@@ -321,7 +401,7 @@
         }
       }
 
-      for (const icon of root.querySelectorAll('mat-icon')) {
+      for (const icon of root.querySelectorAll('mat-icon, span[aria-hidden="true"]')) {
         if (requireOutsideContent && isInsideResponseContent(icon)) continue;
         const name = getMatIconName(icon);
         if (
@@ -340,11 +420,22 @@
 
       for (const el of root.querySelectorAll('button, gem-icon-button')) {
         if (requireOutsideContent && isInsideResponseContent(el)) continue;
-        const testId = (el.getAttribute('data-test-id') || '').toLowerCase();
-        if (testId === 'more-menu-button' || testId === 'copy-button') continue;
+        const testId = (
+          el.getAttribute('data-test-id') ||
+          el.getAttribute('data-testid') ||
+          ''
+        ).toLowerCase();
+        if (
+          testId === 'more-menu-button' ||
+          testId === 'response-more-button' ||
+          testId === 'copy-button' ||
+          testId === 'response-copy-button'
+        ) {
+          continue;
+        }
         const label = getControlLabelText(el);
         if (
-          /\b(redo|retry|regenerate|try again|r[ée]essayer|reg[ée]n[ée]rer|refaire|recommencer|autre r[ée]ponse|erneut|reintentar|riprova)\b/i.test(
+          /\b(redo|retry|regenerate|try again|r[ée]essayer|r[ée]tablir|reg[ée]n[ée]rer|refaire|recommencer|autre r[ée]ponse|erneut|reintentar|riprova)\b/i.test(
             label
           )
         ) {
@@ -359,38 +450,53 @@
   }
 
   function isMenuContainerOpen(el) {
+    if (dom?.isMenuContainerOpen) return dom.isMenuContainerOpen(el);
     if (!el) return false;
     if (el.getAttribute('data-visible') === 'false') return false;
+    if (el.hasAttribute?.('data-closed') && !el.hasAttribute?.('data-open')) return false;
+    if (el.hasAttribute?.('data-open')) return true;
     if (el.getAttribute('data-visible') === 'true') return true;
     try {
       if (typeof el.matches === 'function' && el.matches(':popover-open')) return true;
     } catch (_) {}
     if (el.querySelector && el.querySelector('gem-menu[data-visible="true"]')) return true;
+    if (el.closest && el.closest('[data-base-ui-portal]') && el.getAttribute?.('role') === 'menu') {
+      return true;
+    }
     if (el.closest && el.closest('.cdk-overlay-container')) return true;
     return false;
   }
 
-  function findRetryMenuItem(controlledMenuId, modelResponse) {
-    const containers = [];
-    if (controlledMenuId) {
-      const controlled = document.getElementById(controlledMenuId);
-      if (controlled && isMenuContainerOpen(controlled)) containers.push(controlled);
+  function getOpenMenuContainers(controlledMenuId = null, scope = null) {
+    if (dom?.getOpenMenus) {
+      return dom.getOpenMenus({ controlledId: controlledMenuId, scope, doc: document });
     }
-    if (modelResponse) {
-      modelResponse
-        .querySelectorAll('.cdk-overlay-popover, gem-menu[data-visible="true"]')
-        .forEach((el) => {
-          if (isMenuContainerOpen(el)) containers.push(el);
-        });
+    const containers = [];
+    const seen = new Set();
+    const pushIfOpen = (el) => {
+      if (el && !seen.has(el) && isMenuContainerOpen(el)) {
+        seen.add(el);
+        containers.push(el);
+      }
+    };
+    if (controlledMenuId) {
+      pushIfOpen(document.getElementById(controlledMenuId));
+    }
+    if (scope) {
+      scope
+        .querySelectorAll('.cdk-overlay-popover, gem-menu[data-visible="true"], [role="menu"][data-open]')
+        .forEach(pushIfOpen);
     }
     document
       .querySelectorAll(
-        'gem-menu[data-visible="true"], .cdk-overlay-popover, .cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]'
+        '[data-base-ui-portal] [role="menu"][data-open], [data-base-ui-portal] [role="menu"], gem-menu[data-visible="true"], .cdk-overlay-popover, .cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"]'
       )
-      .forEach((el) => {
-        if (isMenuContainerOpen(el)) containers.push(el);
-      });
+      .forEach(pushIfOpen);
+    return containers;
+  }
 
+  function findRetryMenuItem(controlledMenuId, modelResponse) {
+    const containers = getOpenMenuContainers(controlledMenuId, modelResponse);
     const seen = new Set();
     const menuItems = [];
     for (const container of containers) {
@@ -406,19 +512,18 @@
     }
     if (menuItems.length === 0) return null;
 
-    const getItemLabel = (item) => {
-      const labelEl = item.querySelector('.label, .mat-mdc-menu-item-text');
-      return (labelEl?.textContent || item.textContent || item.getAttribute('aria-label') || '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    };
+    const getItemLabel = (item) => getMenuItemVisibleText(item);
     const isSubmenuTrigger = (item) =>
       item.getAttribute('aria-haspopup') === 'true' ||
       item.getAttribute('aria-haspopup') === 'menu';
 
     for (const item of menuItems) {
       if (isSubmenuTrigger(item)) continue;
-      const testId = (item.getAttribute('data-test-id') || '').toLowerCase();
+      const testId = (
+        item.getAttribute('data-test-id') ||
+        item.getAttribute('data-testid') ||
+        ''
+      ).toLowerCase();
       const val = (item.getAttribute('value') || '').toLowerCase();
       if (
         ['regenerate-button', 'retry-button', 'redo-button', 'try-again-button'].includes(testId) ||
@@ -429,7 +534,7 @@
     }
 
     const exactRetryRe =
-      /^(try again|retry|regenerate|redo|regenerate draft|try again without changes|r[ée]essayer|reg[ée]n[ée]rer|refaire|recommencer|r[ée]essayer sans modification|erneut versuchen|volver a intentar|riprova)$/i;
+      /^(try again|retry|regenerate|redo|regenerate draft|try again without changes|r[ée]essayer|r[ée]tablir|reg[ée]n[ée]rer|refaire|recommencer|r[ée]essayer sans modification|erneut versuchen|volver a intentar|riprova)$/i;
     for (const item of menuItems) {
       if (isSubmenuTrigger(item)) continue;
       if (exactRetryRe.test(getItemLabel(item))) return item;
@@ -437,15 +542,18 @@
 
     for (const item of menuItems) {
       if (isSubmenuTrigger(item)) continue;
-      for (const icon of item.querySelectorAll('mat-icon')) {
-        const name = getMatIconName(icon);
-        if (name === 'refresh' || name === 'replay' || name === 'autorenew' || name === 'restart_alt') {
-          return item;
-        }
+      const iconName = getElementIconName(item);
+      if (
+        iconName === 'refresh' ||
+        iconName === 'replay' ||
+        iconName === 'autorenew' ||
+        iconName === 'restart_alt'
+      ) {
+        return item;
       }
     }
 
-    const partialRetryRe = /^(try again|retry|regenerate|redo|r[ée]essayer|reg[ée]n[ée]rer)\b/i;
+    const partialRetryRe = /^(try again|retry|regenerate|redo|r[ée]essayer|r[ée]tablir|reg[ée]n[ée]rer)\b/i;
     for (const item of menuItems) {
       if (isSubmenuTrigger(item)) continue;
       if (partialRetryRe.test(getItemLabel(item))) return item;
@@ -458,40 +566,25 @@
     const selectors = [
       'gem-menu-item[data-test-id="branch-button"]',
       '[data-test-id="branch-button"]',
+      '[data-testid="branch-button"]',
       'gem-menu-item[value="branch"]',
       '[role="menuitem"][value="branch"]'
     ].join(', ');
 
-    if (controlledMenuId) {
-      const menuEl = document.getElementById(controlledMenuId);
-      const found = menuEl?.querySelector(selectors);
-      if (found) return found;
-    }
-
-    if (modelResponse) {
-      const localPopover = modelResponse.querySelector(
-        '.cdk-overlay-popover, gem-menu[data-visible="true"]'
-      );
-      const found = localPopover?.querySelector(selectors);
-      if (found) return found;
-    }
-
-    for (const container of document.querySelectorAll(
-      'gem-menu[data-visible="true"], .cdk-overlay-popover, .cdk-overlay-container'
-    )) {
+    const containers = getOpenMenuContainers(controlledMenuId, modelResponse);
+    for (const container of containers) {
       const found = container.querySelector(selectors);
       if (found) return found;
     }
 
-    for (const item of document.querySelectorAll(
-      'gem-menu[data-visible="true"] gem-menu-item, .cdk-overlay-popover [role="menuitem"], .cdk-overlay-container [role="menuitem"]'
-    )) {
-      if (
-        item.querySelector(
-          'mat-icon[fonticon="arrow_split"], mat-icon[data-mat-icon-name="arrow_split"]'
-        )
-      ) {
-        return item;
+    // Fallback by icon ligature: React Islands uses "network_node", legacy Angular used "arrow_split"
+    for (const container of containers) {
+      const items = container.querySelectorAll('gem-menu-item, [role="menuitem"]');
+      for (const item of items) {
+        const iconName = getElementIconName(item);
+        if (iconName === 'network_node' || iconName === 'arrow_split') {
+          return item;
+        }
       }
     }
 
@@ -499,7 +592,12 @@
   }
 
   function findOpenSidebarButton() {
+    if (dom?.getSidebarOpenButton) {
+      return dom.getSidebarOpenButton(document);
+    }
     const selectors = [
+      'button[data-test-id="side-nav-open-button"]',
+      '[data-test-id="side-nav-open-button"]',
       'chat-app-side-nav-menu-button button[data-test-id="side-nav-sparkle-button"]',
       'side-nav-sparkle-button button',
       'button[data-test-id="side-nav-menu-button"]',
@@ -510,17 +608,22 @@
     ];
     for (const sel of selectors) {
       const btn = document.querySelector(sel);
-      if (btn && btn.offsetParent !== null) return btn;
+      if (btn && btn.offsetParent !== null && !btn.closest?.('.hidden')) return btn;
     }
     const icon = document.querySelector(
       'mat-icon[fonticon="side_nav_expand"], mat-icon[fonticon="menu"]'
     );
     const btn = icon?.closest('button');
-    return btn && btn.offsetParent !== null ? btn : null;
+    return btn && btn.offsetParent !== null && !btn.closest?.('.hidden') ? btn : null;
   }
 
   function findCloseSidebarButton() {
+    if (dom?.getSidebarCloseButton) {
+      return dom.getSidebarCloseButton(document);
+    }
     const selectors = [
+      'button[data-test-id="side-nav-close-button"]',
+      '[data-test-id="side-nav-close-button"]',
       'gem-icon-button.close-sidenav-button button',
       'button[aria-label*="Fermer la barre latérale" i]',
       'button[aria-label*="Close sidebar" i]'
@@ -533,11 +636,8 @@
   }
 
   function findConversationMenuItem({ testIdSelector, iconNames, labelRegex }) {
-    const containers = document.querySelectorAll(
-      '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"], .cdk-overlay-popover [role="menu"], gem-menu[data-visible="true"]'
-    );
+    const containers = getOpenMenuContainers();
     for (const container of containers) {
-      if (!isMenuContainerOpen(container)) continue;
       const byTestId = container.querySelector(testIdSelector);
       if (byTestId) return byTestId;
 
@@ -547,7 +647,7 @@
       for (const item of items) {
         const iconName = getElementIconName(item);
         if (iconName && iconNames.includes(iconName)) return item;
-        const label = `${item.textContent || ''} ${item.getAttribute('aria-label') || ''}`.trim();
+        const label = `${getMenuItemVisibleText(item)} ${item.getAttribute('aria-label') || ''}`.trim();
         if (labelRegex.test(label)) return item;
       }
     }
@@ -555,22 +655,23 @@
   }
 
   function findUnpinMenuItem({ assumeRowPinned = false } = {}) {
-    const containers = document.querySelectorAll(
-      '.cdk-overlay-container .mat-mdc-menu-panel, .cdk-overlay-container [role="menu"], .cdk-overlay-popover [role="menu"], gem-menu[data-visible="true"]'
-    );
+    const containers = getOpenMenuContainers();
     const unpinIconNames = ['keep_off', 'pin_off', 'push_pin_off', 'unpin'];
+    const togglePinIconNames = ['push_pin', 'keep'];
     const unpinLabelRe =
       /\b(unpin|d[ée]s[ée]pingler|retirer l['’][ée]pingle|nicht mehr anpinnen|nicht mehr anheften|losl[öo]sen|desfijar|desanclar|rimuovi (?:dalle? )?(?:chat )?fissat[ei]|sblocca|desafixar|losmaken|odpinac|odpinać|открепить)\b|固定を解除|ピン留めを外す|ピン留めを解除|取消置顶|取消固定|고정 해제/i;
     const purePinLabelRe =
       /^(?:pin|épingler|epingler|anpinnen|anheften|fijar|anclar|fissa|fixar|vastmaken|przypnij|закрепить|固定|ピン留め|置顶|고정)$/i;
 
     for (const container of containers) {
-      if (!isMenuContainerOpen(container)) continue;
-
       const byUnpinTestId = container.querySelector(
-        '[data-test-id="unpin-button"], [data-test-id*="unpin" i]'
+        '[data-test-id="unpin-button"], [data-test-id*="unpin" i], [data-testid="unpin-button"], [data-testid*="unpin" i]'
       );
-      if (byUnpinTestId && !byUnpinTestId.disabled && byUnpinTestId.getAttribute('aria-disabled') !== 'true') {
+      if (
+        byUnpinTestId &&
+        !byUnpinTestId.disabled &&
+        byUnpinTestId.getAttribute('aria-disabled') !== 'true'
+      ) {
         return byUnpinTestId;
       }
 
@@ -581,31 +682,30 @@
         if (item.disabled || item.getAttribute('aria-disabled') === 'true') continue;
         const iconName = getElementIconName(item);
         if (iconName && unpinIconNames.includes(iconName)) return item;
-        const label = `${item.textContent || ''} ${item.getAttribute('aria-label') || ''}`
+        const label = `${getMenuItemVisibleText(item)} ${item.getAttribute('aria-label') || ''}`
           .replace(/\s+/g, ' ')
           .trim();
         if (unpinLabelRe.test(label)) return item;
       }
 
+      // Check [data-test-id="pin-button"] or React Base UI item with push_pin/keep icon when row is known pinned
       const byPinTestId = container.querySelector('[data-test-id="pin-button"]');
-      if (
-        byPinTestId &&
-        !byPinTestId.disabled &&
-        byPinTestId.getAttribute('aria-disabled') !== 'true'
-      ) {
-        const iconName = getElementIconName(byPinTestId);
-        if (iconName && unpinIconNames.includes(iconName)) return byPinTestId;
-        const label = (
-          byPinTestId.querySelector?.('.label, .mat-mdc-menu-item-text')?.textContent ||
-          byPinTestId.textContent ||
-          byPinTestId.getAttribute('aria-label') ||
-          ''
-        )
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (unpinLabelRe.test(label)) return byPinTestId;
+      const pinCandidates = byPinTestId
+        ? [byPinTestId]
+        : Array.from(items).filter((item) => {
+            if (item.disabled || item.getAttribute('aria-disabled') === 'true') return false;
+            const iconName = getElementIconName(item);
+            return Boolean(iconName && togglePinIconNames.includes(iconName));
+          });
+
+      for (const candidate of pinCandidates) {
+        if (candidate.disabled || candidate.getAttribute('aria-disabled') === 'true') continue;
+        const iconName = getElementIconName(candidate);
+        if (iconName && unpinIconNames.includes(iconName)) return candidate;
+        const label = getMenuItemVisibleText(candidate);
+        if (unpinLabelRe.test(label)) return candidate;
         if (assumeRowPinned && (!label || !purePinLabelRe.test(label))) {
-          return byPinTestId;
+          return candidate;
         }
       }
     }
@@ -630,6 +730,7 @@
 
   function findNativeRenameDialog(convItem) {
     const utils = globalRoot.GeminiCustomizerUtils;
+  const dom = globalRoot.GeminiDomAdapter || null;
     const dialogs = document.querySelectorAll(
       'mat-dialog-container, [role="dialog"], [aria-modal="true"], dialog[open], edit-title-dialog'
     );

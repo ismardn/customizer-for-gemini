@@ -55,6 +55,7 @@ describe('extension integrity, periodic-guard.js & tab-injector.js', () => {
     );
     for (const file of [
       injector.STYLESHEET_FILE,
+      ...(injector.STYLESHEET_FILES || []),
       ...injector.MAIN_WORLD_SCRIPTS,
       ...injector.MODEL_SWITCHER_SCRIPTS
     ]) {
@@ -115,6 +116,7 @@ describe('extension integrity, periodic-guard.js & tab-injector.js', () => {
         scripts: [
           'src/shared/utils.js',
           'src/shared/settings.js',
+          'src/content/dom-adapter.js',
           'src/content/model-matcher.js',
           'src/content/model-dom.js',
           'src/content/model-pills.js',
@@ -124,7 +126,12 @@ describe('extension integrity, periodic-guard.js & tab-injector.js', () => {
       },
       {
         name: 'usage-tracker',
-        scripts: ['src/shared/utils.js', 'src/content/usage-modal.js', 'src/content/usage-tracker.js'],
+        scripts: [
+          'src/shared/utils.js',
+          'src/content/dom-adapter.js',
+          'src/content/usage-modal.js',
+          'src/content/usage-tracker.js'
+        ],
         teardown: '__gemContentTeardown'
       },
       {
@@ -132,6 +139,7 @@ describe('extension integrity, periodic-guard.js & tab-injector.js', () => {
         scripts: [
           'src/shared/utils.js',
           'src/shared/settings.js',
+          'src/content/dom-adapter.js',
           'src/shared/folders-common.js',
           'src/content/folders-store.js',
           'src/content/folders-dialogs.js',
@@ -283,7 +291,7 @@ describe('extension integrity, periodic-guard.js & tab-injector.js', () => {
     });
     assert.equal(ok1, true);
     assert.equal(insertedCss.length, 1);
-    assert.deepEqual([...insertedCss[0].files], ['styles.css']);
+    assert.deepEqual([...insertedCss[0].files], ['styles.css', 'gemini-overrides.css']);
     assert.equal(executedScripts.length, 2);
     assert.equal(executedScripts[0].world, 'MAIN');
     assert.deepEqual([...executedScripts[1].files], [...injector.MODEL_SWITCHER_SCRIPTS]);

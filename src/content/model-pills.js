@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const PILLS_VERSION = 6;
+  const PILLS_VERSION = 7;
   if (globalRoot.GeminiModelPills && globalRoot.GeminiModelPills.version >= PILLS_VERSION) {
     return;
   }
@@ -68,11 +68,23 @@
     }
 
     function findTopBarMountTarget() {
-      return (
+      const dom = globalRoot.GeminiDomAdapter;
+      if (dom?.getTopBarDockTarget) {
+        return dom.getTopBarDockTarget(document);
+      }
+      const legacy =
         document.querySelector('.top-bar-actions .right-section') ||
         document.querySelector('.top-bar-actions .center-section') ||
-        document.querySelector('.top-bar-actions')
+        document.querySelector('.top-bar-actions');
+      if (legacy) return legacy;
+
+      const chatContainer = document.querySelector('[data-test-id="chat-container"]') || document;
+      const actionBtn = chatContainer.querySelector?.(
+        'button[data-test-id="temp-chat-button"], button[data-test-id="conversation-actions-menu-icon-button"]'
       );
+      return actionBtn && actionBtn.parentElement && actionBtn.parentElement !== document.body
+        ? actionBtn.parentElement
+        : null;
     }
 
     function mountBarElement(bar, { allowBodyFallback = false } = {}) {
@@ -210,7 +222,7 @@
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['aria-label', 'disabled', 'aria-disabled', 'aria-expanded']
+        attributeFilter: ['aria-label', 'disabled', 'aria-disabled', 'aria-expanded', 'data-popup-open']
       });
 
       if (canObserveParent) {

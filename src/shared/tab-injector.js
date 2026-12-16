@@ -6,10 +6,12 @@
 
   const USAGE_URL_RE = /\/(?:u\/\d+\/)?usage(?:\/|\?|#|$)/i;
   const STYLESHEET_FILE = 'styles.css';
+  const STYLESHEET_FILES = ['styles.css', 'gemini-overrides.css'];
   const MAIN_WORLD_SCRIPTS = ['src/content/periodic-guard.js'];
   const FULL_CONTENT_SCRIPTS = [
     'src/shared/utils.js',
     'src/shared/settings.js',
+    'src/content/dom-adapter.js',
     'src/content/customizer.js',
     'src/content/forker-utils.js',
     'src/content/forker-menu.js',
@@ -29,6 +31,7 @@
   const MODEL_SWITCHER_SCRIPTS = [
     'src/shared/utils.js',
     'src/shared/settings.js',
+    'src/content/dom-adapter.js',
     'src/content/model-matcher.js',
     'src/content/model-dom.js',
     'src/content/model-pills.js',
@@ -51,7 +54,7 @@
       if (!hasCss) {
         await chrome.scripting.insertCSS({
           target: { tabId },
-          files: [STYLESHEET_FILE]
+          files: STYLESHEET_FILES
         });
       }
       if (includeMainWorld && MAIN_WORLD_SCRIPTS.length > 0) {
@@ -78,6 +81,7 @@
   globalRoot.GeminiTabInjector = {
     USAGE_URL_RE,
     STYLESHEET_FILE,
+    STYLESHEET_FILES,
     MAIN_WORLD_SCRIPTS,
     FULL_CONTENT_SCRIPTS,
     MODEL_SWITCHER_SCRIPTS,

@@ -2,13 +2,14 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const DOM_HELPER_VERSION = 6;
+  const DOM_HELPER_VERSION = 7;
   if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
     return;
   }
 
   const matcher = globalRoot.GeminiModelMatcher;
   const utils = globalRoot.GeminiCustomizerUtils;
+  const dom = globalRoot.GeminiDomAdapter || null;
   if (!matcher) return;
 
   const {
@@ -25,6 +26,14 @@
   const waitForCondition = utils ? utils.waitForCondition : null;
 
   function getOverlayWaitRoot() {
+    if (dom?.getOverlayWaitRoot) return dom.getOverlayWaitRoot(document);
+    if (
+      document.querySelector?.(
+        '[data-sidenav-island-root], [data-chat-island-root], [data-base-ui-portal]'
+      )
+    ) {
+      return document.body || document.documentElement;
+    }
     return (
       document.querySelector('.cdk-overlay-container') ||
       document.querySelector('bard-mode-switcher') ||
@@ -33,7 +42,12 @@
   }
 
   function getComposerWaitRoot() {
+    if (dom?.getComposerDock) {
+      const dock = dom.getComposerDock(document);
+      if (dock) return dock;
+    }
     return (
+      document.querySelector('[data-chat-composer-dock]') ||
       document.querySelector('input-container') ||
       document.querySelector('main') ||
       document.body
@@ -132,24 +146,30 @@
 
   function extractSpacedText(rootEl) {
     if (!rootEl) return '';
-    const parts = [];
-    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const parent = node.parentElement;
-        if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest('mat-icon, svg, .cdk-visually-hidden')) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        return cleanText(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      }
-    });
-    let current = walker.nextNode();
-    while (current) {
-      const txt = cleanText(current.nodeValue);
-      if (txt) parts.push(txt);
-      current = walker.nextNode();
+    if (dom?.extractVisibleText) {
+      return dom.extractVisibleText(rootEl);
     }
-    return cleanText(parts.join(' '));
+    if (typeof document.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+      const parts = [];
+      const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const parent = node.parentElement;
+          if (!parent) return NodeFilter.FILTER_REJECT;
+          if (parent.closest('mat-icon, gem-icon, svg, .cdk-visually-hidden, [aria-hidden="true"]')) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return cleanText(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        }
+      });
+      let current = walker.nextNode();
+      while (current) {
+        const txt = cleanText(current.nodeValue);
+        if (txt) parts.push(txt);
+        current = walker.nextNode();
+      }
+      return cleanText(parts.join(' '));
+    }
+    return cleanText(rootEl.textContent || '');
   }
 
   function getCurrentButtonParts(modeBtn) {
@@ -211,6 +231,8 @@
   function isElementVisibleMenu(el, triggerBtn = null) {
     if (!el) return false;
     if (el.getAttribute('data-visible') === 'false') return false;
+    if (el.hasAttribute?.('data-closed') && !el.hasAttribute?.('data-open')) return false;
+    if (el.hasAttribute?.('data-open')) return true;
     if (el.getAttribute('data-visible') === 'true') return true;
     try {
       if (typeof el.matches === 'function' && el.matches(':popover-open')) return true;
@@ -222,6 +244,52 @@
     return false;
   }
 
+  function readMenuItemLabelsLocal(el) {
+    if (dom?.readMenuItemLabels) {
+      return dom.readMenuItemLabels(el);
+    }
+    const legacyLabel = el.querySelector?.('.label');
+    const legacySublabel = el.querySelector?.('.sublabel');
+    if (legacyLabel || legacySublabel) {
+      return {
+        label: cleanText(legacyLabel?.textContent || ''),
+        sublabel: cleanText(legacySublabel?.textContent || '')
+      };
+    }
+    if (typeof el.querySelectorAll === 'function') {
+      const visibleTexts = [];
+      for (const sp of el.querySelectorAll('span')) {
+        if (sp.getAttribute?.('aria-hidden') === 'true') continue;
+        if (sp.closest?.('[aria-hidden="true"], mat-icon, gem-icon, svg')) continue;
+        if (sp.children && sp.children.length > 0) {
+          const hasTextChild = Array.from(sp.children).some((ch) => cleanText(ch.textContent || ''));
+          if (hasTextChild) continue;
+        }
+        const txt = cleanText(sp.textContent || '');
+        if (txt) visibleTexts.push(txt);
+      }
+      if (visibleTexts.length >= 2) return { label: visibleTexts[0], sublabel: visibleTexts[1] };
+      if (visibleTexts.length === 1) return { label: visibleTexts[0], sublabel: '' };
+    }
+    return { label: extractSpacedText(el), sublabel: '' };
+  }
+
+  function hasLockIcon(el) {
+    if (!el) return false;
+    if (dom?.getAllIconNames) {
+      return dom.getAllIconNames(el).includes('lock');
+    }
+    if (el.querySelector?.('mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock"]')) {
+      return true;
+    }
+    if (typeof el.querySelectorAll === 'function') {
+      for (const sp of el.querySelectorAll('span[aria-hidden="true"]')) {
+        if ((sp.textContent || '').trim().toLowerCase() === 'lock') return true;
+      }
+    }
+    return false;
+  }
+
   function findOpenModeMenu(modeBtn) {
     const controlledId = modeBtn?.getAttribute('aria-controls');
     if (controlledId) {
@@ -229,9 +297,23 @@
       if (
         byId &&
         isElementVisibleMenu(byId, modeBtn) &&
-        byId.querySelector('gem-menu-item[role="menuitemradio"]')
+        byId.querySelector('[role="menuitemradio"]')
       ) {
         return byId;
+      }
+    }
+
+    // Base UI React portal menu (exclude nested thinking submenu)
+    if (typeof document.querySelectorAll === 'function') {
+      const portalMenus = document.querySelectorAll(
+        '[data-base-ui-portal] [role="menu"][data-open], [data-base-ui-portal] [role="menu"]'
+      );
+      for (const m of portalMenus) {
+        if (m.hasAttribute?.('data-nested')) continue;
+        if (!isElementVisibleMenu(m, modeBtn)) continue;
+        if (m.querySelector('[role="menuitemradio"][data-test-id^="bard-mode-option-"]')) {
+          return m;
+        }
       }
     }
 
@@ -240,7 +322,7 @@
         '[data-test-id="bard-mode-desktop-gem-menu"] gem-menu[data-visible="true"], ' +
         'bard-mode-switcher gem-menu[data-visible="true"]'
     );
-    if (byTestId && byTestId.querySelector('gem-menu-item[role="menuitemradio"]')) {
+    if (byTestId && byTestId.querySelector('[role="menuitemradio"]')) {
       return byTestId;
     }
 
@@ -248,7 +330,7 @@
       const popoverOpen = document.querySelector(
         'bard-mode-switcher gem-menu:popover-open, gem-menu[data-test-id="gem-mode-menu"]:popover-open'
       );
-      if (popoverOpen && popoverOpen.querySelector('gem-menu-item[role="menuitemradio"]')) {
+      if (popoverOpen && popoverOpen.querySelector('[role="menuitemradio"]')) {
         return popoverOpen;
       }
     } catch (_) {}
@@ -259,25 +341,23 @@
   function extractModeItems(modeMenu) {
     if (!modeMenu) return [];
     let rawItems = Array.from(
-      modeMenu.querySelectorAll(':scope > gem-menu-item[role="menuitemradio"]')
+      modeMenu.querySelectorAll(':scope > [role="menuitemradio"]')
     );
     if (rawItems.length === 0) {
       rawItems = Array.from(
-        modeMenu.querySelectorAll('gem-menu-item[role="menuitemradio"]')
-      ).filter((el) => !el.closest('.submenu-container'));
+        modeMenu.querySelectorAll('gem-menu-item[role="menuitemradio"], [role="menuitemradio"]')
+      ).filter((el) => !el.closest('.submenu-container') && !el.closest('[data-nested]'));
     }
 
     const parsed = rawItems.map((el) => {
-      const modeId = el.getAttribute('data-mode-id') || el.getAttribute('data-test-id') || '';
-      const label = cleanText(el.querySelector('.label')?.textContent || '');
-      const sublabel = cleanText(el.querySelector('.sublabel')?.textContent || '');
+      const rawId = el.getAttribute('data-mode-id') || el.getAttribute('data-test-id') || '';
+      const modeId = rawId.replace(/^bard-mode-option-/i, '');
+      const { label, sublabel } = readMenuItemLabelsLocal(el);
       const selected =
         el.getAttribute('aria-checked') === 'true' || el.classList.contains('selected');
       const isLocked =
         /^upsell_/i.test(modeId) ||
-        Boolean(
-          el.querySelector('mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock"]')
-        ) ||
+        hasLockIcon(el) ||
         el.getAttribute('aria-disabled') === 'true';
 
       const subNorm = normalizeText(sublabel);
@@ -332,7 +412,11 @@
     if (!modeMenu) return null;
     const candidates = [
       modeMenu.querySelector(':scope > gem-menu-item[value="thinking_level"]'),
-      modeMenu.querySelector('gem-menu-item[value="thinking_level"]')
+      modeMenu.querySelector('gem-menu-item[value="thinking_level"]'),
+      modeMenu.querySelector(':scope > [role="menuitem"][aria-haspopup="menu"]'),
+      modeMenu.querySelector('[role="menuitem"][aria-haspopup="menu"]'),
+      modeMenu.querySelector(':scope > gem-menu-item[aria-haspopup="true"]'),
+      modeMenu.querySelector(':scope > [role="menuitem"][aria-haspopup="true"]')
     ].filter(Boolean);
 
     for (const el of candidates) {
@@ -342,20 +426,13 @@
       return el;
     }
 
-    const fallback = modeMenu.querySelector(':scope > gem-menu-item[aria-haspopup="true"]');
-    if (
-      fallback &&
-      fallback.getAttribute('aria-disabled') !== 'true' &&
-      !fallback.hasAttribute('disabled')
-    ) {
-      return fallback;
-    }
     return null;
   }
 
   function readThinkingLevelFromTrigger(thinkingTrigger) {
     if (!thinkingTrigger) return null;
-    const subText = cleanText(thinkingTrigger.querySelector('.sublabel')?.textContent || '');
+    const { sublabel } = readMenuItemLabelsLocal(thinkingTrigger);
+    const subText = cleanText(sublabel);
     if (!subText) return null;
     const canonical = getCanonicalLevelKey(subText);
     if (canonical) {
@@ -378,21 +455,32 @@
       const byId = document.getElementById(controlledId);
       if (
         byId &&
-        byId.querySelector('gem-menu-item[role="menuitemradio"]') &&
+        byId.querySelector('[role="menuitemradio"]') &&
         (!requireVisible || isElementVisibleMenu(byId, thinkingTrigger))
       ) {
         return byId;
       }
     }
+
+    // Base UI React nested portal submenu
+    const nestedPortal = document.querySelector(
+      requireVisible
+        ? '[data-base-ui-portal] [role="menu"][data-nested][data-open]'
+        : '[data-base-ui-portal] [role="menu"][data-nested]'
+    );
+    if (nestedPortal && nestedPortal.querySelector('[role="menuitemradio"]')) {
+      return nestedPortal;
+    }
+
     const visibleContainer = (modeMenu || document).querySelector(
       '.submenu-container gem-menu[data-visible="true"]'
     );
-    if (visibleContainer && visibleContainer.querySelector('gem-menu-item[role="menuitemradio"]')) {
+    if (visibleContainer && visibleContainer.querySelector('[role="menuitemradio"]')) {
       return visibleContainer;
     }
     if (!requireVisible) {
       const anyContainer = (modeMenu || document).querySelector('.submenu-container gem-menu');
-      if (anyContainer && anyContainer.querySelector('gem-menu-item[role="menuitemradio"]')) {
+      if (anyContainer && anyContainer.querySelector('[role="menuitemradio"]')) {
         return anyContainer;
       }
     }
@@ -400,8 +488,7 @@
   }
 
   function parseThinkingItem(el) {
-    const label = cleanText(el.querySelector('.label')?.textContent || '');
-    const sublabel = cleanText(el.querySelector('.sublabel')?.textContent || '');
+    const { label, sublabel } = readMenuItemLabelsLocal(el);
     const labelNorm = normalizeText(label);
     const subNorm = normalizeText(sublabel);
     const canonical = getCanonicalLevelKey(labelNorm) || getCanonicalLevelKey(subNorm);
@@ -421,7 +508,7 @@
 
   function extractThinkingItems(submenuEl) {
     if (!submenuEl) return [];
-    const rawItems = Array.from(submenuEl.querySelectorAll('gem-menu-item[role="menuitemradio"]'));
+    const rawItems = Array.from(submenuEl.querySelectorAll('[role="menuitemradio"]'));
     return rawItems.map(parseThinkingItem);
   }
 
@@ -445,6 +532,9 @@
 
   function isModeSwitcherMenuItem(menuItem) {
     if (!menuItem) return false;
+    if ((menuItem.getAttribute?.('data-test-id') || '').startsWith('bard-mode-option-')) {
+      return true;
+    }
     if (
       menuItem.closest(
         'bard-mode-switcher, [data-test-id="gem-mode-menu"], [data-test-id="bard-mode-desktop-gem-menu"]'
@@ -466,12 +556,20 @@
       const thinkingSubmenu = getControlledThinkingSubmenu(openMenu);
       if (thinkingSubmenu && thinkingSubmenu.contains(menuItem)) return true;
     }
+    const nestedPortal = menuItem.closest?.('[data-base-ui-portal] [role="menu"][data-nested]');
+    if (nestedPortal && openMenu && findThinkingTrigger(openMenu)) {
+      return true;
+    }
     return false;
   }
 
   function isModeSwitcherTriggerTarget(target) {
     if (!target || typeof target.closest !== 'function') return false;
-    if (target.closest('gem-menu, [role="menu"], [role="menuitemradio"], .popover-click-shield')) {
+    if (
+      target.closest(
+        'gem-menu, [role="menu"], [role="menuitem"], [role="menuitemradio"], .popover-click-shield'
+      )
+    ) {
       return false;
     }
     return Boolean(
@@ -507,7 +605,7 @@
     const waitOpts = {
       root: getOverlayWaitRoot(),
       attributes: true,
-      attributeFilter: ['data-visible', 'aria-expanded']
+      attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
     };
     const findMenuOrDismissPeriodic = () => {
       if (onWaitTick) onWaitTick();
@@ -604,7 +702,8 @@
       if (direct) return direct;
     }
     const visibleSub = document.querySelector(
-      'bard-mode-switcher .submenu-container gem-menu[data-visible="true"], ' +
+      '[data-base-ui-portal] [role="menu"][data-nested][data-open], ' +
+        'bard-mode-switcher .submenu-container gem-menu[data-visible="true"], ' +
         'gem-menu[data-test-id="gem-mode-menu"] .submenu-container gem-menu[data-visible="true"]'
     );
     if (visibleSub) return visibleSub;
@@ -657,7 +756,7 @@
       if (
         active &&
         typeof active.blur === 'function' &&
-        active.closest?.('bard-mode-switcher, gem-menu, .cdk-overlay-popover')
+        active.closest?.('bard-mode-switcher, gem-menu, .cdk-overlay-popover, [data-base-ui-portal]')
       ) {
         active.blur();
       }
@@ -687,7 +786,7 @@
       const closeWaitOpts = {
         root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
         attributes: true,
-        attributeFilter: ['data-visible', 'aria-expanded']
+        attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
       };
 
       // Close any lingering thinking-level submenu first so its internal state resets cleanly.
@@ -741,11 +840,12 @@
     if (already) return already;
 
     const inner = thinkingTrigger.querySelector('gem-menu-item-content') || thinkingTrigger;
-    const subRoot = modeMenu || getOverlayWaitRoot();
+    const subRoot =
+      modeMenu && !modeMenu.closest?.('[data-base-ui-portal]') ? modeMenu : getOverlayWaitRoot();
     const subWaitOpts = {
       root: subRoot,
       attributes: true,
-      attributeFilter: ['data-visible', 'aria-expanded']
+      attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
     };
 
     // Prefer click first: avoids arming Gemini's delayed hover-open timer, which can otherwise
@@ -953,7 +1053,7 @@
       if (!isEnabled()) return;
       if (e.type !== 'touchstart' && e.button !== 0) return;
 
-      const menuItem = e.target?.closest?.('gem-menu-item[role="menuitemradio"]');
+      const menuItem = e.target?.closest?.('gem-menu-item[role="menuitemradio"], [role="menuitemradio"]');
       if (menuItem && isModeSwitcherMenuItem(menuItem)) {
         armPeriodicAudioMute(1800);
         attachObserver();

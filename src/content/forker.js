@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FORKER_VERSION = 14;
+  const FORKER_VERSION = 15;
   if (window.__gemForkerVersion >= FORKER_VERSION) return;
   if (typeof window.__gemForkerTeardown === 'function') {
     try {
@@ -14,6 +14,7 @@
 
   const settingsLib = window.GeminiCustomizerSettings;
   const utils = window.GeminiCustomizerUtils;
+  const dom = window.GeminiDomAdapter || null;
   const fUtils = window.GeminiForkerUtils;
   const fMenu = window.GeminiForkerMenu;
   if (!utils || !fUtils || !fMenu) return;
@@ -166,7 +167,7 @@
         {
           root: getOverlayRoot(),
           attributes: true,
-          attributeFilter: ['data-visible', 'aria-expanded']
+          attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
         }
       );
 
@@ -259,7 +260,9 @@
       let sidebarItem = null;
       while (Date.now() - settleStart < 3800 && !tornDown) {
         sidebarItem = findConversationSidebarItem(newConvId, { allowActiveFallback: true });
-        const hasResponses = Boolean(document.querySelector('model-response'));
+        const hasResponses = Boolean(
+          document.querySelector('model-response, [data-test-id="model-response"]')
+        );
         if (sidebarItem && (hasResponses || Date.now() - settleStart > 1200)) break;
         if (!isSidebarOpen() && hasResponses && Date.now() - settleStart > 500) break;
         await sleep(160);
@@ -420,7 +423,9 @@
       cleanup();
       waitForCondition(
         () => {
-          const list = document.querySelector('conversations-list');
+          const list = dom?.getConversationsContainer
+            ? dom.getConversationsContainer(document)
+            : document.querySelector('conversations-list');
           if (!list || !list.isConnected) return false;
           return !findConversationSidebarItem(convIdToWatch);
         },
@@ -477,7 +482,7 @@
         {
           root: getOverlayRoot(),
           attributes: true,
-          attributeFilter: ['data-visible']
+          attributeFilter: ['data-visible', 'data-open', 'data-popup-open']
         }
       );
 
@@ -553,7 +558,7 @@
       const deleteMenuItem = await waitForCondition(() => findDeleteMenuItem(), 2500, 40, {
         root: getOverlayRoot(),
         attributes: true,
-        attributeFilter: ['data-visible']
+        attributeFilter: ['data-visible', 'data-open', 'data-popup-open']
       });
 
       if (!deleteMenuItem) {
@@ -603,7 +608,7 @@
       const renameMenuItem = await waitForCondition(() => findRenameMenuItem(), 2500, 40, {
         root: getOverlayRoot(),
         attributes: true,
-        attributeFilter: ['data-visible']
+        attributeFilter: ['data-visible', 'data-open', 'data-popup-open']
       });
       if (!renameMenuItem) {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

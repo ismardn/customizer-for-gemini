@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const MODEL_SWITCHER_VERSION = 26;
+  const MODEL_SWITCHER_VERSION = 27;
   if (window.__gemModelSwitcherVersion >= MODEL_SWITCHER_VERSION) return;
   if (typeof window.__gemModelSwitcherTeardown === 'function') {
     try {
@@ -13,6 +13,7 @@
 
   const settingsLib = window.GeminiCustomizerSettings;
   const utils = window.GeminiCustomizerUtils;
+  const dom = window.GeminiDomAdapter || null;
   const matcher = window.GeminiModelMatcher;
   const modelDom = window.GeminiModelDom;
   const modelPillsLib = window.GeminiModelPills;
@@ -191,7 +192,7 @@
       return true;
     }
     const selector =
-      '.cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"] [role="menu"], gem-menu[data-visible="true"]';
+      '[data-base-ui-portal] [role="menu"][data-open], .cdk-overlay-container [role="menu"], .cdk-overlay-popover[data-visible="true"] [role="menu"], gem-menu[data-visible="true"]';
     const isMenuVisible = (el) => {
       if (!el) return false;
       if (el.getAttribute?.('data-visible') === 'false') return false;
@@ -1064,7 +1065,7 @@
             {
               root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
               attributes: true,
-              attributeFilter: ['data-visible', 'aria-expanded']
+              attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
             }
           );
           // If the menu closed before Angular updated the picker button text, wait briefly for the label repaint.
@@ -1089,7 +1090,7 @@
               await waitForCondition(() => !findOpenModeMenu(resolveLiveModeBtn()), 450, 16, {
                 root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
                 attributes: true,
-                attributeFilter: ['data-visible', 'aria-expanded']
+                attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
               });
             }
             const readyBtn = await waitForCondition(() => findModeSwitcherButton(), 600, 20, {
@@ -1166,7 +1167,7 @@
                     await waitForCondition(() => !findOpenModeMenu(modeBtn), 240, 16, {
                       root: modeBtn.closest('bard-mode-switcher') || getOverlayWaitRoot(),
                       attributes: true,
-                      attributeFilter: ['data-visible', 'aria-expanded']
+                      attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
                     });
                   }
                 } else if (source === 'url' || source === 'manual') {
@@ -1372,7 +1373,9 @@
   function onUserModeMenuClick(e) {
     if (isOperationRunning || !switcherSettings.enabled) return;
 
-    const menuItem = e.target?.closest?.('gem-menu-item[role="menuitemradio"]');
+    const menuItem = e.target?.closest?.(
+      'gem-menu-item[role="menuitemradio"], [role="menuitemradio"]'
+    );
     if (!menuItem || !isModeSwitcherMenuItem(menuItem)) {
       if (
         typeof isModeSwitcherTriggerTarget === 'function' &&
@@ -1387,12 +1390,20 @@
       return;
     }
 
+    const rawItemModeId = (
+      menuItem.getAttribute('data-mode-id') ||
+      menuItem.getAttribute('data-test-id') ||
+      ''
+    ).replace(/^bard-mode-option-/i, '');
+    const hasLockIcon = dom?.getAllIconNames
+      ? dom.getAllIconNames(menuItem).includes('lock')
+      : Boolean(
+          menuItem.querySelector('mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock"]')
+        );
     const isLocked =
-      /^upsell_/i.test(menuItem.getAttribute('data-mode-id') || '') ||
+      /^upsell_/i.test(rawItemModeId) ||
       menuItem.getAttribute('aria-disabled') === 'true' ||
-      Boolean(
-        menuItem.querySelector('mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock"]')
-      );
+      hasLockIcon;
     if (isLocked) return;
 
     periodicGuard.armPeriodicAudioMute(1800);
@@ -1407,12 +1418,12 @@
     const controlledSubmenuEl = getControlledThinkingSubmenu(openModeMenuEl);
     const parsedAsThinking = parseThinkingItem(menuItem);
     const isThinkingSubmenuItem =
-      Boolean(menuItem.closest('.submenu-container')) ||
+      Boolean(menuItem.closest('.submenu-container, [data-nested]')) ||
       Boolean(controlledSubmenuEl && controlledSubmenuEl.contains(menuItem)) ||
       Boolean(
         openModeMenuEl &&
           !openModeMenuEl.contains(menuItem) &&
-          !menuItem.getAttribute('data-mode-id') &&
+          !rawItemModeId &&
           parsedAsThinking.canonical
       );
 
@@ -1471,7 +1482,7 @@
     }
 
     const modeMenu =
-      menuItem.closest('gem-menu[data-test-id="gem-mode-menu"], gem-menu') ||
+      menuItem.closest('gem-menu[data-test-id="gem-mode-menu"], gem-menu, [role="menu"]') ||
       openModeMenuEl ||
       findOpenModeMenu(modeBtn);
     if (!modeMenu) return;

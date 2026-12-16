@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CUSTOMIZER_VERSION = 16;
+  const CUSTOMIZER_VERSION = 17;
   if (window.__gemCustomizerVersion >= CUSTOMIZER_VERSION) return;
   if (typeof window.__gemCustomizerTeardown === 'function') {
     try {
@@ -13,6 +13,7 @@
   const settingsLib = window.GeminiCustomizerSettings;
   if (!settingsLib) return;
   const utils = window.GeminiCustomizerUtils;
+  const dom = window.GeminiDomAdapter || null;
   const log = utils ? utils.log : () => {};
   const getActiveAccountIndex = utils ? utils.getActiveAccountIndex : () => '0';
   const normalizeLabel =
@@ -98,7 +99,27 @@
     'img[src*="googleusercontent.com"], img[alt*="account" i], img[alt*="compte" i], img[class*="avatar" i], img[class*="gb_"], a[href*="accounts.google.com"], [href*="SignOutOptions"], [data-test-id*="account" i], [data-test-id*="profile" i], [data-test-id*="avatar" i], [aria-label*="compte google" i], [aria-label*="google account" i], [aria-label*="changer de compte" i], [aria-label*="switch account" i]';
 
   const PROTECTED_LABEL_RE =
-    /^(?:nouvelle discussion|new chat|rechercher|search|parametres(?: et aide)?|settings(?: & help)?|discussion temporaire|temporary chat|menu principal|main menu|fermer la barre laterale|ouvrir la barre laterale)$/i;
+    /^(?:nouvelle discussion|new chat|rechercher(?:\s+dans\s+les\s+discussions)?|search(?:\s+(?:for\s+)?chats?)?|parametres(?: et aide)?|settings(?: & help)?|discussion temporaire|temporary chat|menu principal|main menu|fermer la barre laterale|ouvrir la barre laterale|close sidebar|open sidebar)$/i;
+
+  function readSidebarVisibleText(el) {
+    if (!el) return '';
+    if (dom?.extractVisibleText) return dom.extractVisibleText(el);
+    return el.textContent || '';
+  }
+
+  function readSidebarIconName(el) {
+    if (!el) return '';
+    if (dom?.getIconName) return dom.getIconName(el);
+    const icon = el.querySelector?.('mat-icon, gem-icon');
+    return (
+      icon?.getAttribute?.('fonticon') ||
+      icon?.getAttribute?.('fonticonname') ||
+      icon?.getAttribute?.('data-mat-icon-name') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+  }
 
   function isAccountElement(el) {
     if (!el) return false;
@@ -133,8 +154,9 @@
       el.id === 'gem-usage-sidebar-widget' ||
       el.id === 'gem-usage-circle-widget' ||
       el.id === 'gem-folders-section' ||
-      el.closest(
-        '#gem-usage-sidebar-widget, #gem-usage-circle-widget, #gem-folders-section, conversations-list'
+      el.id === 'gem-conversations-heading' ||
+      el.closest?.(
+        '#gem-usage-sidebar-widget, #gem-usage-circle-widget, #gem-folders-section, #gem-conversations-heading, conversations-list, [data-test-id="conversation"]'
       )
     ) {
       return true;
@@ -143,7 +165,7 @@
     if (
       el.querySelector &&
       el.querySelector(
-        '#gem-usage-sidebar-widget, #gem-folders-section, conversations-list, [data-test-id="new-chat-button"], [data-test-id="settings-and-help-button"]'
+        '#gem-usage-sidebar-widget, #gem-folders-section, conversations-list, [data-test-id="conversation"], [data-test-id="new-chat-button"], [data-test-id="settings-and-help-button"], [data-test-id="side-nav-open-button"], [data-test-id="side-nav-close-button"]'
       )
     ) {
       return true;
@@ -156,7 +178,10 @@
       testId === 'search-nav-button' ||
       testId === 'settings-and-help-button' ||
       testId === 'side-nav-menu-button' ||
+      testId === 'side-nav-open-button' ||
+      testId === 'side-nav-close-button' ||
       testId === 'side-nav-sparkle-button' ||
+      testId === 'conversation' ||
       testId.includes('new-chat') ||
       testId.includes('settings')
     ) {
@@ -172,20 +197,14 @@
       return true;
     }
 
-    const icon = el.querySelector?.('mat-icon');
-    const iconName = (
-      icon?.getAttribute('fonticon') ||
-      icon?.getAttribute('data-mat-icon-name') ||
-      ''
-    )
-      .trim()
-      .toLowerCase();
+    const iconName = readSidebarIconName(el);
     if (
       iconName === 'edit_square' ||
       iconName === 'gemini_chat' ||
       iconName === 'search' ||
       iconName === 'settings' ||
       iconName === 'menu' ||
+      iconName === 'side_nav' ||
       iconName === 'side_nav_expand' ||
       iconName === 'side_nav_collapse' ||
       iconName === 'chat_bubble_outline' ||
@@ -195,7 +214,7 @@
     }
 
     const ariaNorm = normalizeLabel(el.getAttribute('aria-label') || '');
-    const textNorm = normalizeLabel(el.textContent || '');
+    const textNorm = normalizeLabel(readSidebarVisibleText(el));
     return Boolean(
       (ariaNorm && PROTECTED_LABEL_RE.test(ariaNorm)) ||
         (textNorm && PROTECTED_LABEL_RE.test(textNorm))
@@ -203,14 +222,45 @@
   }
 
   function resolveSidebarItemHost(el, sidebarRoot) {
-    const host =
-      el.closest(
-        'side-nav-action-button, side-nav-entry-button, gem-nav-list-item, [role="listitem"], li'
-      ) || el;
-    if (host === sidebarRoot || isProtectedSidebarElement(host)) {
-      return isProtectedSidebarElement(el) ? null : el;
+    const legacyHost = el.closest?.(
+      'side-nav-action-button, side-nav-entry-button, gem-nav-list-item, [role="listitem"], li'
+    );
+    if (legacyHost && legacyHost !== sidebarRoot && !isProtectedSidebarElement(legacyHost)) {
+      return legacyHost;
     }
-    return host;
+
+    // In React Islands, each nav <a>/<button> sits inside a single-child wrapper <div> inside <nav>
+    const parent = el.parentElement;
+    if (
+      parent &&
+      parent !== sidebarRoot &&
+      parent.tagName === 'DIV' &&
+      parent.children.length === 1 &&
+      !isProtectedSidebarElement(parent)
+    ) {
+      const grandParent = parent.parentElement;
+      const isNavChildWrapper =
+        grandParent?.tagName === 'NAV' ||
+        (grandParent?.tagName === 'DIV' && grandParent.parentElement?.tagName === 'NAV');
+      if (isNavChildWrapper && parent.querySelectorAll?.('a[href], button').length <= 1) {
+        return parent;
+      }
+    }
+    // React "More" button sits inside <div><span><button></span></div> directly under <nav>
+    if (
+      parent?.tagName === 'SPAN' &&
+      parent.children.length === 1 &&
+      parent.parentElement?.tagName === 'DIV' &&
+      parent.parentElement.children.length === 1 &&
+      parent.parentElement.parentElement?.tagName === 'NAV' &&
+      parent.parentElement !== sidebarRoot &&
+      !isProtectedSidebarElement(parent.parentElement) &&
+      parent.parentElement.querySelectorAll?.('a[href], button').length <= 1
+    ) {
+      return parent.parentElement;
+    }
+
+    return isProtectedSidebarElement(el) ? null : el;
   }
 
   function tagSidebarElement(el, role) {
@@ -223,7 +273,9 @@
   function scanAndTagSidebarItems() {
     if (!sidebarCleanupActive || !document.body) return;
     const sidebarRoot =
+      dom?.getSidebarHost?.() ||
       document.querySelector('bard-sidenav') ||
+      document.querySelector('[data-test-id="side-nav"]') ||
       document.querySelector('.sidenav-with-history-container');
     if (!sidebarRoot) return;
 
@@ -233,13 +285,51 @@
       }
     });
 
-    // 1. Notebooks containers / sections
+    const chatsContainer = dom?.getConversationsContainer?.() || document.querySelector('conversations-list');
+    const chatsSectionInfo = chatsContainer ? dom?.getChatsExpandableSection?.(chatsContainer) : null;
+    const chatsSectionEl = chatsSectionInfo?.section || null;
+
+    // 1. Notebooks containers / sections (both legacy Angular & React Islands <section>)
     const notebookContainers = sidebarRoot.querySelectorAll(
       'notebooks-list, side-nav-notebooks, notebook-list-container, notebooks-container, [data-test-id*="notebook" i], a[href*="notebooklm"], a[href*="/notebooks"]'
     );
     for (const el of notebookContainers) {
       const host = el.matches('a, button') ? resolveSidebarItemHost(el, sidebarRoot) : el;
       tagSidebarElement(host, 'notebooks');
+    }
+
+    const reactSections = sidebarRoot.querySelectorAll('section');
+    for (const sec of reactSections) {
+      if (sec === chatsSectionEl || isProtectedSidebarElement(sec)) continue;
+      const triggerBtn = sec.querySelector('button[aria-controls], button[aria-expanded]');
+      const navEl = sec.querySelector('nav[aria-label]');
+      const triggerAria = normalizeLabel(triggerBtn?.getAttribute?.('aria-label') || '');
+      const triggerText = normalizeLabel(readSidebarVisibleText(triggerBtn));
+      const navAria = normalizeLabel(navEl?.getAttribute?.('aria-label') || '');
+      const isNotebooksSection =
+        /\b(?:notebooks?|carnets?)\b/i.test(triggerAria) ||
+        /^(?:notebooks?|carnets?)$/i.test(triggerText) ||
+        /^(?:notebooks?|carnets?)$/i.test(navAria);
+      if (isNotebooksSection) {
+        let target = sec;
+        // Collapse single-child React wrapper divs around the <section> so no stray gap remains
+        for (let depth = 0; depth < 2; depth++) {
+          const p = target.parentElement;
+          if (
+            p &&
+            p !== sidebarRoot &&
+            p.tagName === 'DIV' &&
+            p.children.length === 1 &&
+            !isProtectedSidebarElement(p) &&
+            !p.hasAttribute?.('data-id')
+          ) {
+            target = p;
+          } else {
+            break;
+          }
+        }
+        tagSidebarElement(target, 'notebooks');
+      }
     }
 
     // 2. Location footer (IP address)
@@ -257,7 +347,7 @@
       /(?:d['’]apres votre adresse ip|from your ip address|mettre a jour la position|update location|based on your places|d['’]apres vos lieux)/i;
     for (const node of footerCandidates) {
       if (node.hasAttribute('data-gem-sb-role') || node.children.length > 5) continue;
-      if (node.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) {
+      if (node.closest('conversations-list, [data-test-id="conversation"], #gem-usage-sidebar-widget, #gem-folders-section')) {
         continue;
       }
       const rawTxt = node.textContent || '';
@@ -273,7 +363,7 @@
         !isProtectedSidebarElement(target.parentElement) &&
         target.parentElement.querySelectorAll('a, button').length <= 1 &&
         !target.parentElement.querySelector(
-          'side-nav-action-button, side-nav-entry-button, [data-test-id="activity-button"]'
+          'side-nav-action-button, side-nav-entry-button, [data-test-id="activity-button"], [data-test-id="desktop-bard-activity-control"]'
         )
       ) {
         target = target.parentElement;
@@ -281,16 +371,16 @@
       tagSidebarElement(target, 'location');
     }
 
-    // 3. Section headings (e.g. "Notebooks" collapsible block)
+    // 3. Section headings (e.g. legacy "Notebooks" collapsible block)
     const headingCandidates = sidebarRoot.querySelectorAll(
       'h1, h2, h3, h4, .title, .section-title, .header, [role="heading"]'
     );
     for (const heading of headingCandidates) {
       if (heading.children.length > 3) continue;
-      if (heading.closest('conversations-list, #gem-usage-sidebar-widget, #gem-folders-section')) {
+      if (heading.closest('conversations-list, [data-test-id="conversation"], #gem-usage-sidebar-widget, #gem-folders-section')) {
         continue;
       }
-      const rawTxt = heading.textContent || '';
+      const rawTxt = readSidebarVisibleText(heading);
       if (!rawTxt || rawTxt.length > 32) continue;
       const txt = normalizeLabel(rawTxt);
       if (txt === 'notebooks' || txt === 'notebook' || txt === 'carnets') {
@@ -322,10 +412,13 @@
     );
 
     const extraHrefRe =
-      /\/(?:mystuff|my-stuff|library|images|scheduled|students|gems|explore|saved-info|discover|extensions|apps)(?:\/|\?|$)/i;
+      /\/(?:mystuff|my-stuff|library|images?|scheduled|students|gems|explore|saved-info|discover|extensions|apps)(?:\/|\?|$)/i;
     const extraTestIdRe =
       /(?:my-?stuff|library|images?|scheduled|student|gem-?manager|gems|explore|bot-list|saved-info|discover|more-nav|show-more|expand-more|filter)/i;
     const extraIconSet = new Set([
+      'features',
+      'image_create',
+      'more_horiz',
       'photo_library',
       'perm_media',
       'collections',
@@ -356,17 +449,20 @@
       'sort'
     ]);
     const extraLabelRe =
-      /^(?:bibliotheque|library|mes contenus|my stuff|images|galerie|gallery|actions? planifiees?|planifiee?s?|scheduled(?: actions?)?|etudiants?|students?|gems|explorer les gems|explore gems|gestionnaire de gems|gem manager|decouvrir|discover|infos? enregistrees?|saved info|extensions|applications|apps|plus|more|moins|less|afficher plus|show more|afficher moins|show less|filtrer(?: les discussions| les conversations)?|filter(?: chats| conversations)?|trier|sort)$/i;
+      /^(?:bibliotheque|library|mes contenus|my stuff|images|galerie|gallery|actions? planifiees?|planifiee?s?|scheduled(?: actions?)?|etudiants?|eleves?|students?|gems|explorer les gems|explore gems|gestionnaire de gems|gem manager|decouvrir|discover|infos? enregistrees?|saved info|extensions|applications|apps|plus|more|moins|less|afficher plus|show more|afficher moins|show less|plus d['’]options de navigation|more navigation options|filtrer(?: les discussions| les conversations)?|filter(?: chats| conversations)?|trier|sort)$/i;
     const notebookLabelRe = /^(?:notebooks?|nouveau notebook|new notebook|notebooklm|carnets?)$/i;
     const activityLabelRe =
-      /^(?:activite|activity|aktivitat|actividad|attivita|mon activite|my activity)$/i;
+      /^(?:activite|activity|aktivitat|actividad|attivita|mon activite|my activity|activite dans les applications gemini|gemini apps activity)$/i;
 
     for (const item of navItems) {
       if (
         item.closest(
-          'conversations-list, #gem-usage-sidebar-widget, #gem-folders-section, expandable-section[storagekey="chats"], [data-test-id="chats-expandable-section"]'
+          'conversations-list, [data-test-id="conversation"], #gem-usage-sidebar-widget, #gem-folders-section, expandable-section[storagekey="chats"], [data-test-id="chats-expandable-section"]'
         )
       ) {
+        continue;
+      }
+      if (chatsSectionEl && chatsSectionEl.contains?.(item)) {
         continue;
       }
       if (isProtectedSidebarElement(item)) continue;
@@ -377,27 +473,22 @@
         item.querySelector?.('a[href]')?.getAttribute('href') ||
         ''
       ).toLowerCase();
-      const icon = item.querySelector?.('mat-icon');
-      const iconName = (
-        icon?.getAttribute('fonticon') ||
-        icon?.getAttribute('data-mat-icon-name') ||
-        ''
-      )
-        .trim()
-        .toLowerCase();
+      const iconName = readSidebarIconName(item);
       const rawText =
-        item.querySelector?.('.title-text, .label, .gds-label-l')?.textContent ||
-        item.textContent ||
+        item.querySelector?.('.title-text, .label, .gds-label-l, bdi')?.textContent ||
+        readSidebarVisibleText(item) ||
         item.getAttribute('aria-label') ||
         '';
       const label = normalizeLabel(rawText);
+      const ariaNorm = normalizeLabel(item.getAttribute('aria-label') || '');
 
       if (
         testId.includes('activity') ||
         href.includes('myactivity.google.com') ||
         iconName === 'history' ||
         iconName === 'manage_history' ||
-        activityLabelRe.test(label)
+        activityLabelRe.test(label) ||
+        activityLabelRe.test(ariaNorm)
       ) {
         tagSidebarElement(resolveSidebarItemHost(item, sidebarRoot), 'activity');
         continue;
@@ -407,7 +498,8 @@
         testId.includes('notebook') ||
         href.includes('notebooklm') ||
         href.includes('/notebooks') ||
-        notebookLabelRe.test(label)
+        notebookLabelRe.test(label) ||
+        notebookLabelRe.test(ariaNorm)
       ) {
         tagSidebarElement(resolveSidebarItemHost(item, sidebarRoot), 'notebooks');
         continue;
@@ -417,17 +509,27 @@
         extraTestIdRe.test(testId) ||
         extraHrefRe.test(href) ||
         extraIconSet.has(iconName) ||
-        extraLabelRe.test(label)
+        extraLabelRe.test(label) ||
+        extraLabelRe.test(ariaNorm)
       ) {
         tagSidebarElement(resolveSidebarItemHost(item, sidebarRoot), 'extra-nav');
       }
     }
 
-    // 5. Filter / sort icon button above conversations
+    // 5. Filter / sort icon button above conversations (both Angular mat-icon & React span ligatures)
     const filterCandidates = sidebarRoot.querySelectorAll(
       '[data-test-id*="filter" i], button[aria-label*="filtr" i], button[aria-label*="filter" i], mat-icon[fonticon="filter_list"], mat-icon[data-mat-icon-name="filter_list"], mat-icon[fonticon="filter_alt"], mat-icon[data-mat-icon-name="filter_alt"], mat-icon[fonticon="tune"], mat-icon[data-mat-icon-name="tune"], mat-icon[fonticon="sort"], mat-icon[data-mat-icon-name="sort"]'
     );
-    for (const el of filterCandidates) {
+    const filterBtnSet = new Set(filterCandidates);
+    if (chatsSectionInfo?.headerRow) {
+      chatsSectionInfo.headerRow.querySelectorAll?.('button').forEach((btn) => {
+        const iconName = readSidebarIconName(btn);
+        if (iconName === 'filter_alt' || iconName === 'filter_list' || iconName === 'tune' || iconName === 'sort') {
+          filterBtnSet.add(btn);
+        }
+      });
+    }
+    for (const el of filterBtnSet) {
       if (el.closest('gem-nav-list-item, [data-test-id="conversation"], #gem-usage-sidebar-widget')) {
         continue;
       }
@@ -439,7 +541,7 @@
       }
     }
 
-    // 6. Collapse the scrollable extra-shortcuts list container when every entry inside it is hidden
+    // 6. Collapse extra-shortcuts list container when every entry inside it is hidden
     const scrollableExtraLists = sidebarRoot.querySelectorAll(
       'mat-nav-list.top-action-list-scrollable'
     );
@@ -462,6 +564,31 @@
       }
     }
 
+    // React Islands: collapse <nav> container of extra shortcuts when all its items are extra-nav
+    const navContainers = sidebarRoot.querySelectorAll('nav');
+    for (const nav of navContainers) {
+      if (
+        nav === chatsContainer ||
+        nav.querySelector(
+          'nav, [data-test-id="new-chat-button"], [data-test-id="conversation"], conversations-list, #gem-folders-section'
+        ) ||
+        isProtectedSidebarElement(nav)
+      ) {
+        continue;
+      }
+      const controls = Array.from(nav.querySelectorAll('a[href], button'));
+      if (controls.length === 0) continue;
+      const allExtra = controls.every((ctrl) => {
+        const tagged = ctrl.closest('[data-gem-sb-role="extra-nav"]');
+        return Boolean(tagged && nav.contains(tagged));
+      });
+      if (allExtra) {
+        nav.setAttribute('data-gem-sb-role', 'extra-nav');
+      } else if (nav.getAttribute('data-gem-sb-role') === 'extra-nav') {
+        nav.removeAttribute('data-gem-sb-role');
+      }
+    }
+
     try {
       window.dispatchEvent(new CustomEvent('gem-sidebar-cleanup-applied'));
     } catch (_) {}
@@ -474,7 +601,7 @@
       if (
         !targetEl ||
         !targetEl.closest(
-          'conversations-list, #gem-folders-section, #gem-usage-sidebar-widget'
+          'conversations-list, [data-test-id="conversation"], #gem-folders-section, #gem-usage-sidebar-widget'
         )
       ) {
         return false;
@@ -516,7 +643,9 @@
     }
 
     const sidebarRoot =
+      dom?.getSidebarHost?.() ||
       document.querySelector('bard-sidenav') ||
+      document.querySelector('[data-test-id="side-nav"]') ||
       document.querySelector('.sidenav-with-history-container');
 
     if (!sidebarRoot) {
@@ -720,14 +849,30 @@
     }
   }
 
+  function countStyledNodes() {
+    if (dom?.getAllUserBubbles && dom?.getAllModelResponses) {
+      return {
+        userCount: dom.getAllUserBubbles().length,
+        modelCount: dom.getAllModelResponses().length
+      };
+    }
+    return {
+      userCount: document.querySelectorAll(
+        '.user-query-bubble-with-background, [data-testid="user-prompt-bubble"]'
+      ).length,
+      modelCount: document.querySelectorAll(
+        'model-response .response-container, [data-test-id="model-response"]'
+      ).length
+    };
+  }
+
   function onRuntimeMessage(message, sender, sendResponse) {
     if (!message || !message.action) return;
 
     if (message.action === 'PING_CUSTOMIZER') {
       sendResponse({
         ok: true,
-        userCount: document.querySelectorAll('.user-query-bubble-with-background').length,
-        modelCount: document.querySelectorAll('model-response .response-container').length
+        ...countStyledNodes()
       });
       return;
     }
@@ -739,8 +884,7 @@
       applyCustomizerSettings(message.settings);
       sendResponse({
         ok: true,
-        userCount: document.querySelectorAll('.user-query-bubble-with-background').length,
-        modelCount: document.querySelectorAll('model-response .response-container').length
+        ...countStyledNodes()
       });
     }
   }

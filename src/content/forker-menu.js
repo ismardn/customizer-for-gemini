@@ -75,7 +75,7 @@
 
         if (lastRightClicked.turnId) {
           const turnEl = document.getElementById(lastRightClicked.turnId);
-          const recovered = turnEl?.querySelector('model-response');
+          const recovered = turnEl?.querySelector('model-response, [data-test-id="model-response"]');
           if (recovered) return recovered;
         }
       }
@@ -111,6 +111,7 @@
       }
 
       const contentEl =
+        modelResponse.querySelector('[data-model-response-turn-id]') ||
         modelResponse.querySelector('.markdown') ||
         modelResponse.querySelector('message-content') ||
         modelResponse.querySelector('.response-container-content');
@@ -184,7 +185,7 @@
             {
               root: getOverlayRoot(),
               attributes: true,
-              attributeFilter: ['data-visible', 'aria-expanded']
+              attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
             }
           );
 
@@ -234,7 +235,7 @@
           {
             root: getOverlayRoot(),
             attributes: true,
-            attributeFilter: ['data-visible', 'aria-expanded']
+            attributeFilter: ['data-visible', 'data-open', 'data-popup-open', 'aria-expanded']
           }
         );
 
@@ -379,11 +380,14 @@
       }
 
       const nativeRow = target.closest(
-        'conversations-list gem-nav-list-item, conversations-list [data-test-id="conversation"]'
+        'conversations-list gem-nav-list-item, conversations-list [data-test-id="conversation"], [data-test-id="conversation"]'
       );
       if (nativeRow) {
         let convId = '';
-        const rawDataId = nativeRow.getAttribute('data-conversation-id') || '';
+        const rawDataId =
+          nativeRow.getAttribute('data-conversation-id') ||
+          nativeRow.querySelector?.('[data-conversation-id]')?.getAttribute?.('data-conversation-id') ||
+          '';
         if (rawDataId) convId = rawDataId.replace(/^c_/, '');
         if (!convId) {
           const link = nativeRow.matches('a[href]')
@@ -549,11 +553,14 @@
         return;
       }
 
-      const modelResponse = e.target?.closest?.('model-response') || null;
+      const modelResponse =
+        e.target?.closest?.('model-response, [data-test-id="model-response"]') || null;
       if (modelResponse) {
         e.preventDefault();
         e.stopPropagation();
-        const turnContainer = modelResponse.closest('.conversation-container');
+        const turnContainer =
+          modelResponse.closest('.conversation-container, [data-testid="latest-turn-exchange"]') ||
+          modelResponse.parentElement?.closest?.('[id]');
         let selectedText = '';
         try {
           const selection = window.getSelection();

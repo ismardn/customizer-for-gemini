@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const CONTENT_VERSION = 13;
+  const CONTENT_VERSION = 15;
   if (window.__gemContentVersion >= CONTENT_VERSION) return;
   if (typeof window.__gemContentTeardown === 'function') {
     try {
@@ -13,6 +13,7 @@
 
   const utils = window.GeminiCustomizerUtils;
   const modalLib = window.GeminiUsageModal;
+  const dom = window.GeminiDomAdapter || null;
   if (!utils || !modalLib) return;
   const {
     getActiveAccountIndex,
@@ -81,11 +82,14 @@
       } catch (_) {}
     }
     const modeBtn = document.querySelector(
-      'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
+      dom?.MODE_SWITCHER_BTN_SELECTOR ||
         'button[data-test-id="bard-mode-menu-button"], ' +
-        'bard-mode-switcher button[aria-haspopup="menu"]'
+          'bard-mode-switcher button[data-test-id="bard-mode-menu-button"], ' +
+          'bard-mode-switcher button[aria-haspopup="menu"]'
     );
-    const label = String(modeBtn?.textContent || '')
+    const label = String(
+      dom?.extractVisibleText ? dom.extractVisibleText(modeBtn) : modeBtn?.textContent || ''
+    )
       .replace(/\s+/g, ' ')
       .trim();
     if (!label) return null;
@@ -96,12 +100,51 @@
     };
   }
 
+  function ensureCircleTooltipMounted() {
+    let tooltip = document.getElementById('gem-circle-tooltip');
+    if (!tooltip) {
+      tooltip = document.createElement('div');
+      tooltip.className = 'gem-usage-circle-tooltip';
+      tooltip.id = 'gem-circle-tooltip';
+      tooltip.setAttribute('role', 'tooltip');
+      tooltip.innerHTML = `
+        <div id="gem-tooltip-pct">5h Usage: --%</div>
+        <div id="gem-tooltip-countdown">Reset: --</div>
+      `;
+    }
+    if (document.body && tooltip.parentElement !== document.body) {
+      document.body.appendChild(tooltip);
+    }
+    return tooltip;
+  }
+
+  function showCircleTooltip(anchorEl) {
+    if (tornDown || !isUsageTrackerEnabled || !anchorEl || !anchorEl.isConnected) return;
+    const tooltip = ensureCircleTooltipMounted();
+    if (!tooltip) return;
+    const rect =
+      typeof anchorEl.getBoundingClientRect === 'function' ? anchorEl.getBoundingClientRect() : null;
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      tooltip.style.left = `${Math.round(rect.right + 10)}px`;
+      tooltip.style.top = `${Math.round(rect.top + rect.height / 2)}px`;
+    }
+    tooltip.classList.add('visible');
+  }
+
+  function hideCircleTooltip() {
+    const tooltip = document.getElementById('gem-circle-tooltip');
+    if (tooltip) {
+      tooltip.classList.remove('visible');
+    }
+  }
+
   function synchronizeSidebarWidgetVisibility() {
     const sidebarBarWidget = document.getElementById('gem-usage-sidebar-widget');
     const collapsedCircleWidget = document.getElementById('gem-usage-circle-widget');
     const root = document.documentElement;
 
     if (!isUsageTrackerEnabled) {
+      hideCircleTooltip();
       if (root) root.removeAttribute('data-gem-sidebar-open');
       if (sidebarBarWidget && sidebarBarWidget.style.display !== 'none') {
         sidebarBarWidget.style.setProperty('display', 'none', 'important');
@@ -113,6 +156,9 @@
     }
 
     const sidebarOpenState = isNavigationSidebarOpen();
+    if (sidebarOpenState) {
+      hideCircleTooltip();
+    }
     if (root) {
       const nextAttr = sidebarOpenState ? 'true' : 'false';
       if (root.getAttribute('data-gem-sidebar-open') !== nextAttr) {
@@ -218,16 +264,53 @@
     isTornDown: () => tornDown
   });
 
-  function mountWidgetsToDOM() {
+  function resolveQuotaMountTargets() {
+    if (dom?.getSidebarQuotaMount) {
+      return dom.getSidebarQuotaMount(document);
+    }
+    const sideNav = document.querySelector('[data-test-id="side-nav"]');
+    if (sideNav) {
+      const mainNav = sideNav.querySelector('nav');
+      if (mainNav && mainNav.parentElement) {
+        return {
+          mode: 'island',
+          sidebarContainer: mainNav.parentElement,
+          beforeNode: mainNav,
+          circleContainer: mainNav.parentElement,
+          circleBeforeNode: mainNav
+        };
+      }
+      return {
+        mode: 'island',
+        sidebarContainer: sideNav,
+        beforeNode: null,
+        circleContainer: sideNav,
+        circleBeforeNode: null
+      };
+    }
+
     const sidebarContainer =
       document.querySelector('.sidenav-with-history-container .top-action-list') ||
       document.querySelector('.sidenav-with-history-container .overflow-container') ||
       document.querySelector('.sidenav-with-history-container');
     const menuButtonContainer = document.querySelector('.side-nav-menu-button');
 
-    if (!sidebarContainer && !menuButtonContainer) {
+    if (!sidebarContainer && !menuButtonContainer) return null;
+    return {
+      mode: 'legacy',
+      sidebarContainer: sidebarContainer || null,
+      beforeNode: null,
+      circleContainer: menuButtonContainer || null,
+      circleBeforeNode: null
+    };
+  }
+
+  function mountWidgetsToDOM() {
+    const mount = resolveQuotaMountTargets();
+    if (!mount) {
       return false;
     }
+    const { mode, sidebarContainer, beforeNode, circleContainer, circleBeforeNode } = mount;
 
     let sidebarBarWidget = document.getElementById('gem-usage-sidebar-widget');
     if (!sidebarBarWidget) {
@@ -264,18 +347,27 @@
 
       sidebarBarWidget.addEventListener('click', (event) => {
         if (event.target.closest('#gem-sidebar-refresh-btn')) return;
+        event.stopPropagation();
         usageModal.open();
       });
     }
 
     if (sidebarContainer && !sidebarContainer.contains(sidebarBarWidget)) {
-      sidebarContainer.prepend(sidebarBarWidget);
+      if (mode === 'island' && beforeNode && beforeNode.parentElement === sidebarContainer) {
+        sidebarContainer.insertBefore(sidebarBarWidget, beforeNode);
+      } else {
+        sidebarContainer.prepend(sidebarBarWidget);
+      }
     }
+
+    ensureCircleTooltipMounted();
 
     let collapsedCircleWidget = document.getElementById('gem-usage-circle-widget');
     if (!collapsedCircleWidget) {
-      collapsedCircleWidget = document.createElement('div');
+      collapsedCircleWidget = document.createElement('button');
+      collapsedCircleWidget.type = 'button';
       collapsedCircleWidget.id = 'gem-usage-circle-widget';
+      collapsedCircleWidget.setAttribute('aria-label', 'Gemini quota details');
       collapsedCircleWidget.innerHTML = `
         <svg class="gem-usage-svg-ring" viewBox="0 0 28 28" aria-hidden="true">
           <circle class="gem-usage-svg-bg-circle" cx="14" cy="14" r="11"></circle>
@@ -283,27 +375,47 @@
                   stroke-dasharray="69.11" stroke-dashoffset="69.11"></circle>
         </svg>
         <span class="gem-usage-circle-label" id="gem-circle-label">--</span>
-        <div class="gem-usage-circle-tooltip" id="gem-circle-tooltip">
-          <div id="gem-tooltip-pct">5h Usage: --%</div>
-          <div id="gem-tooltip-countdown">Reset: --</div>
-        </div>
       `;
 
-      collapsedCircleWidget.addEventListener('click', () => {
+      const blockRailExpandEvent = (event) => {
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+        if (typeof event.stopImmediatePropagation === 'function') {
+          event.stopImmediatePropagation();
+        }
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+      };
+
+      collapsedCircleWidget.addEventListener('pointerdown', blockRailExpandEvent);
+      collapsedCircleWidget.addEventListener('mousedown', blockRailExpandEvent);
+      collapsedCircleWidget.addEventListener('pointerup', blockRailExpandEvent);
+      collapsedCircleWidget.addEventListener('mouseup', blockRailExpandEvent);
+      collapsedCircleWidget.addEventListener('click', (event) => {
+        blockRailExpandEvent(event);
+        hideCircleTooltip();
         usageModal.open();
       });
 
-      collapsedCircleWidget.addEventListener('mouseenter', () => {
+      const onCircleHoverStart = () => {
         if (latestUsageData) {
           renderUsageInterface();
         } else {
           loadPersistedUsageData();
         }
-      });
+        showCircleTooltip(collapsedCircleWidget);
+      };
+
+      collapsedCircleWidget.addEventListener('mouseenter', onCircleHoverStart);
+      collapsedCircleWidget.addEventListener('focus', onCircleHoverStart);
+      collapsedCircleWidget.addEventListener('mouseleave', hideCircleTooltip);
+      collapsedCircleWidget.addEventListener('blur', hideCircleTooltip);
     }
 
-    if (menuButtonContainer && !menuButtonContainer.contains(collapsedCircleWidget)) {
-      menuButtonContainer.appendChild(collapsedCircleWidget);
+    if (circleContainer && !circleContainer.contains(collapsedCircleWidget)) {
+      if (mode === 'island' && circleBeforeNode && circleBeforeNode.parentElement === circleContainer) {
+        circleContainer.insertBefore(collapsedCircleWidget, circleBeforeNode);
+      } else {
+        circleContainer.appendChild(collapsedCircleWidget);
+      }
     }
 
     usageModal.ensureCreated();
@@ -420,16 +532,38 @@
   }
 
   // --- Scoped Prompt Completion Observer ---
+  function hasComposerIconNamed(scope, names) {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return false;
+    const buttons = scope.querySelectorAll('button');
+    for (const btn of buttons) {
+      if (btn.getAttribute?.('data-test-id') === 'bard-mode-menu-button') continue;
+      const iconName = dom?.getIconName
+        ? dom.getIconName(btn)
+        : (() => {
+            const sp = btn.querySelector?.('span[aria-hidden="true"]');
+            return (sp?.textContent || '').trim().toLowerCase();
+          })();
+      if (iconName && names.has(iconName)) return true;
+    }
+    return false;
+  }
+
+  const STOP_ICON_NAMES = new Set(['stop', 'stop_circle', 'square']);
+  const READY_ICON_NAMES = new Set(['mic', 'arrow_upward', 'send', 'graphic_eq']);
+
   function evaluatePromptButtonState() {
     if (!isUsageTrackerEnabled) return;
     const scope =
       observedInputContainer && observedInputContainer.isConnected
         ? observedInputContainer
-        : document.querySelector('input-container') || document;
+        : dom?.getComposerDock?.() ||
+          document.querySelector('[data-chat-composer-dock], input-container') ||
+          document;
 
-    const stopIcon = scope.querySelector(
-      'mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="stop"], button[aria-label*="Stop"], button[aria-label*="Arrêter"]'
-    );
+    const stopIcon =
+      scope.querySelector(
+        'mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="stop"], button[aria-label*="Stop" i], button[aria-label*="Arrêter" i]'
+      ) || hasComposerIconNamed(scope, STOP_ICON_NAMES);
 
     if (stopIcon) {
       if (!isPromptGenerating) {
@@ -440,9 +574,10 @@
     }
 
     if (isPromptGenerating) {
-      const readyIcon = scope.querySelector(
-        'mat-icon[data-mat-icon-name="mic"], mat-icon[fonticon="mic"], mat-icon[data-mat-icon-name="arrow_upward"], mat-icon[fonticon="arrow_upward"], button[aria-label*="Microphone"], button[aria-label*="Micro"], button[aria-label*="Envoyer"], button[aria-label*="Send"]'
-      );
+      const readyIcon =
+        scope.querySelector(
+          'mat-icon[data-mat-icon-name="mic"], mat-icon[fonticon="mic"], mat-icon[data-mat-icon-name="arrow_upward"], mat-icon[fonticon="arrow_upward"], button[aria-label*="Microphone" i], button[aria-label*="Micro" i], button[aria-label*="Dicter" i], button[aria-label*="Dictate" i], button[aria-label*="Envoyer" i], button[aria-label*="Send" i]'
+        ) || hasComposerIconNamed(scope, READY_ICON_NAMES);
 
       if (readyIcon) {
         isPromptGenerating = false;
@@ -467,7 +602,9 @@
   }
 
   function attachPromptObserver() {
-    const inputContainer = document.querySelector('input-container');
+    const inputContainer =
+      dom?.getComposerDock?.() ||
+      document.querySelector('[data-chat-composer-dock], input-container');
     if (!inputContainer) return;
     if (observedInputContainer === inputContainer && promptObserver) return;
 
@@ -565,6 +702,14 @@
       });
     }
 
+    const sideNav = document.querySelector('[data-test-id="side-nav"]');
+    if (sideNav) {
+      sidebarClassObserver.observe(sideNav, {
+        attributes: true,
+        attributeFilter: ['data-collapsed', 'class']
+      });
+    }
+
     const histContainer = document.querySelector('.sidenav-with-history-container');
     if (histContainer) {
       sidebarClassObserver.observe(histContainer, {
@@ -605,7 +750,8 @@
 
   function onDocumentClick(mouseClickEvent) {
     const sidebarToggleButton = mouseClickEvent.target?.closest?.(
-      'button[aria-label*="barre latérale" i], button[aria-label*="sidebar" i], button[aria-label*="sidenav" i], .close-sidenav-button, .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-menu-button"]'
+      dom?.SIDEBAR_TOGGLE_SELECTOR ||
+        '[data-test-id="side-nav-open-button"], [data-test-id="side-nav-close-button"], button[aria-label*="barre latérale" i], button[aria-label*="sidebar" i], button[aria-label*="sidenav" i], .close-sidenav-button, .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-menu-button"]'
     );
     if (sidebarToggleButton) {
       setTimeout(scheduleSyncAndMount, 60);
@@ -615,6 +761,7 @@
   }
 
   const onWindowResize = debounce(() => {
+    hideCircleTooltip();
     synchronizeSidebarWidgetVisibility();
   }, 120);
 
@@ -951,6 +1098,7 @@
     usageModal.teardown();
     document.getElementById('gem-usage-sidebar-widget')?.remove();
     document.getElementById('gem-usage-circle-widget')?.remove();
+    document.getElementById('gem-circle-tooltip')?.remove();
     document.documentElement?.removeAttribute('data-gem-sidebar-open');
     if (onWindowResize.cancel) onWindowResize.cancel();
     if (unsubscribeSpaNav) unsubscribeSpaNav();

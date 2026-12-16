@@ -2,7 +2,7 @@
   'use strict';
 
   if (window.self !== window.top) return;
-  const FOLDERS_VERSION = 21;
+  const FOLDERS_VERSION = 23;
   if (window.__gemFoldersVersion >= FOLDERS_VERSION) return;
   if (typeof window.__gemFoldersTeardown === 'function') {
     try {
@@ -13,6 +13,7 @@
 
   const settingsLib = window.GeminiCustomizerSettings;
   const utils = window.GeminiCustomizerUtils;
+  const dom = window.GeminiDomAdapter || null;
   const common = window.GeminiFoldersCommon;
   const storeFactory = window.GeminiFoldersStore;
   const uiFactory = window.GeminiFoldersUI;
@@ -111,17 +112,31 @@
     return null;
   }
 
+  function getConversationsListContainer() {
+    if (dom?.getConversationsContainer) {
+      return dom.getConversationsContainer(document);
+    }
+    return document.querySelector('conversations-list');
+  }
+
   function findNativeConversationRow(convId) {
     if (!convId) return null;
+    if (dom?.findConversationRowById) {
+      return dom.findConversationRowById(convId, { doc: document });
+    }
     const safeId = escapeCssIdent(convId);
     const byAttr = document.querySelector(
       `conversations-list [data-conversation-id="c_${safeId}"], ` +
-        `conversations-list [data-conversation-id="${safeId}"]`
+        `conversations-list [data-conversation-id="${safeId}"], ` +
+        `[data-test-id="conversation"] [data-conversation-id="c_${safeId}"], ` +
+        `[data-test-id="conversation"] [data-conversation-id="${safeId}"]`
     );
     if (byAttr) {
       return byAttr.closest('gem-nav-list-item, [data-test-id="conversation"]') || byAttr;
     }
-    const byHref = document.querySelector(`conversations-list a[href*="/${safeId}"]`);
+    const byHref = document.querySelector(
+      `conversations-list a[href*="/${safeId}"], [data-test-id="conversation"] a[href*="/${safeId}"]`
+    );
     return byHref?.closest('gem-nav-list-item, [data-test-id="conversation"]') || byHref || null;
   }
 
@@ -138,7 +153,7 @@
         if (ui) ui.updateFolderBlockCollapsedUI(folderId);
         const folder = store.getFoldersById().get(folderId);
         if (folder?.collapsed && hideFiledInRecents) {
-          const convList = document.querySelector('conversations-list');
+          const convList = getConversationsListContainer();
           if (convList) {
             const totalRows = convList.querySelectorAll(
               'gem-nav-list-item, [data-test-id="conversation"]'
@@ -167,7 +182,13 @@
 
   function extractTitleFromNativeRow(row) {
     if (!row) return '';
-    const titleEl = row.querySelector('.title-text, .conversation-title');
+    if (dom?.getConversationTitle) {
+      const txt = store.sanitizeTitle(dom.getConversationTitle(row));
+      if (txt) return txt;
+    }
+    const titleEl = row.querySelector(
+      '[data-test-id="conversation-title"], .title-text, .conversation-title'
+    );
     if (titleEl && titleEl.textContent) {
       const txt = store.sanitizeTitle(titleEl.textContent);
       if (txt) return txt;
@@ -199,7 +220,10 @@
     }
 
     if (!id) {
-      const rawDataId = row.getAttribute('data-conversation-id') || '';
+      const rawDataId =
+        row.getAttribute('data-conversation-id') ||
+        row.querySelector?.('[data-conversation-id]')?.getAttribute?.('data-conversation-id') ||
+        '';
       if (rawDataId) {
         id = rawDataId.replace(/^c_/, '');
         path = `/app/${id}`;
@@ -213,11 +237,14 @@
 
   function cleanupNativeRows() {
     pinnedConvIds = new Set();
-    const convList = document.querySelector('conversations-list');
+    const convList = getConversationsListContainer();
     if (convList) {
       convList.querySelectorAll('gem-nav-list-item, [data-test-id="conversation"]').forEach((row) => {
         row.removeAttribute('data-gem-filed');
         row.removeAttribute('data-gem-pinned');
+        row.querySelectorAll('[data-gem-native-pin-icon]').forEach((icon) => {
+          icon.removeAttribute('data-gem-native-pin-icon');
+        });
         const btn = row.querySelector('.gem-recents-folder-btn');
         if (btn) btn.remove();
         const pinBadge = row.querySelector('.gem-recents-pin-badge');
@@ -240,10 +267,13 @@
     document.querySelectorAll('[data-gem-native-conv-heading]').forEach((el) => {
       el.removeAttribute('data-gem-native-conv-heading');
     });
+    document.querySelectorAll('[data-gem-chats-header-row]').forEach((el) => {
+      el.removeAttribute('data-gem-chats-header-row');
+    });
   }
 
   function syncRecentsList() {
-    const convList = document.querySelector('conversations-list');
+    const convList = getConversationsListContainer();
     if (!convList) return;
 
     if (!foldersEnabled) {
@@ -274,7 +304,11 @@
         if (row.getAttribute('data-gem-pinned') !== 'true') {
           row.setAttribute('data-gem-pinned', 'true');
         }
-        const hasNativePin = Boolean(findNativePinIndicator(row));
+        const nativePinEl = findNativePinIndicator(row);
+        const hasNativePin = Boolean(nativePinEl);
+        if (nativePinEl && nativePinEl.getAttribute?.('data-gem-native-pin-icon') !== 'true') {
+          nativePinEl.setAttribute?.('data-gem-native-pin-icon', 'true');
+        }
         const existingFallbackBadge = row.querySelector('.gem-recents-pin-badge');
         if (!hasNativePin && !existingFallbackBadge && ui.ICONS?.pin) {
           const pinBadge = document.createElement('span');
@@ -290,6 +324,9 @@
         if (row.hasAttribute('data-gem-pinned')) {
           row.removeAttribute('data-gem-pinned');
         }
+        row.querySelectorAll('[data-gem-native-pin-icon]').forEach((icon) => {
+          icon.removeAttribute('data-gem-native-pin-icon');
+        });
         const existingFallbackBadge = row.querySelector('.gem-recents-pin-badge');
         if (existingFallbackBadge) existingFallbackBadge.remove();
       }
@@ -378,7 +415,12 @@
 
   function findSidebarScrollContainer(convList) {
     if (!convList) return null;
-    const innerScroller = convList.querySelector?.('infinite-scroller, .overflow-container');
+    if (dom?.getSidebarScrollContainer) {
+      return dom.getSidebarScrollContainer(convList);
+    }
+    const innerScroller = convList.querySelector?.(
+      'infinite-scroller, .overflow-container, [data-id$="-viewport"][data-has-overflow-y], .base-ui-disable-scrollbar'
+    );
     if (innerScroller && innerScroller.clientHeight > 0) {
       return innerScroller;
     }
@@ -388,7 +430,9 @@
     while (cur && cur !== document.body && cur !== document.documentElement) {
       const isKnownScroller =
         typeof cur.matches === 'function' &&
-        cur.matches('infinite-scroller, .overflow-container, .conversations-container');
+        cur.matches(
+          'infinite-scroller, .overflow-container, .conversations-container, [data-id$="-viewport"], .base-ui-disable-scrollbar'
+        );
       let hasScrollableOverflow = false;
       if (typeof window.getComputedStyle === 'function') {
         try {
@@ -402,7 +446,7 @@
       }
       if (
         typeof cur.matches === 'function' &&
-        cur.matches('bard-sidenav, .sidenav-with-history-container')
+        cur.matches('[data-test-id="side-nav"], bard-sidenav, .sidenav-with-history-container')
       ) {
         break;
       }
@@ -541,10 +585,12 @@
 
   function onSidebarWheel(e) {
     if (!foldersEnabled || !hideFiledInRecents || tornDown || !(e.deltaY > 0)) return;
-    if (!e.target?.closest?.('bard-sidenav, .sidenav-with-history-container')) return;
+    if (!e.target?.closest?.('[data-test-id="side-nav"], bard-sidenav, .sidenav-with-history-container')) {
+      return;
+    }
     if (Date.now() - lastNudgeTs < WHEEL_NUDGE_COOLDOWN_MS) return;
 
-    const convList = document.querySelector('conversations-list');
+    const convList = getConversationsListContainer();
     if (!convList || !convList.querySelector('[data-gem-filed="true"]')) return;
 
     const scrollEl = findSidebarScrollContainer(convList);
@@ -619,7 +665,7 @@
       return;
     }
 
-    const convList = document.querySelector('conversations-list');
+    const convList = getConversationsListContainer();
     if (!convList) {
       if (mountRetryTimer) {
         clearTimeout(mountRetryTimer);
@@ -718,7 +764,8 @@
       foldersEnabled &&
       (!ui.isSectionConnected() || !recentsObserver) &&
       e.target?.closest?.(
-        'button[aria-label*="barre latérale" i], button[aria-label*="sidebar" i], button[aria-label*="sidenav" i], .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-menu-button"]'
+        dom?.SIDEBAR_TOGGLE_SELECTOR ||
+          '[data-test-id="side-nav-open-button"], [data-test-id="side-nav-close-button"], button[aria-label*="barre latérale" i], button[aria-label*="sidebar" i], button[aria-label*="sidenav" i], .side-nav-sparkle-button, [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-menu-button"]'
       )
     ) {
       setTimeout(() => {

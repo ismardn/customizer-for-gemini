@@ -57,13 +57,17 @@ html[data-root-style="dark"] {
   display: none !important;
   flex-shrink: 0;
   width: auto;
-  margin: 2px 16px 10px 16px;
+  margin: 6px 20px 12px 20px;
   padding: 0;
   background: transparent;
   cursor: pointer;
   user-select: none;
   font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   transition: opacity 0.2s ease;
+}
+
+[data-test-id="side-nav"] #gem-usage-sidebar-widget {
+  margin: 8px 20px 14px 20px;
 }
 
 #gem-usage-sidebar-widget:hover {
@@ -79,7 +83,7 @@ html[data-root-style="dark"] {
 
 .gem-usage-progress-track {
   flex: 1;
-  height: 5px;
+  height: 4px;
   background: var(--gem-tracker-track);
   border-radius: 999px;
   overflow: visible;
@@ -90,14 +94,14 @@ html[data-root-style="dark"] {
   position: absolute;
   top: 50%;
   width: 2px;
-  height: 10px;
+  height: 8px;
   background: var(--gem-tracker-time-marker, #cbd5e1);
   border-radius: 999px;
   transform: translate(-50%, -50%);
   z-index: 3;
   pointer-events: auto;
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
-  opacity: 0.9;
+  opacity: 0.88;
   transition: left 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s ease;
   display: none;
   cursor: default;
@@ -138,15 +142,15 @@ html[data-root-style="dark"] {
 }
 
 .gem-usage-pct-text {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.15px;
 }
 
 #gem-sidebar-pct-text {
-  min-width: 28px;
+  min-width: 26px;
 }
 
 .gem-usage-pct-text.status-green {
@@ -165,8 +169,8 @@ html[data-root-style="dark"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   margin-left: 2px;
   margin-right: 0;
@@ -176,7 +180,7 @@ html[data-root-style="dark"] {
   color: var(--gem-tracker-text-subtle);
   cursor: pointer;
   flex-shrink: 0;
-  opacity: 0.75;
+  opacity: 0.65;
   transition: color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
 }
 
@@ -187,11 +191,11 @@ html[data-root-style="dark"] {
 }
 
 .gem-usage-refresh-icon {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   stroke: currentColor;
   fill: none;
-  stroke-width: 2.2;
+  stroke-width: 2.1;
   stroke-linecap: round;
   stroke-linejoin: round;
   display: block;
@@ -210,10 +214,11 @@ html[data-root-style="dark"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 3px;
-  font-size: 10.5px;
+  margin-top: 4px;
+  font-size: 10px;
   font-weight: 400;
   color: var(--gem-tracker-text-subtle);
+  opacity: 0.88;
   letter-spacing: 0.1px;
 }
 
@@ -224,7 +229,7 @@ html[data-root-style="dark"] {
 }
 
 .gem-usage-clock-text {
-  opacity: 0.85;
+  opacity: 0.8;
 }
 
 #gem-usage-circle-widget {
@@ -233,14 +238,24 @@ html[data-root-style="dark"] {
   justify-content: center;
   width: 28px;
   height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  appearance: none;
   margin-inline-start: 6px;
   position: relative;
   cursor: pointer;
   user-select: none;
   pointer-events: auto;
   flex-shrink: 0;
+  border-radius: 50%;
   font-family: 'Google Sans Flex', 'Google Sans', -apple-system, Roboto, sans-serif;
   transition: transform 0.15s ease;
+}
+
+#gem-usage-circle-widget:focus-visible {
+  outline: 2px solid var(--gem-tracker-green);
+  outline-offset: 2px;
 }
 
 #gem-usage-circle-widget:hover {
@@ -294,9 +309,9 @@ html[data-root-style="dark"] {
 }
 
 .gem-usage-circle-tooltip {
-  position: absolute;
-  top: 50%;
-  left: calc(100% + 8px);
+  position: fixed;
+  top: 0;
+  left: 0;
   transform: translateY(-50%) translateX(-4px);
   background: var(--gem-tracker-modal-bg);
   border: 1px solid var(--gem-tracker-modal-border);
@@ -306,8 +321,10 @@ html[data-root-style="dark"] {
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.15s ease, transform 0.15s ease;
-  z-index: 9999;
+  visibility: hidden;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+  z-index: 999998;
+  font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   font-size: 11px;
   color: var(--gem-tracker-text-main);
   line-height: 1.4;
@@ -323,8 +340,9 @@ html[data-root-style="dark"] {
   color: var(--gem-tracker-text-subtle);
 }
 
-#gem-usage-circle-widget:hover .gem-usage-circle-tooltip {
+.gem-usage-circle-tooltip.visible {
   opacity: 1;
+  visibility: visible;
   transform: translateY(-50%) translateX(0);
 }
 
@@ -338,6 +356,7 @@ html[data-gem-sidebar-open="true"] #gem-usage-circle-widget {
 }
 
 html[data-gem-sidebar-open="false"] #gem-usage-sidebar-widget,
+[data-test-id="side-nav"][data-collapsed="true"] #gem-usage-sidebar-widget,
 bard-sidenav.collapsed #gem-usage-sidebar-widget,
 .sidenav-with-history-container.collapsed #gem-usage-sidebar-widget {
   display: none !important;
@@ -345,6 +364,12 @@ bard-sidenav.collapsed #gem-usage-sidebar-widget,
 
 html[data-gem-sidebar-open="false"] #gem-usage-circle-widget {
   display: inline-flex !important;
+}
+
+/* Center circular quota ring neatly inside the 52px collapsed React sidebar rail */
+[data-test-id="side-nav"] #gem-usage-circle-widget {
+  margin: 4px auto 10px auto;
+  align-self: center;
 }
 
 /* Shared Modal Backdrops & Dialogs (inactive backdrops disable backdrop-filter to avoid GPU compositor overhead) */
@@ -554,497 +579,7 @@ html[data-gem-sidebar-open="false"] #gem-usage-circle-widget {
   background: var(--gem-tracker-hover-bg);
 }
 
-/* --- Customizer for Gemini: Module Visibility & Message Bubble Overrides --- */
-
-html[data-gem-usage-enabled="false"] #gem-usage-sidebar-widget,
-html[data-gem-usage-enabled="false"] #gem-usage-circle-widget {
-  display: none !important;
-}
-
-/* --- Sidebar Cleanup (Toggleable) --- */
-
-html[data-gem-hide-sb-notebooks="true"] [data-gem-sb-role="notebooks"],
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav notebooks-list,
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav side-nav-notebooks,
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav notebook-list-container,
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav notebooks-container,
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav [data-test-id*="notebook" i],
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav a[href*="notebooklm"],
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav a[href*="/notebooks"] {
-  display: none !important;
-}
-
-html[data-gem-hide-sb-extra="true"] [data-gem-sb-role="extra-nav"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav bot-list,
-html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="bot-list-container"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="my-stuff-side-nav-entry-button"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="images-side-nav-entry-button"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="scheduled-actions-side-nav-entry-button"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="students-side-nav-entry-button"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav a[href*="/mystuff"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav a[href*="/library"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav a[href*="/images"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav a[href*="/scheduled"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav a[href*="/students"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav a[href*="/gems"],
-html[data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id*="filter" i],
-html[data-gem-hide-sb-extra="true"] bard-sidenav button[aria-label*="filtr" i],
-html[data-gem-hide-sb-extra="true"] bard-sidenav button[aria-label*="filter" i] {
-  display: none !important;
-}
-
-html[data-gem-hide-sb-activity="true"] [data-gem-sb-role="activity"],
-html[data-gem-hide-sb-activity="true"] bard-sidenav [data-test-id="activity-button"],
-html[data-gem-hide-sb-activity="true"] bard-sidenav [data-test-id*="activity" i],
-html[data-gem-hide-sb-activity="true"] bard-sidenav a[href*="myactivity.google.com"] {
-  display: none !important;
-}
-
-html[data-gem-hide-sb-location="true"] [data-gem-sb-role="location"],
-html[data-gem-hide-sb-location="true"] bard-sidenav location-footer,
-html[data-gem-hide-sb-location="true"] bard-sidenav .location-footer,
-html[data-gem-hide-sb-location="true"] bard-sidenav [data-test-id="location-footer"] {
-  display: none !important;
-}
-
-/* --- Hide AI Disclaimer Footer (Toggleable) --- */
-/* Keep a subtle 16px spacer so the prompt bar stays floating instead of sticking to the bottom edge */
-html[data-gem-hide-disclaimer="true"] hallucination-disclaimer,
-html[data-gem-hide-disclaimer="true"] .hallucination-disclaimer {
-  display: block !important;
-  height: 16px !important;
-  min-height: 16px !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
-}
-
-html[data-gem-hide-disclaimer="true"] hallucination-disclaimer .capabilities-disclaimer,
-html[data-gem-hide-disclaimer="true"] .hallucination-disclaimer .capabilities-disclaimer {
-  display: none !important;
-}
-
-/* --- Hide Chat History Scrollbar (Toggleable; keeps wheel/trackpad/keyboard scroll intact) --- */
-html[data-gem-hide-chat-scrollbar="true"] infinite-scroller.chat-history,
-html[data-gem-hide-chat-scrollbar="true"] #chat-history,
-html[data-gem-hide-chat-scrollbar="true"] .chat-history-scroll-container {
-  scrollbar-width: none !important;
-}
-
-html[data-gem-hide-chat-scrollbar="true"] infinite-scroller.chat-history::-webkit-scrollbar,
-html[data-gem-hide-chat-scrollbar="true"] #chat-history::-webkit-scrollbar,
-html[data-gem-hide-chat-scrollbar="true"] .chat-history-scroll-container::-webkit-scrollbar {
-  display: none !important;
-  width: 0 !important;
-  height: 0 !important;
-}
-
-html[data-gem-custom-chat-bg="true"] bard-sidenav-content,
-html[data-gem-custom-chat-bg="true"] mat-sidenav-content,
-html[data-gem-custom-chat-bg="true"] main,
-html[data-gem-custom-chat-bg="true"] chat-window,
-html[data-gem-custom-chat-bg="true"] chat-window-content,
-html[data-gem-custom-chat-bg="true"] #chat-history,
-html[data-gem-custom-chat-bg="true"] infinite-scroller.chat-history,
-html[data-gem-custom-chat-bg="true"] input-container {
-  --gem-sys-color--surface: var(--gem-chat-bg) !important;
-  --gm3-sys-color-surface: var(--gem-chat-bg) !important;
-  --bard-color-surface: var(--gem-chat-bg) !important;
-  --mat-sidenav-content-background-color: var(--gem-chat-bg) !important;
-  background-color: var(--gem-chat-bg) !important;
-}
-
-html[data-gem-custom-chat-bg="true"] input-container::before,
-html[data-gem-custom-chat-bg="true"] .input-gradient {
-  background: linear-gradient(180deg, transparent 0%, var(--gem-chat-bg) 55%) !important;
-}
-
-/* --- Ambient Chat Background Patterns (Pure CSS, 0% Idle CPU) --- */
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) bard-sidenav-content {
-  position: relative !important;
-  isolation: isolate !important;
-  overflow: clip !important;
-}
-
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) main,
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) chat-window,
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) chat-window-content,
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) #chat-history,
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) infinite-scroller.chat-history,
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) input-container,
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) input-container .bottom-container {
-  background-color: transparent !important;
-}
-
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) input-container::before,
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) .input-gradient {
-  background: transparent !important;
-}
-
-html[data-gem-bg-pattern]:not([data-gem-bg-pattern="none"]) bard-sidenav-content::before {
-  content: "" !important;
-  position: absolute !important;
-  inset: 0 !important;
-  z-index: -1 !important;
-  pointer-events: none !important;
-  opacity: var(--gem-bg-intensity, 0.45) !important;
-}
-
-html[data-gem-bg-pattern="aurora"] bard-sidenav-content::before {
-  background-image:
-    radial-gradient(62% 52% at 14% 12%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.34) 0%, transparent 72%),
-    radial-gradient(56% 48% at 88% 84%, rgba(var(--gem-bg-accent-alt-rgb, 139, 92, 246), 0.28) 0%, transparent 72%),
-    radial-gradient(45% 40% at 52% 48%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.09) 0%, transparent 75%);
-}
-
-html[data-gem-bg-pattern="dots"] bard-sidenav-content::before {
-  background-image: radial-gradient(
-    circle,
-    rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.46) 1.15px,
-    transparent 1.15px
-  );
-  background-size: 24px 24px;
-  -webkit-mask-image: radial-gradient(ellipse 88% 84% at 50% 48%, #000 50%, transparent 100%);
-  mask-image: radial-gradient(ellipse 88% 84% at 50% 48%, #000 50%, transparent 100%);
-}
-
-html[data-gem-bg-pattern="grid"] bard-sidenav-content::before {
-  background-image:
-    linear-gradient(to right, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.18) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.18) 1px, transparent 1px);
-  background-size: 32px 32px;
-  -webkit-mask-image: radial-gradient(ellipse 86% 82% at 50% 48%, #000 45%, transparent 100%);
-  mask-image: radial-gradient(ellipse 86% 82% at 50% 48%, #000 45%, transparent 100%);
-}
-
-html[data-gem-bg-pattern="horizon"] bard-sidenav-content::before {
-  background-image:
-    radial-gradient(
-      76% 40% at 50% 102%,
-      rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.4) 0%,
-      rgba(var(--gem-bg-accent-alt-rgb, 139, 92, 246), 0.16) 44%,
-      transparent 74%
-    ),
-    radial-gradient(
-      50% 24% at 50% 0%,
-      rgba(var(--gem-bg-accent-alt-rgb, 139, 92, 246), 0.14) 0%,
-      transparent 70%
-    );
-}
-
-html[data-gem-bg-pattern="stars"] bard-sidenav-content::before {
-  background-image:
-    radial-gradient(1.25px 1.25px at 18% 24%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.78) 50%, transparent 100%),
-    radial-gradient(1px 1px at 76% 18%, rgba(var(--gem-bg-accent-alt-rgb, 167, 139, 250), 0.7) 50%, transparent 100%),
-    radial-gradient(1.35px 1.35px at 42% 62%, rgba(255, 255, 255, 0.58) 50%, transparent 100%),
-    radial-gradient(1px 1px at 86% 74%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.65) 50%, transparent 100%),
-    radial-gradient(1.2px 1.2px at 26% 84%, rgba(255, 255, 255, 0.48) 50%, transparent 100%),
-    radial-gradient(50% 42% at 78% 18%, rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.14) 0%, transparent 72%);
-  background-size: 260px 260px, 340px 340px, 210px 210px, 290px 290px, 380px 380px, 100% 100%;
-}
-
-html[data-gem-bg-pattern="diagonal"] bard-sidenav-content::before {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.16) 0px,
-    rgba(var(--gem-bg-accent-rgb, 96, 165, 250), 0.16) 1px,
-    transparent 1px,
-    transparent 18px
-  );
-  -webkit-mask-image: radial-gradient(ellipse 92% 88% at 50% 50%, #000 40%, transparent 100%);
-  mask-image: radial-gradient(ellipse 92% 88% at 50% 50%, #000 40%, transparent 100%);
-}
-
-html[data-gem-bg-pattern="grain"] bard-sidenav-content::before {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
-  background-size: 180px 180px;
-  opacity: calc(var(--gem-bg-intensity, 0.45) * 0.24) !important;
-}
-
-@keyframes gem-bg-ambient-drift {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  100% {
-    transform: translate3d(-1.5%, 1.2%, 0) scale(1.05);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  html[data-gem-bg-pattern="aurora"][data-gem-bg-pattern-animate="true"] bard-sidenav-content::before,
-  html[data-gem-bg-pattern="horizon"][data-gem-bg-pattern-animate="true"] bard-sidenav-content::before,
-  html[data-gem-bg-pattern="stars"][data-gem-bg-pattern-animate="true"] bard-sidenav-content::before {
-    will-change: transform;
-    animation: gem-bg-ambient-drift 18s ease-in-out infinite alternate;
-  }
-}
-
-/* --- Custom Chat Width Expansion --- */
-
-html[data-gem-custom-chat-width="true"] chat-window-content,
-html[data-gem-custom-chat-width="true"] #chat-history,
-html[data-gem-custom-chat-width="true"] infinite-scroller.chat-history,
-html[data-gem-custom-chat-width="true"] .chat-history-scroll-container {
-  max-width: 100% !important;
-}
-
-html[data-gem-custom-chat-width="true"] #chat-history .conversation-container,
-html[data-gem-custom-chat-width="true"] infinite-scroller.chat-history .conversation-container,
-html[data-gem-custom-chat-width="true"] chat-window-content .conversation-container {
-  width: min(var(--gem-chat-width, 85%), calc(100% - 32px)) !important;
-  max-width: min(var(--gem-chat-width, 85%), calc(100% - 32px)) !important;
-  margin-left: auto !important;
-  margin-right: auto !important;
-  box-sizing: border-box !important;
-}
-
-/* User prompts: widen outer wrappers safely without pushing flex siblings past the right edge */
-html[data-gem-custom-chat-width="true"] user-query,
-html[data-gem-custom-chat-width="true"] user-query user-query-content,
-html[data-gem-custom-chat-width="true"] user-query .user-query-container,
-html[data-gem-custom-chat-width="true"] user-query .horizontal-container,
-html[data-gem-custom-chat-width="true"] user-query .query-content {
-  width: 100% !important;
-  max-width: 100% !important;
-  min-width: 0 !important;
-  margin-left: 0 !important;
-  margin-right: 0 !important;
-  box-sizing: border-box !important;
-}
-
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container,
-html[data-gem-custom-chat-width="true"] user-query .query-bubble-anchor {
-  flex: 0 1 auto !important;
-  width: auto !important;
-  max-width: 82% !important;
-  min-width: 0 !important;
-  margin-inline-start: auto !important;
-  box-sizing: border-box !important;
-}
-
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background {
-  flex: 0 1 auto !important;
-  width: auto !important;
-  max-width: 82% !important;
-  min-width: 0 !important;
-  box-sizing: border-box !important;
-}
-
-/* Whichever bubble wrapper is nested inside another must not re-apply max-width: 82%
-   (otherwise short prompts shrink to 82% of their own intrinsic width and wrap to 2 lines). */
-html[data-gem-custom-chat-width="true"] user-query .query-bubble-anchor .user-query-bubble-with-background,
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-container .user-query-bubble-with-background,
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background .user-query-bubble-container,
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background .horizontal-container,
-html[data-gem-custom-chat-width="true"] user-query .user-query-bubble-with-background .query-content {
-  flex: 0 1 auto !important;
-  width: auto !important;
-  max-width: 100% !important;
-}
-
-html[data-gem-custom-chat-width="true"] user-query .query-text,
-html[data-gem-custom-chat-width="true"] user-query .query-text-line {
-  max-width: 100% !important;
-  min-width: 0 !important;
-  overflow-wrap: break-word;
-}
-
-/* Gemini responses: widen ALL wrappers AND inner text / markdown / code blocks */
-html[data-gem-custom-chat-width="true"] model-response,
-html[data-gem-custom-chat-width="true"] model-response response-container,
-html[data-gem-custom-chat-width="true"] model-response .response-container,
-html[data-gem-custom-chat-width="true"] model-response .presented-response-container,
-html[data-gem-custom-chat-width="true"] model-response .response-content,
-html[data-gem-custom-chat-width="true"] model-response structured-content-container,
-html[data-gem-custom-chat-width="true"] model-response .structured-content-container,
-html[data-gem-custom-chat-width="true"] model-response .model-response-text,
-html[data-gem-custom-chat-width="true"] model-response message-content,
-html[data-gem-custom-chat-width="true"] model-response .markdown,
-html[data-gem-custom-chat-width="true"] model-response .markdown-main-panel,
-html[data-gem-custom-chat-width="true"] model-response response-element,
-html[data-gem-custom-chat-width="true"] model-response .response-element,
-html[data-gem-custom-chat-width="true"] model-response model-thoughts,
-html[data-gem-custom-chat-width="true"] model-response .thoughts-container,
-html[data-gem-custom-chat-width="true"] model-response .thoughts-content,
-html[data-gem-custom-chat-width="true"] model-response code-block,
-html[data-gem-custom-chat-width="true"] model-response .code-block,
-html[data-gem-custom-chat-width="true"] model-response table-block,
-html[data-gem-custom-chat-width="true"] model-response .table-block {
-  width: 100% !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-
-html[data-gem-custom-chat-width="true"] model-response .response-container-content {
-  flex: 1 1 auto !important;
-  min-width: 0 !important;
-  width: 100% !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-
-/* Targeted response content width expansion (avoids scanning every div during streaming & preserves embedded cards) */
-html[data-gem-custom-chat-width="true"] model-response .response-content,
-html[data-gem-custom-chat-width="true"] model-response message-content,
-html[data-gem-custom-chat-width="true"] model-response .model-response-text,
-html[data-gem-custom-chat-width="true"] model-response .markdown-main-panel,
-html[data-gem-custom-chat-width="true"] model-response .markdown,
-html[data-gem-custom-chat-width="true"] model-response .markdown p,
-html[data-gem-custom-chat-width="true"] model-response .markdown ul,
-html[data-gem-custom-chat-width="true"] model-response .markdown ol,
-html[data-gem-custom-chat-width="true"] model-response .markdown li,
-html[data-gem-custom-chat-width="true"] model-response .markdown blockquote,
-html[data-gem-custom-chat-width="true"] model-response .markdown pre,
-html[data-gem-custom-chat-width="true"] model-response .markdown h1,
-html[data-gem-custom-chat-width="true"] model-response .markdown h2,
-html[data-gem-custom-chat-width="true"] model-response .markdown h3,
-html[data-gem-custom-chat-width="true"] model-response .markdown h4,
-html[data-gem-custom-chat-width="true"] model-response .markdown h5,
-html[data-gem-custom-chat-width="true"] model-response .markdown h6 {
-  max-width: 100% !important;
-}
-
-/* Prompt input bar & rich text editor */
-html[data-gem-custom-chat-width-input="true"] input-container,
-html[data-gem-custom-chat-width-input="true"] input-container .bottom-container {
-  max-width: 100% !important;
-}
-
-html[data-gem-custom-chat-width-input="true"] input-container .input-area-container,
-html[data-gem-custom-chat-width-input="true"] modular-zero-state .input-area-container,
-html[data-gem-custom-chat-width-input="true"] modular-zero-state .zero-state-container {
-  width: min(var(--gem-chat-width, 85%), calc(100% - 32px)) !important;
-  max-width: min(var(--gem-chat-width, 85%), calc(100% - 32px)) !important;
-  margin-left: auto !important;
-  margin-right: auto !important;
-  box-sizing: border-box !important;
-}
-
-html[data-gem-custom-chat-width-input="true"] input-area-v2,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 .input-area,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 .text-input-field,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 .text-input-field-main-area,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 .text-input-field_textarea-wrapper,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 .input-box-container,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 rich-textarea,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 rich-textarea .ql-editor,
-html[data-gem-custom-chat-width-input="true"] input-area-v2 .textarea {
-  width: 100% !important;
-  max-width: 100% !important;
-  box-sizing: border-box !important;
-}
-
-/* Responsive floor for half-screen / narrow windows: prevent low % chatWidth values
-   (comfortable on fullscreen monitors) from cramping conversations on split-screen windows. */
-@media (max-width: 1320px) {
-  html[data-gem-custom-chat-width="true"] #chat-history .conversation-container,
-  html[data-gem-custom-chat-width="true"] infinite-scroller.chat-history .conversation-container,
-  html[data-gem-custom-chat-width="true"] chat-window-content .conversation-container,
-  html[data-gem-custom-chat-width-input="true"] input-container .input-area-container,
-  html[data-gem-custom-chat-width-input="true"] modular-zero-state .input-area-container,
-  html[data-gem-custom-chat-width-input="true"] modular-zero-state .zero-state-container {
-    width: min(max(var(--gem-chat-width, 85%), 760px), calc(100% - 32px)) !important;
-    max-width: min(max(var(--gem-chat-width, 85%), 760px), calc(100% - 32px)) !important;
-  }
-}
-
-html[data-gem-custom-user-bg="true"] user-query .user-query-bubble-with-background.user-query-bubble-with-background.user-query-bubble-with-background {
-  background: var(--gem-user-bg) !important;
-  background-color: var(--gem-user-bg) !important;
-  background-image: none !important;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
-}
-
-html[data-gem-custom-user-bg="true"][data-gem-custom-user-border="false"] user-query .user-query-bubble-with-background.user-query-bubble-with-background.user-query-bubble-with-background {
-  border: none !important;
-}
-
-html[data-gem-custom-user-border="true"] user-query .user-query-bubble-with-background.user-query-bubble-with-background.user-query-bubble-with-background {
-  border: 1px solid var(--gem-user-border) !important;
-}
-
-html[data-gem-custom-user-text="true"] user-query .user-query-bubble-with-background .query-text,
-html[data-gem-custom-user-text="true"] user-query .user-query-bubble-with-background .query-text-line,
-html[data-gem-custom-user-text="true"] user-query .user-query-bubble-with-background .query-text-line > span {
-  color: var(--gem-user-text) !important;
-}
-
-html[data-gem-custom-user-bg="true"] user-query .luminous-toggle-container {
-  --gem-sys-color--surface-container: var(--gem-user-bg) !important;
-  --gem-sys-color--surface-container-high: var(--gem-user-bg) !important;
-  --gm3-sys-color-surface-container: var(--gem-user-bg) !important;
-  --gm3-sys-color-surface-container-high: var(--gem-user-bg) !important;
-  --bard-color-surface-container: var(--gem-user-bg) !important;
-  background: transparent !important;
-}
-
-html[data-gem-custom-user-bg="true"] user-query .luminous-toggle-container .luminous-expand-fade {
-  background: linear-gradient(180deg, transparent 0%, var(--gem-user-bg) 82%) !important;
-  background-color: transparent !important;
-}
-
-html[data-gem-custom-user-bg="true"] user-query .luminous-toggle-container .luminous-toggle-button {
-  background: transparent !important;
-}
-
-html[data-gem-custom-user-bg="true"] user-query .luminous-toggle-container .luminous-toggle-pill {
-  background: color-mix(in srgb, var(--gem-user-bg) 84%, var(--gem-user-text, #ffffff) 16%) !important;
-  background-color: color-mix(in srgb, var(--gem-user-bg) 84%, var(--gem-user-text, #ffffff) 16%) !important;
-  border: 1px solid color-mix(in srgb, var(--gem-user-text, #ffffff) 18%, transparent) !important;
-  box-shadow: none !important;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-}
-
-html[data-gem-custom-user-bg="true"] user-query .luminous-toggle-container .luminous-toggle-button:hover .luminous-toggle-pill {
-  background: color-mix(in srgb, var(--gem-user-bg) 74%, var(--gem-user-text, #ffffff) 26%) !important;
-  background-color: color-mix(in srgb, var(--gem-user-bg) 74%, var(--gem-user-text, #ffffff) 26%) !important;
-}
-
-html[data-gem-custom-user-text="true"] user-query .luminous-toggle-container .luminous-toggle-button,
-html[data-gem-custom-user-text="true"] user-query .luminous-toggle-container .luminous-toggle-pill,
-html[data-gem-custom-user-text="true"] user-query .luminous-toggle-container .luminous-toggle-pill gem-icon,
-html[data-gem-custom-user-text="true"] user-query .luminous-toggle-container .luminous-toggle-pill mat-icon {
-  color: var(--gem-user-text) !important;
-}
-
-html[data-gem-custom-model-bg="true"] model-response .response-container.response-container.response-container {
-  background: var(--gem-model-bg) !important;
-  background-color: var(--gem-model-bg) !important;
-  background-image: none !important;
-  border-radius: 16px !important;
-  padding: 14px 18px !important;
-  box-sizing: border-box !important;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
-}
-
-html[data-gem-custom-model-bg="true"][data-gem-custom-model-border="false"] model-response .response-container.response-container.response-container {
-  border: none !important;
-}
-
-html[data-gem-custom-model-border="true"] model-response .response-container.response-container.response-container {
-  border: 1px solid var(--gem-model-border) !important;
-}
-
-html[data-gem-custom-model-text="true"] model-response .markdown,
-html[data-gem-custom-model-text="true"] model-response .markdown p,
-html[data-gem-custom-model-text="true"] model-response .markdown > ul,
-html[data-gem-custom-model-text="true"] model-response .markdown > ol,
-html[data-gem-custom-model-text="true"] model-response .markdown li,
-html[data-gem-custom-model-text="true"] model-response .markdown h1,
-html[data-gem-custom-model-text="true"] model-response .markdown h2,
-html[data-gem-custom-model-text="true"] model-response .markdown h3,
-html[data-gem-custom-model-text="true"] model-response .markdown h4,
-html[data-gem-custom-model-text="true"] model-response .markdown h5,
-html[data-gem-custom-model-text="true"] model-response .markdown h6,
-html[data-gem-custom-model-text="true"] model-response .markdown blockquote,
-html[data-gem-custom-model-text="true"] model-response .markdown table,
-html[data-gem-custom-model-text="true"] model-response .markdown th,
-html[data-gem-custom-model-text="true"] model-response .markdown td,
-html[data-gem-custom-model-text="true"] model-response .markdown :not(pre) > code,
-html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a strong):not(code strong) {
-  color: var(--gem-model-text) !important;
-}
+/* Gemini DOM overrides live in gemini-overrides.css */
 
 /* --- Shared Popover / Context Menus (opaque background, no wasted backdrop-filter) --- */
 
@@ -1146,43 +681,7 @@ html[data-gem-custom-model-text="true"] model-response .markdown strong:not(a st
   background: var(--gem-tracker-modal-border);
 }
 
-/* --- Hide Action Icons Below Gemini Bot Responses (Toggleable) --- */
-
-html[data-gem-hide-response-actions="true"] model-response message-actions,
-html[data-gem-hide-response-actions="true"] model-response .actions-container-v2,
-html[data-gem-hide-response-actions="true"] model-response .buttons-container-v2,
-html[data-gem-hide-response-actions="true"] model-response .response-actions {
-  height: 0 !important;
-  min-height: 0 !important;
-  max-height: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  border: 0 !important;
-  overflow: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
-html[data-gem-hide-response-actions="true"] model-response .response-footer,
-html[data-gem-hide-response-actions="true"] model-response .response-container-footer {
-  min-height: 0 !important;
-  margin-top: 0 !important;
-  margin-bottom: 0 !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
-}
-
-html.gem-fork-hide-overlays .cdk-overlay-container,
-html.gem-fork-hide-overlays .cdk-overlay-popover,
-html.gem-fork-hide-overlays gem-menu,
-html.gem-model-hide-overlays .cdk-overlay-container,
-html.gem-model-hide-overlays .cdk-overlay-popover,
-html.gem-model-hide-overlays gem-menu,
-html.gem-model-hide-overlays bard-mode-switcher .popover-click-shield,
-html.gem-model-hide-overlays bard-mode-switcher .submenu-container {
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
+/* Response action hiding & overlay suppression live in gemini-overrides.css */
 
 /* Shared Non-Overlapping Toast positioned at top-center so it never covers Gemini's prompt bar */
 #gem-shared-toast {
@@ -1309,57 +808,14 @@ html[data-gem-folders-enabled="false"] #gem-folders-section,
 html[data-gem-folders-enabled="false"] #gem-conversations-heading,
 html[data-gem-sidebar-open="false"] #gem-folders-section,
 html[data-gem-sidebar-open="false"] #gem-conversations-heading,
+[data-test-id="side-nav"][data-collapsed="true"] #gem-folders-section,
+[data-test-id="side-nav"][data-collapsed="true"] #gem-conversations-heading,
 chat-app:not(.side-nav-open) #gem-folders-section,
 chat-app:not(.side-nav-open) #gem-conversations-heading,
 bard-sidenav.collapsed #gem-folders-section,
 bard-sidenav.collapsed #gem-conversations-heading,
 .sidenav-with-history-container.collapsed #gem-folders-section,
 .sidenav-with-history-container.collapsed #gem-conversations-heading {
-  display: none !important;
-}
-
-html[data-gem-folders-enabled="true"] [data-gem-native-conv-heading="true"] {
-  display: none !important;
-}
-
-/* Collapse orphan divider after hidden Notebooks section */
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav expandable-section[storagekey="notebooks"] + .section-divider,
-html[data-gem-hide-sb-notebooks="true"] bard-sidenav [data-gem-sb-role="notebooks"] + .section-divider {
-  display: none !important;
-}
-
-/* Hide the native "All / Toutes" + Filter header row ONLY when Folders replaces it with #gem-conversations-heading */
-html[data-gem-folders-enabled="true"][data-gem-hide-sb-extra="true"] bard-sidenav expandable-section[storagekey="chats"] > .expandable-section-header-row,
-html[data-gem-folders-enabled="true"][data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="chats-expandable-section"] > .expandable-section-header-row {
-  display: none !important;
-}
-
-/* When Folders sits above the chats expandable-section and native "Toutes + Filter" row is visible, hide our duplicate heading */
-html:not([data-gem-hide-sb-extra="true"]) #gem-conversations-heading[data-gem-replaces-expandable-header="true"] {
-  display: none !important;
-}
-
-/* Keep comfortable breathing room between top actions (New Chat) and Folders / Conversations */
-html[data-gem-folders-enabled="true"] bard-sidenav .top-action-list {
-  margin-bottom: 4px !important;
-  padding-bottom: 0 !important;
-}
-
-html[data-gem-folders-enabled="false"][data-gem-hide-sb-extra="true"] bard-sidenav .top-action-list,
-html[data-gem-folders-enabled="false"][data-gem-hide-sb-notebooks="true"] bard-sidenav .top-action-list {
-  margin-bottom: 16px !important;
-  padding-bottom: 4px !important;
-}
-
-html[data-gem-folders-enabled="false"][data-gem-hide-sb-extra="true"] bard-sidenav expandable-section[storagekey="chats"],
-html[data-gem-folders-enabled="false"][data-gem-hide-sb-extra="true"] bard-sidenav [data-test-id="chats-expandable-section"],
-html[data-gem-folders-enabled="false"][data-gem-hide-sb-notebooks="true"] bard-sidenav expandable-section[storagekey="chats"],
-html[data-gem-folders-enabled="false"][data-gem-hide-sb-notebooks="true"] bard-sidenav [data-test-id="chats-expandable-section"] {
-  margin-top: 16px !important;
-  padding-top: 4px !important;
-}
-
-html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="true"] {
   display: none !important;
 }
 
@@ -1380,7 +836,7 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   display: flex;
   align-items: center;
   margin: 6px 0 10px 0;
-  padding: 0 var(--gem-folders-inset-right, 12px) 0 calc(var(--gem-folders-inset-left, 12px) + 12px);
+  padding: 0 var(--gem-folders-inset-right, 12px) 0 var(--gem-conv-heading-left, calc(var(--gem-folders-inset-left, 12px) + 12px));
   font-family: 'Google Sans Flex', 'Google Sans', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   user-select: none;
 }
@@ -1611,7 +1067,12 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   bottom: -1px;
 }
 
-.gem-folder-item-link {
+.gem-folder-item-link,
+.gem-folder-item-link:link,
+.gem-folder-item-link:visited,
+.gem-folder-item-link:hover,
+.gem-folder-item-link:active,
+.gem-folder-item-link:focus-visible {
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -1619,8 +1080,8 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   align-items: center;
   gap: 8px;
   padding: 0 6px 0 10px;
-  color: var(--gem-tracker-text-main);
-  text-decoration: none;
+  color: var(--gem-tracker-text-main) !important;
+  text-decoration: none !important;
   font-size: 13px;
   line-height: 20px;
 }
@@ -1683,12 +1144,7 @@ html[data-gem-hide-filed-recents="true"] conversations-list [data-gem-filed="tru
   color: #ef4444;
 }
 
-/* Hover "Add to folder" button injected onto Gemini Recents rows (scoped to Folders enabled) */
-html[data-gem-folders-enabled="true"] conversations-list gem-nav-list-item,
-html[data-gem-folders-enabled="true"] conversations-list [data-test-id="conversation"] {
-  position: relative;
-}
-
+/* Hover "Add to folder" button injected onto Gemini Recents rows */
 .gem-recents-folder-btn {
   position: absolute;
   top: 50%;
@@ -1711,35 +1167,8 @@ html[data-gem-folders-enabled="true"] conversations-list [data-test-id="conversa
   transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease;
 }
 
-conversations-list gem-nav-list-item:hover .gem-recents-folder-btn,
-conversations-list [data-test-id="conversation"]:hover .gem-recents-folder-btn,
-.gem-recents-folder-btn:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 .gem-recents-folder-btn:hover {
   color: #3b82f6;
-}
-
-/* Highlight native pin icon on pinned conversations in Recents & style fallback badge */
-conversations-list [data-gem-pinned="true"] [data-test-id="pinned-icon"],
-conversations-list [data-gem-pinned="true"] [data-test-id="pin-icon"],
-conversations-list [data-gem-pinned="true"] [data-test-id="conversation-pin-icon"],
-conversations-list [data-gem-pinned="true"] .pin-icon,
-conversations-list [data-gem-pinned="true"] .pinned-icon,
-conversations-list [data-gem-pinned="true"] .conversation-pin-icon,
-conversations-list [data-gem-pinned="true"] .pin-icon-container mat-icon,
-conversations-list [data-gem-pinned="true"] .pin-icon-container gem-icon,
-conversations-list [data-gem-pinned="true"] mat-icon[fonticon="keep"],
-conversations-list [data-gem-pinned="true"] mat-icon[fonticon="push_pin"],
-conversations-list [data-gem-pinned="true"] mat-icon[data-mat-icon-name="keep"],
-conversations-list [data-gem-pinned="true"] mat-icon[data-mat-icon-name="push_pin"],
-conversations-list [data-gem-pinned="true"] gem-icon[fonticon="keep"],
-conversations-list [data-gem-pinned="true"] gem-icon[fonticon="push_pin"],
-conversations-list [data-gem-pinned="true"] gem-icon[fonticonname="keep"],
-conversations-list [data-gem-pinned="true"] gem-icon[fonticonname="push_pin"] {
-  color: #f59e0b !important;
 }
 
 .gem-recents-pin-badge {
@@ -1754,11 +1183,6 @@ conversations-list [data-gem-pinned="true"] gem-icon[fonticonname="push_pin"] {
   color: #f59e0b;
   pointer-events: none;
   transition: opacity 0.12s ease;
-}
-
-conversations-list gem-nav-list-item:hover .gem-recents-pin-badge,
-conversations-list [data-test-id="conversation"]:hover .gem-recents-pin-badge {
-  opacity: 0;
 }
 
 /* Folder Picker Popover contents */
@@ -1889,13 +1313,7 @@ conversations-list [data-test-id="conversation"]:hover .gem-recents-pin-badge {
   cursor: not-allowed;
 }
 
-/* Suppress Gemini's Periodic Table of Elements easter egg picker when enabled */
-html[data-gem-disable-periodic="true"] .popover-menu.periodic-compact,
-html[data-gem-disable-periodic="true"] .periodic-compact-container,
-html[data-gem-disable-periodic="true"] compact-periodic-picker {
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
+/* Periodic Table suppression lives in gemini-overrides.css */
 
 /* ==========================================================================
    Quick Model Switcher Pills (Top-bar docked, with top-right floating fallback)
