@@ -57,6 +57,7 @@
     isModeSwitcherMenuItem,
     isModeSwitcherTriggerTarget,
     openModeMenu: openModeMenuBase,
+    blurFocusInsideSwitcher,
     closeModeMenu,
     openThinkingSubmenu,
     createPeriodicPickerGuard
@@ -208,7 +209,95 @@
     return isMenuVisible(document.querySelector(selector));
   }
 
+  let postOperationFocusCleanup = null;
+
+  function cancelPostOperationFocusDismiss() {
+    if (typeof postOperationFocusCleanup === 'function') {
+      const fn = postOperationFocusCleanup;
+      postOperationFocusCleanup = null;
+      fn();
+    }
+  }
+
+  function armPostOperationFocusDismiss(modeBtn, prevFocus = null) {
+    cancelPostOperationFocusDismiss();
+    if (tornDown || typeof blurFocusInsideSwitcher !== 'function') return;
+
+    const isSwitcherTarget = (el) => {
+      if (!el || el === document.body || el === document.documentElement) return false;
+      const liveBtn =
+        modeBtn && modeBtn.isConnected !== false
+          ? modeBtn
+          : findModeSwitcherButton({ includeDisabled: true });
+      return Boolean(
+        (liveBtn && (el === liveBtn || liveBtn.contains?.(el))) ||
+          el.closest?.('bard-mode-switcher, button[data-test-id="bard-mode-menu-button"]')
+      );
+    };
+
+    const dismissNow = () => {
+      if (tornDown || isOperationRunning) return;
+      blurFocusInsideSwitcher(modeBtn);
+      if (prevFocus) {
+        restoreEditableFocus(prevFocus);
+      }
+    };
+
+    if (
+      typeof document.addEventListener !== 'function' ||
+      typeof document.removeEventListener !== 'function'
+    ) {
+      return;
+    }
+
+    const onUserInput = () => {
+      cancelPostOperationFocusDismiss();
+    };
+
+    const onFocusIn = (e) => {
+      if (tornDown || isOperationRunning) return;
+      if (!isSwitcherTarget(e?.target)) return;
+      const schedule =
+        typeof queueMicrotask === 'function' ? queueMicrotask : (cb) => setTimeout(cb, 0);
+      schedule(dismissNow);
+    };
+
+    let rafId = null;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (isSwitcherTarget(document.activeElement)) {
+          dismissNow();
+        }
+      });
+    }
+
+    const timerId = setTimeout(() => {
+      cancelPostOperationFocusDismiss();
+    }, 350);
+
+    document.addEventListener('focusin', onFocusIn, false);
+    document.addEventListener('pointerdown', onUserInput, true);
+    document.addEventListener('mousedown', onUserInput, true);
+    document.addEventListener('touchstart', onUserInput, true);
+    document.addEventListener('keydown', onUserInput, true);
+
+    postOperationFocusCleanup = () => {
+      clearTimeout(timerId);
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.removeEventListener('focusin', onFocusIn, false);
+      document.removeEventListener('pointerdown', onUserInput, true);
+      document.removeEventListener('mousedown', onUserInput, true);
+      document.removeEventListener('touchstart', onUserInput, true);
+      document.removeEventListener('keydown', onUserInput, true);
+    };
+  }
+
   function beginOperationLock() {
+    cancelPostOperationFocusDismiss();
     isOperationRunning = true;
     operationDonePromise = new Promise((resolve) => {
       resolveOperationDone = resolve;
@@ -946,11 +1035,13 @@
       console.error('[Customizer for Gemini] Model scan error:', err);
       return { ok: false, error: 'Failed to scan models.' };
     } finally {
-      document.documentElement.classList.remove('gem-model-hide-overlays');
-      endOperationLock();
+      blurFocusInsideSwitcher?.(modeBtn);
       if (restoreFocus && prevFocus) {
         restoreEditableFocus(prevFocus);
       }
+      document.documentElement.classList.remove('gem-model-hide-overlays');
+      endOperationLock();
+      armPostOperationFocusDismiss(modeBtn, restoreFocus ? prevFocus : null);
     }
   }
 
@@ -1346,11 +1437,13 @@
     } finally {
       periodicGuard.armPeriodicAudioMute(1200);
       periodicGuard.dismissCompactPeriodicPickerIfOpen();
-      document.documentElement.classList.remove('gem-model-hide-overlays');
-      endOperationLock();
+      blurFocusInsideSwitcher?.(modeBtn);
       if (prevFocus) {
         restoreEditableFocus(prevFocus);
       }
+      document.documentElement.classList.remove('gem-model-hide-overlays');
+      endOperationLock();
+      armPostOperationFocusDismiss(modeBtn, prevFocus);
     }
   }
 
@@ -1999,6 +2092,7 @@
     if (newChatApplyTimer) clearTimeout(newChatApplyTimer);
     cancelDefaultVerifyTimer();
     cancelSilentLevelProbeTimer();
+    cancelPostOperationFocusDismiss();
     document.removeEventListener('click', onUserModeMenuClick, true);
     document.removeEventListener('click', onNewChatSameTabClick, true);
     document.removeEventListener('keydown', onEditableKeydown, true);

@@ -272,6 +272,27 @@ describe('model-dom.js', () => {
     );
   });
 
+  test('closeModeMenu blurs React Islands bard-mode-menu-button without bard-mode-switcher ancestor and clears hover tooltip state', async (t) => {
+    const { dom, doc } = createModelDomEnv(t);
+
+    const modeBtn = createMockElement('button', {
+      'data-test-id': 'bard-mode-menu-button',
+      'aria-expanded': 'false'
+    });
+    // React Islands mode button lives under [data-chat-composer-dock], NOT <bard-mode-switcher>
+    modeBtn.closest = (sel) =>
+      sel.includes('bard-mode-menu-button') ? modeBtn : null;
+
+    doc.activeElement = modeBtn;
+
+    await dom.closeModeMenu(modeBtn);
+
+    assert.equal(modeBtn.blurred, true, 'React Islands mode button should be blurred so focus tooltip closes');
+    const leaveTypes = modeBtn.dispatched.map((e) => e.type);
+    assert.ok(leaveTypes.includes('pointerleave'));
+    assert.ok(leaveTypes.includes('mouseleave'));
+  });
+
   test('findModeSwitcherButton respects includeDisabled option for read-only tracking', (t) => {
     const disabledBtn = createMockElement('button', {
       'data-test-id': 'bard-mode-menu-button',

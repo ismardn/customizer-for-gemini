@@ -2,7 +2,7 @@
   'use strict';
 
   const globalRoot = typeof globalThis !== 'undefined' ? globalThis : self;
-  const DOM_HELPER_VERSION = 7;
+  const DOM_HELPER_VERSION = 8;
   if (globalRoot.GeminiModelDom && globalRoot.GeminiModelDom.version >= DOM_HELPER_VERSION) {
     return;
   }
@@ -750,15 +750,35 @@
     }
   }
 
-  function blurFocusInsideSwitcher() {
+  const MODE_SWITCHER_FOCUS_SELECTOR =
+    'bard-mode-switcher, button[data-test-id="bard-mode-menu-button"], gem-menu, .cdk-overlay-popover, [data-base-ui-portal]';
+
+  function blurFocusInsideSwitcher(modeBtn = null) {
     try {
+      const liveBtn =
+        modeBtn && modeBtn.isConnected !== false
+          ? modeBtn
+          : findModeSwitcherButton({ includeDisabled: true });
       const active = document.activeElement;
-      if (
+      const isSwitcherFocused = Boolean(
         active &&
-        typeof active.blur === 'function' &&
-        active.closest?.('bard-mode-switcher, gem-menu, .cdk-overlay-popover, [data-base-ui-portal]')
-      ) {
+          active !== document.body &&
+          active !== document.documentElement &&
+          ((liveBtn && (active === liveBtn || liveBtn.contains?.(active))) ||
+            active.closest?.(MODE_SWITCHER_FOCUS_SELECTOR))
+      );
+      if (isSwitcherFocused && typeof active.blur === 'function') {
         active.blur();
+      }
+      if (
+        liveBtn &&
+        typeof liveBtn.blur === 'function' &&
+        (document.activeElement === liveBtn || liveBtn.contains?.(document.activeElement))
+      ) {
+        liveBtn.blur();
+      }
+      if (liveBtn) {
+        dispatchPointerEvents(liveBtn, ['pointerout', 'mouseout', 'pointerleave', 'mouseleave']);
       }
     } catch (_) {}
   }
@@ -831,7 +851,7 @@
     }
 
     hideOpenPopoversInSwitcher(modeBtn, resolvedTrigger, resolvedMenu, resolvedSubmenu);
-    blurFocusInsideSwitcher();
+    blurFocusInsideSwitcher(modeBtn);
   }
 
   async function openThinkingSubmenu(thinkingTrigger, modeMenu) {
@@ -1126,6 +1146,7 @@
     isModeSwitcherMenuItem,
     isModeSwitcherTriggerTarget,
     openModeMenu,
+    blurFocusInsideSwitcher,
     closeModeMenu,
     openThinkingSubmenu,
     createPeriodicPickerGuard
